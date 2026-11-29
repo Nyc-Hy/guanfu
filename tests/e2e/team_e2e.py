@@ -126,6 +126,7 @@ def main() -> int:
             })
             expect(uploaded.get("content") == "# 测试报告\n通过",
                    f"本机 agent 按本地路径上报开发报告，内容不经过工具参数（{uploaded}）")
+            expect(uploaded.get("author") == "agent-first", "带 agent 凭证不传 author，产物记的是凭证里的 agent")
             denied = agent.call("guanfu_add_artifact", {
                 "taskId": other["id"], "title": report.name, "type": "TestReport", "localPath": str(report),
             })
@@ -133,6 +134,24 @@ def main() -> int:
             for status in ["DocsReady", "Planned", "InDev", "Testing", "Review", "Done"]:
                 result = agent.call("guanfu_update_status", {"taskId": task["id"], "status": status})
                 expect(result.get("task", result).get("status") == status, f"agent 回写状态 {status}")
+
+            # 不传 actor：流水上「是谁做的」来自凭证 ——
+            # 同一次调用审计说得出是谁，流水不能是空的（BUG-004）。
+            def events_of(task_id: str) -> list:
+                listed = agent.call("guanfu_list_events", {"taskId": task_id})
+                return listed if isinstance(listed, list) else []
+
+            moves = {event["to"]: event.get("actor") for event in events_of(task["id"])
+                     if event.get("eventType") == "status.changed"}
+            expect(all(moves.get(status) == "agent-first" for status in
+                       ["DocsReady", "Planned", "InDev", "Testing", "Review", "Done"]),
+                   f"带 agent 凭证不传 actor，流水上记的是凭证里的 agent（{moves}）")
+
+            # 自报一个别的名字也冒充不了：凭证说了算
+            agent.call("guanfu_post_event", {"taskId": task["id"], "message": "冒名测试", "actor": "impostor"})
+            forged = [event for event in events_of(task["id"]) if event.get("note") == "冒名测试"]
+            expect(len(forged) == 1 and forged[0].get("actor") == "agent-first",
+                   f"带 agent 凭证时自报的 actor 冒充不了别人（{forged}）")
 
             login, _, cookie = rest_login(url, "pm", "pm-e2e-pass")
             expect(login == 200 and cookie is not None, "项管使用独立管理员账号登录")

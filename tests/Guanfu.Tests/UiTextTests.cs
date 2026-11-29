@@ -107,4 +107,27 @@ public class UiTextTests
     {
         Assert.Equal("wb-status-neutral", UiText.StatusClass(status));
     }
+
+    [Fact]
+    public void 绝对时间是本地时间到分钟()
+    {
+        var time = new DateTimeOffset(2026, 11, 29, 8, 0, 7, TimeSpan.FromHours(8));
+
+        var text = UiText.AbsoluteTime(time);
+
+        // 悬浮提示里只该有「日期 时间」：没有 +08:00 的偏移量尾巴，更没有格式化代码
+        Assert.Matches(@"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$", text);
+        Assert.Equal(time.ToLocalTime().ToString("yyyy-MM-dd HH:mm"), text);
+    }
+
+    [Fact]
+    public void 绝对时间可以精确到秒()
+    {
+        var time = new DateTimeOffset(2026, 11, 29, 8, 0, 7, TimeSpan.FromHours(8));
+
+        var text = UiText.AbsoluteTime(time, withSeconds: true);
+
+        Assert.Matches(@"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$", text);
+        Assert.Equal(UiText.AbsoluteTime(time) + ":07", text);
+    }
 }
