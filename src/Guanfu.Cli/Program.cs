@@ -1,8 +1,31 @@
-﻿using System.Text.Json;
+﻿using System.Text;
+using System.Text.Json;
 using Guanfu.Application.Contracts;
 using static Guanfu.Cli.CliArgs;
 using Guanfu.Application.Services;
 using Guanfu.Cli;
+
+// 输入输出一律 UTF-8。
+// 不指定的话 .NET 按控制台代码页收发：中文 Windows 上被管道接住时就是 GBK ——
+// 调用它的脚本 / agent / CI 按 UTF-8 解码会直接崩（端到端的 CLI 冒烟在 Windows 上就是这么挂的），
+// `guanfu mcp` 的 stdio 桥接更是会把乱码直接递给 MCP 客户端。
+// 本来就是 UTF-8 的系统（Linux / macOS）不动。
+try
+{
+    if (Console.InputEncoding.CodePage != 65001)
+    {
+        Console.InputEncoding = Encoding.UTF8;
+    }
+
+    if (Console.OutputEncoding.CodePage != 65001)
+    {
+        Console.OutputEncoding = Encoding.UTF8;
+    }
+}
+catch (IOException)
+{
+    // 没有可设编码的控制台：保持原样，别为此起不来
+}
 
 // guanfu —— 观复的命令行。
 // 约定：不直连数据库，全部走 REST API，保持单一数据通路。
