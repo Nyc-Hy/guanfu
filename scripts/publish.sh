@@ -5,12 +5,14 @@
 #   ./scripts/publish.sh                      # 按当前机器的平台打
 #   ./scripts/publish.sh linux-x64            # 指定平台（交叉发布）
 #   ./scripts/publish.sh linux-arm64
+#   ./scripts/publish.sh win-x64              # Windows（在 Git Bash 里跑）
 #
 # 产物结构：
 #   dist/guanfu-<平台>-<日期>/
 #     bin/guanfu-server/   服务端（自包含，不需要装 .NET）
 #     bin/guanfu-cli/      命令行与 stdio 桥接（自包含）
 #     bin/guanfu           包装脚本（转发给 guanfu-cli/guanfu）
+#     bin/guanfu.cmd       同上，给 Windows 的 cmd 用
 #     deploy/              systemd 单元 / 反向代理 / 环境变量示例
 #     README.md            交付说明：装、跑、备份、升级
 #     VERSION
@@ -26,9 +28,17 @@ if [ -z "$RID" ]; then
     Darwin-x86_64) RID="osx-x64" ;;
     Linux-x86_64) RID="linux-x64" ;;
     Linux-aarch64) RID="linux-arm64" ;;
+    # Git Bash / MSYS2：uname -s 是 MINGW64_NT-<版本> 或 MSYS_NT-<版本>
+    MINGW*-x86_64|MSYS*-x86_64) RID="win-x64" ;;
+    MINGW*-aarch64|MSYS*-aarch64) RID="win-arm64" ;;
     *) echo "不认识的平台：$(uname -s)-$(uname -m)。请显式指定，例如 linux-x64。"; exit 1 ;;
   esac
 fi
+
+case "$RID" in
+  win-*) IS_WINDOWS=1 ;;
+  *) IS_WINDOWS=0 ;;
+esac
 
 STAMP="$(date +%Y%m%d)"
 NAME="guanfu-${RID}-${STAMP}"
@@ -63,6 +73,11 @@ cat > "$OUT/bin/guanfu" <<'EOF'
 exec "$(dirname "$0")/guanfu-cli/guanfu" "$@"
 EOF
 chmod +x "$OUT/bin/guanfu"
+
+# 给 Windows 的 cmd 用的入口。cmd 不认没有扩展名的脚本，
+# 而且批处理文件得是 CRLF 换行，所以不跟着本脚本的换行走。
+# 注释只用 ASCII：cmd 按系统代码页读批处理，写中文会变成乱码。
+printf '@echo off\r\nrem Guanfu command-line entry (forwards to guanfu-cli\\guanfu.exe)\r\n"%%~dp0guanfu-cli\\guanfu.exe" %%*\r\n' > "$OUT/bin/guanfu.cmd"
 
 # 命令行的可执行文件改成好认的名字（原来叫 Guanfu.Cli）
 if [ -f "$OUT/bin/guanfu-cli/Guanfu.Cli" ]; then
@@ -106,5 +121,8 @@ echo "解开就能跑："
 echo "    tar -xzf $(basename "$OUT.tar.gz")"
 echo "    cd $NAME"
 echo "    ./bin/guanfu serve           # 服务端（UI + REST + /mcp）"
+if [ "$IS_WINDOWS" = 1 ]; then
+  echo "    （在 cmd 里是 bin\\guanfu.cmd serve；服务只监听 127.0.0.1:5177）"
+fi
 echo
 echo "详细说明在包里的 README.md。"
