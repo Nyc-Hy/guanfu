@@ -45,6 +45,9 @@
 
 ### v0.9 做了什么
 
+> 这张表里的工位部分（独占、worktree 登记、工位可见、工具认工位、会话认 worktree）
+> 已在 v0.25 作废（见 AGENTS.md 规矩 61），现在还在的只有「项目级并行上限」。
+
 | 能力 | 落地 |
 |---|---|
 | **工位独占** | 主工作区（仓库根）同一时刻只允许一个 agent 占；占用判断与认领放在同一条 UPDATE（`!db.Tasks.Any(...)`） |
@@ -107,7 +110,7 @@
 
 | 能力 | 落地 |
 |---|---|
-| **工位自助化** | `guanfu_get_workstation`：主工作区被谁占着、这次该用哪个目录、要并行的话建哪个工位、**建它的确切命令**。观复不替 agent 建 worktree（规矩 35），只给路径与命令，外加事后校验。建议的工位在**仓库旁边**（`<仓库名>-wb-worktrees/<编号>`），不落在仓库里 |
+| **工位自助化** | `guanfu_get_workstation`：主工作区被谁占着、这次该用哪个目录、要并行的话建哪个工位、**建它的确切命令**。观复不替 agent 建 worktree（规矩 35），只给路径与命令，外加事后校验。建议的工位在**仓库旁边**（`<仓库名>-wb-worktrees/<编号>`），不落在仓库里。**v0.25 已作废**（见规矩 61） |
 | **评审的多 agent 分工** | `guanfu_claim_review_dimension` / `guanfu_claim_spec_item`：维度与完成定义都能**认领**（带租约，到期可接手）；别人持有时不能替他交结论。结论按维度独立，**不需要合并** |
 | **交接包** | `guanfu_get_handoff_pack` / `GET /api/tasks/{id}/handoff-pack` / 任务页「交接」页签：一次给全 —— 上一个是谁 / 为什么交出来 / 什么时候交的，加上规约、计划、文档、产物、测试、评审轮、工位、允许的迁移。只放结构化事实，不生成自然语言 |
 
@@ -118,7 +121,7 @@
 | **跨项目的并行总量** | 工作区级并行上限（`WorkspaceSpec.MaxConcurrentAgents`，0 = 不限），跨项目一起算活跃租约。项目级那个管「这个项目里别挤」，这个管「这个工作区里别挤」。两个都是节流阀，上限管的是「几个 **agent**」不是「几个活」 |
 | **交接链** | 交接包多给一条 `handoffChain`：每次转手谁交给谁、为什么、什么时候。链从账本的认领 / 放手事件拼出来（不另存一列），顶部的「上一个是谁」也从链上摘 |
 | **完成定义的来源可见** | 每条完成定义带来源层级（工作区通用 / 项目通用 / 本版本特有），评审时知道该谁负责。重复的按最外层算；里程碑编辑器把项目级那几条只读摆出来（不用重抄） |
-| **工位的清理** | `guanfu_list_workstations`（谁在用、目录还在不在、**有没有人管**）+ `guanfu_release_workstation`（清登记 + 给出 `git worktree remove` 的确切命令）；项目页多一个「工位」页签。**观复不替 agent 删目录** |
+| **工位的清理** | `guanfu_list_workstations`（谁在用、目录还在不在、**有没有人管**）+ `guanfu_release_workstation`（清登记 + 给出 `git worktree remove` 的确切命令）；项目页多一个「工位」页签。**观复不替 agent 删目录**。**v0.25 已作废**（见规矩 61） |
 
 顺带修掉两个真问题：
 - 工作区标准规约那一页**从来没加载过**（`LoadWorkspaceSpecAsync` 定义了但没人调）——
@@ -329,12 +332,12 @@ MCP 是「agent」那一侧**；CLI 该做 MCP 够不到的事（本地文件、
 
 | # | 决策 | 落地情况 |
 |---|---|---|
-| 1 | **目标框架 net8.0** | ✅ 全部工程 `net8.0`。开发侧用 `workbench/.dotnet` 里的隔离 .NET 8 SDK 编译与验证，不动系统版 |
+| 1 | **目标框架 net8.0** | ✅ 全部工程 `net8.0`。SDK 由根目录的 `global.json` 钉在 8.0 这一代；仓库可以自带隔离的 `.dotnet/`，没有就用 PATH 上的 dotnet |
 | 2 | **SQLite 存观复数据** | ✅ 数据目录里的 `guanfu.db`（默认 `~/.guanfu`；旧目录 `~/.workbench` 仍然认） |
 | 3 | **项目库 = SQL Server** | ✅ `Microsoft.Data.SqlClient`。**读默认放行**（`db_query`），**写/改/DDL 必须人工审批**（`db_execute`） |
 | 4 | **agent 自己领任务** | ✅ `guanfu_claim_task` 带租约；租约未过期时其他 agent 领不走，过期可再领 |
 | 5 | **完整文档解读工具** | ✅ `Guanfu.Documents`：MD/DOCX/PDF/diff → 统一模型，**保留删除线与修订（补丁）语义** |
-| 6 | **Git 托管 + 开源 + 可换机** | ✅ 仓库已 git 化（MIT / README / AGENTS.md / CI）；`guanfu workspace export/import` 整目录搬迁（库+文档+密钥）；git 读写工具齐备（写走审批） |
+| 6 | **Git 托管 + 开源 + 可换机** | ✅ 仓库已 git 化（MIT / README / AGENTS.md / CI）；`guanfu workspace export/import` 整目录搬迁（库+文档+密钥）；git 读写工具已在 v0.25 下线（观复不碰代码） |
 
 ---
 
@@ -350,7 +353,7 @@ Guanfu.sln
 │  ├─ Guanfu.Mcp             MCP 工具集（68 个工具）+ 注册
 │  ├─ Guanfu.Web             Blazor UI + REST API + /mcp 端点（宿主进程）、人工凭证、定时备份
 │  └─ Guanfu.Cli             guanfu 命令行 + stdio↔HTTP MCP 桥接
-└─ tests/Guanfu.Tests        389 项测试
+└─ tests/Guanfu.Tests        934 项测试（`dotnet test` 的口径，理论用例的每一行各算一项；其中 10 项只在类 Unix 上跑）
 ```
 
 **唯一数据通路**：Web 独占 SQLite（唯一写者）。MCP 与 CLI 都是 Web 的 HTTP 客户端，不直连数据库。
@@ -422,6 +425,9 @@ Project
 让 agent 能自己纠正，而不是卡在这。
 
 ### 分支绑定与分支守卫
+
+> **已作废（v0.25，见 AGENTS.md 规矩 61）**：观复不再绑定分支、不再校验当前分支。
+> 下面是当时的设计，留作记录。
 
 任务项可以绑一个开发分支（如 `feature/login`）。**绑了分支的任务，只有仓库当前分支
 与之一致时才会运行** —— 这是服务层的业务前置条件，和评审门禁一样是「叠加在状态机之上」。
@@ -510,11 +516,11 @@ agent 拿到上下文就知道现在能不能开跑。
 **数据库组（4）**：`db_query`（读，**连接层只读**）/ `db_execute`（写，必须审批）/ `db_list_connections` /
 `db_schema`（表结构，直通）
 
-**通用组（5）**：`fs_list` / `fs_read`（项目仓库内，越界拒绝）/ `git_commit` / `git_push`（**走审批**）/
-`shell_run`（**白名单 + 强制审批**，不走 shell 解析）
+**通用组**：~~`fs_list` / `fs_read` / `git_commit` / `git_push` / `shell_run`~~ —— **v0.25 已下线**
+（观复不碰代码，见 AGENTS.md 规矩 61）
 
 > 工具名用下划线而非点号：部分 MCP 客户端不接受点号。
-> 写类工具（`db_execute` / `git_*` / `shell_run`）统一是「先建审批 → 等待 → 批准后带 `approvalId` 续跑」。
+> 写类工具（`db_execute`）是「先建审批 → 等待 → 批准后带 `approvalId` 续跑」。
 >
 > **工具不抛异常**：MCP SDK 会把异常吞成一句 `An error occurred invoking 'xxx'.`，
 > agent 看不到错在哪。所以两种做法：工具自己返回带 `error` 的结构化结果；
@@ -617,10 +623,10 @@ MCP 端点**不带**这个门槛 —— agent 走的就是它，它不能有裁�
 | **P1 MCP + CLI** | ✅ 完成 | 25 个 MCP 工具、REST 回调、`guanfu` CLI、stdio↔HTTP 桥接 |
 | **P1.5 文档解读** | ✅ 完成 | 四种格式解析、删除线与修订还原、`doc_*` 工具、文档详情页 |
 | **P2 审批审计** | ✅ 完成 | 审批模型、审批页、`db_query`/`db_execute`、审计表、过期、SSE 预留 |
-| **P3 Git + 通用工具** | ✅ 完成 | `git_commit`/`git_push`（走审批）、`fs_list`/`fs_read`（越界拒绝）、`db_schema`、`shell_run`（白名单+强制审批，不走 shell 解析） |
+| **P3 Git + 通用工具** | ✅ 完成 | `db_schema`；`git_commit`/`git_push`、`fs_list`/`fs_read`、`shell_run` 已在 v0.25 下线（观复不碰代码） |
 | **P4 开源就绪** | ✅ 完成 | LICENSE / README / AGENTS.md / CI；`guanfu workspace export/import`（整目录搬迁，含库+文档+密钥）、「启动 agent」按钮、里程碑（实体+服务+看板筛选）、度量看板（流速/周期/通过率/阻塞/停滞） |
 | **P5 评审工作流** | ✅ 完成 | 评审实体（轮次 + 逐维度结论）、7 维度定义与检查清单、`ReviewService`、**结项门禁**、5 个评审 MCP 工具、任务编号 Key、按编号找任务、任务详情页评审面板、`guanfu review` 子命令 |
-| **P6 结构与分支** | ✅ 完成 | 任务类型（需求/缺陷/优化）、编号按类型分前缀独立计数、**绑定分支 + 分支守卫**（claim / 进 InDev / 启动 agent 三处）、类型与分支的 MCP/REST/CLI 面、页面内联查看生成的文档、schema 补丁（老库补列） |
+| **P6 结构与分支** | ✅ 完成 | 任务类型（需求/缺陷/优化）、编号按类型分前缀独立计数、~~绑定分支 + 分支守卫~~（v0.25 已作废）、类型与分支的 MCP/REST/CLI 面、页面内联查看生成的文档、schema 补丁（老库补列） |
 | **P7 加固与补缺** | ✅ 完成 | 全仓审计（94 个 `.cs` + 15 个 `.razor`）后的修复与补缺：审批绑定操作 + 原子消费、`db_query` 三层只读、model-driven schema 升级、路径边界（分隔符 + 软链）、人工凭证门禁、限流与健康检查、Markdown URL scheme 白名单、任务依赖 / 分派 / 里程碑层级、事件与评审导出、SQLite 定时备份、批量审批、表级规则、任务归档、Git 进程健壮性、前端异常兜底与防重复提交 |
 
 ### P3~P6 新增界面

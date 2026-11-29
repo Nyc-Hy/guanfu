@@ -57,7 +57,7 @@
 |---|---|
 | 能力 | `db_query` 只放行能确认为只读的语句；写操作和**认不出来的语句**一律拦下 |
 | 落地 | `src/Guanfu.Infrastructure/SqlStatementClassifier.cs`（ScriptDom AST，不看首关键字）<br>`WITH c AS (...) SELECT` 与 `WITH c AS (...) UPDATE` 首关键字都是 WITH，`SELECT ... INTO` 会建表 —— 只有看 AST 才分得开<br>`OPENROWSET` / `OPENQUERY` / `OPENDATASOURCE` / `OPENXML` 一律判 Unknown |
-| 自动化证据 | 端到端 **D8**（`UPDATE` 被拦、错误信息指引改用 `db_execute`；`EXEC` 被拦）<br>单测 `SqlStatementClassifierTests`（19） |
+| 自动化证据 | 端到端 **D8**（`UPDATE` 被拦、错误信息指引改用 `db_execute`；`EXEC` 被拦）<br>单测 `SqlStatementClassifierTests`（42） |
 
 表级规则也在守，三档：
 - `AllowRead=false` 的表不许读；
@@ -66,7 +66,7 @@
 
 写目标的识别走 AST（`SqlWriteTargetAnalyzer`）：别名（`UPDATE t … FROM Secret AS t` 写的是
 Secret）、跨库（`OtherDb.dbo.T`）、`INSERT … EXEC` 一律判「认不出」→ 转人工审批，
-免审批的判定不会认错表。单测 `SqlWriteTargetAnalyzerTests`（12）、`DbTableRuleTests`。
+免审批的判定不会认错表。单测 `SqlWriteTargetAnalyzerTests`（13）、`DbTableRuleTests`。
 
 ### D2. 项目级规约：人定规矩，agent 读得到
 
@@ -84,7 +84,7 @@ Secret）、跨库（`OtherDb.dbo.T`）、`INSERT … EXEC` 一律判「认不�
 |---|---|
 | 能力 | 里程碑验收（人的签字：子树里的活做完 **且** 这个版本的完成定义逐条判过；签过之后里面的活不许回退）；每任务工具调用上限（可执行的节流阀）；用量统计（**只记观复自己数得出来的**：工具调用次数 / 工具种类 / 事件数 / 租约时长。token 与费用**刻意不记** —— 观复不知道用的哪个模型什么套餐，自报的数字在审计上站不住） |
 | 落地 | `src/Guanfu.Application/Services/MilestoneService.cs`（验收 / 撤销验收）<br>`src/Guanfu.Application/Services/TaskUsageService.cs`<br>MCP 中央过滤器（`McpServiceCollectionExtensions`）里的用量闸门 |
-| 自动化证据 | 单测 `MilestoneAcceptanceTests`（6）、`TaskUsageTests`（5）、`AgentHandoffTests`（3）<br>端到端 F4.2（超上限后工具调用被拦下，错误信息给出上限） |
+| 自动化证据 | 单测 `MilestoneAcceptanceTests`（10）、`TaskUsageTests`（4）、`AgentHandoffTests`（5）<br>端到端 F4.2（超上限后工具调用被拦下，错误信息给出上限） |
 
 多 agent 协作的痕迹也在：交接点（`task.handoff`，带 from / to / reason）与
 **带上下文的交接**（接手的人看得见上一个是谁、为什么交）；agent 也能主动把活交回去。
@@ -97,7 +97,7 @@ Secret）、跨库（`OtherDb.dbo.T`）、`INSERT … EXEC` 一律判「认不�
 |---|---|
 | 能力 | 裁决审批、改项目配置、存数据库密码、启动 agent、工作区搬迁、**新建项目** —— 没凭证直接 401 |
 | 落地 | `src/Guanfu.Web/HumanTokenMiddleware.cs` + `HumanTokenPolicy.IsSensitiveEndpoint`（端点级规则表）<br>token 落在数据目录的 `.human-token`（0600），启动横幅打印 |
-| 自动化证据 | 端到端 **E2**（CLI 不带凭证改项目配置 → 退出码 2 + `HTTP 401`）<br>单测 `HumanTokenTests`（22）、`EndpointClassificationTests`（4） |
+| 自动化证据 | 端到端 **E2**（CLI 不带凭证改项目配置 → 退出码 2 + `HTTP 401`）<br>单测 `HumanTokenTests`（47）、`EndpointClassificationTests`（6） |
 
 `EndpointClassificationTests` 会枚举所有 `/api` 写端点，断言该要人工凭证的要、读端点别误伤 ——
 **新增敏感端点漏一条规则 = 开一扇门**，所以这条由测试钉住。
@@ -110,7 +110,7 @@ Secret）、跨库（`OtherDb.dbo.T`）、`INSERT … EXEC` 一律判「认不�
 |---|---|
 | 能力 | `/api` 写方法的 `Origin` 必须与 `Host` 同源；`Host` 头必须在允许清单里（默认回环） |
 | 落地 | `src/Guanfu.Web/OriginHostGuard.cs`（策略层是纯函数，方便单测）<br>内网部署用 `Guanfu:AllowedHosts` 显式放行 |
-| 自动化证据 | 单测 `OriginHostGuardTests`（21） |
+| 自动化证据 | 单测 `OriginHostGuardTests`（57） |
 
 只监听回环挡不住 rebinding —— 浏览器发出来的 `Host` 就是攻击者的域名，所以必须验 Host。
 
@@ -155,7 +155,7 @@ Secret）、跨库（`OtherDb.dbo.T`）、`INSERT … EXEC` 一律判「认不�
 |---|---|
 | 能力 | 非法状态迁移被拒，并带回**当前允许的迁移列表**让 agent 自我纠正；结项前当前轮 7 个维度必须全过 |
 | 落地 | `src/Guanfu.Domain/TaskStatusMachine.cs`、`ReviewGate`（`TaskService.ChangeStatusAsync` 在 `Review → Done` 时校验） |
-| 自动化证据 | 端到端 **A**（正常走到结项）、**B**（只评 6 个维度 / 有一个不通过，两种都拦下）<br>单测 `TaskStatusMachineTests`（4）、`ReviewGateTests`（15） |
+| 自动化证据 | 端到端 **A**（正常走到结项）、**B**（只评 6 个维度 / 有一个不通过，两种都拦下）<br>单测 `TaskStatusMachineTests`（15）、`ReviewGateTests`（15） |
 
 没开过评审的老流程不受影响 —— 这条兼容性刻意保留。
 
@@ -183,7 +183,7 @@ Secret）、跨库（`OtherDb.dbo.T`）、`INSERT … EXEC` 一律判「认不�
 |---|---|
 | 能力 | 所有 MCP 工具返回 `ok` + `error` 的统一形状；工具自己判出来的失败也给同样的形状；真抛异常时全局 `CallTool` 兜底过滤器转成 `{ok:false,error}`（`isError=true`） |
 | 落地 | `src/Guanfu.Mcp/`（`WriteToolResult`、`DbQueryToolResult`、`ExportToolResult` 等）<br>`McpToolContractTests` 逐个工具检查返回类型不是裸 `object` / 裸字符串 / 裸 bool |
-| 自动化证据 | 单测 `McpToolContractTests`（4）、`McpToolErrorTests`（7）、`McpToolTests`（8） |
+| 自动化证据 | 单测 `McpToolContractTests`（5）、`McpToolErrorTests`（7）、`McpToolTests`（9） |
 
 ### M. 客户端兼容：stdio 桥接
 
@@ -201,7 +201,7 @@ Secret）、跨库（`OtherDb.dbo.T`）、`INSERT … EXEC` 一律判「认不�
 |---|---|
 | 能力 | 加字段/表/索引不用改升级器（模型变了下次启动自动跟上）；换机用 `guanfu workspace export` / `import`（导出带库+文档+密钥+运行日志）；待审审批不会因为进程重启丢掉 |
 | 落地 | `src/Guanfu.Infrastructure/SchemaUpgrader.cs`（完全从 EF 模型推导，不维护手写清单）<br>`WorkspaceArchiver` |
-| 自动化证据 | 端到端 **E2.3**（导出目录里确有 `workbench.db` + `manifest.json` + `secret.key`）<br>单测 `SchemaUpgraderTests`（16）、`WorkspaceArchiverTests`（13）、`WorkspaceArchiveFilesTests`（6） |
+| 自动化证据 | 端到端 **E2.3**（导出目录里确有 `guanfu.db` + `manifest.json` + `secret.key`）<br>单测 `SchemaUpgraderTests`（21）、`WorkspaceArchiverTests`（14）、`WorkspaceArchiveFilesTests`（8） |
 
 ### O. 架构可控：单一数据通路
 
@@ -231,7 +231,7 @@ Secret）、跨库（`OtherDb.dbo.T`）、`INSERT … EXEC` 一律判「认不�
 
 **落地**：`src/Guanfu.Domain/TaskStatusMachine.cs`、`src/Guanfu.Domain/Entities.cs`（`StatusEvent`）、
 `src/Guanfu.Application/Services/OverviewService.cs`（首页总览）
-**自动化证据**：端到端 A（正常走到结项）；单测 `TaskStatusMachineTests`（4）、`EventLedgerContractTests`（2）
+**自动化证据**：端到端 A（正常走到结项）；单测 `TaskStatusMachineTests`（15）、`EventLedgerContractTests`（2）
 
 ### 2. 开发产物怎么查
 
@@ -301,10 +301,9 @@ Secret）、跨库（`OtherDb.dbo.T`）、`INSERT … EXEC` 一律判「认不�
    只读判定发生在连库之前，所以 D8 不需要真库就能验；
    但 `db_execute` 真正连库执行的那一段（事务、超时、批量结果）只有单测覆盖，没有跑过真库。
 6. **CI 只接了 GitHub Actions，别的平台还得自己接。**
-   `.github/workflows/verify.yml` 每次推送与 PR 都跑 `./tests/verify.sh`
-   （编译 → 单测 → 端到端），CI 里没有仓库自带的隔离 SDK 时脚本会用
-   PATH 上的 dotnet，版本固定在 8.0.x。但**这个仓库目前没有配远端**，
-   推上去之前它只是文件；GitLab CI / Jenkins 要另写一份等价配置。
+   `verify.yml` 在 ubuntu 上每次推送与 PR 都跑 `./tests/verify.sh`
+   （编译 → 单测 → 端到端）；`ci.yml` 在 macOS / Windows 上跑编译与单测。
+   SDK 由根目录的 `global.json` 钉在 8.0 这一代。GitLab CI / Jenkins 要另写一份等价配置。
 7. **审批等待是进程内轮询，重启时正在跑的那次写操作结果未知。**
    待审单在库里不会丢；但服务重启时正在执行的那次写操作**可能已经生效**
    （数据库可能提交了事务，执行方还没回写状态），系统判不出来。
@@ -346,5 +345,7 @@ python3 tests/e2e/cli_smoke.py --url http://127.0.0.1:5199 \
 想看审批门禁在界面上怎么表现：起服务后开 `/approvals`，
 会看到待审列表里每条都写着工具名、目标项目、命令原文，人点批准/撤销都有据可查。
 
-CI（`.github/workflows/verify.yml`）跑的就是上面第一条 `./tests/verify.sh`：
-每次推送与每个 PR 都来一遍，产出同样的总账。
+CI 的 `verify.yml` 跑的就是上面第一条 `./tests/verify.sh`：
+每次推送与每个 PR 都在 ubuntu 上来一遍，产出同样的总账；
+`ci.yml` 另在 macOS / Windows 上跑编译与单测。
+端到端依赖 `/bin/sh` 与 POSIX 信号，Windows 上不跑 —— 本机是 Windows 时总账里会写「未运行」。

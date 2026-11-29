@@ -18,7 +18,6 @@ import argparse
 import json
 import os
 import sys
-import tempfile
 import urllib.error
 import urllib.request
 
@@ -295,28 +294,9 @@ def main() -> int:
     for tid, filename, kind, content in documents:
         upload_document(rest, tid, filename, content, kind)
 
-    print("==> 待批审批")
-    # 审批单只能从**写工具**里长出来 —— REST 没有「造一条审批」的端点。
-    # 所以这里真的调一次要审批的写工具（shell_run），让人看到「待批」长什么样。
-    work_dir = tempfile.mkdtemp(prefix="guanfu-demo-")
-    call(rest, "PUT", f"/api/projects/{pid}/config", {
-        "repoPath": work_dir,
-        "allowedCommands": ["touch"],
-    }, args.token)
-
-    mcp = Mcp(rest, args.token)
-    mcp.initialize()
-    pending = mcp.call("shell_run", {
-        "projectId": pid,
-        "command": "touch demo-approval-marker",
-        "waitSeconds": 1,
-        "callerId": "agent-a",
-    })
-
-    if pending.get("approvalStatus") == "Pending" or pending.get("approvalId"):
-        print("  已造一条待批审批（在「待批操作」页）")
-    else:
-        print(f"  ! 没造出待批审批：{json.dumps(pending, ensure_ascii=False)[:200]}", file=sys.stderr)
+    # 「待批审批」这一步没有了：以前靠调一次走审批的 shell_run 来造一条待审单，
+    # 但跑命令的工具已经下线（观复不碰代码），剩下的写工具都要先配好 SQL Server 连接。
+    # 想看审批页长什么样，让 agent 对一个配了连接的库调一次 db_execute。
 
     print()
     print("演示数据灌好了：")

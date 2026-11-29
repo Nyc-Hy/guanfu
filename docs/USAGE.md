@@ -1,6 +1,6 @@
 # 观复 · 使用说明
 
-> 一键验收：`./tests/verify.sh`（编译 → 单测 → 七条端到端链路）。
+> 一键验收：`./tests/verify.sh`（编译 → 单测 → 八条端到端链路）。
 > 企业验收逐条证据见 [ENTERPRISE.md](ENTERPRISE.md)，本文只讲「怎么用」。
 
 ---
@@ -80,7 +80,7 @@ agent 侧走 `guanfu_suggest_tasks`，跟人看的是同一份。
 ```bash
 ./tests/verify.sh                          # 先验收（可选，但建议）
 ./.dotnet/dotnet run --project src/Guanfu.Web   # 仓库自带隔离的 .NET 8 SDK
-# 没有 .dotnet/ 时用 PATH 上的 dotnet（需 8.0.x）：
+# 没有 .dotnet/ 时用 PATH 上的 dotnet（根目录的 global.json 会把它钉到 8.0 这一代）：
 dotnet run --project src/Guanfu.Web
 ```
 
@@ -101,8 +101,8 @@ CLI 也能起服务：`guanfu serve`。
 改名不该让人打开一看数据没了：
 
 ```
-~/.workbench/
-├── workbench.db        # SQLite（WAL），唯一写者是 Web 进程
+~/.guanfu/
+├── guanfu.db           # SQLite（WAL），唯一写者是 Web 进程
 ├── documents/          # 上传文档的原件
 ├── secret.key          # 数据库密码等敏感值的加密密钥
 ├── runs/               # 外部 agent 的运行日志（按任务分目录）
@@ -119,7 +119,7 @@ CLI 也能起服务：`guanfu serve`。
 | `Guanfu:AuditArchivePath` | 审计链头的外部归档位置（文件或目录） | 不归档 |
 
 环境变量：`GUANFU_HOME`（数据目录；旧名 `WORKBENCH_HOME` 仍然认）、`GUANFU_URL`（CLI 默认服务地址）、
-`WORKBENCH_HUMAN_TOKEN`（CLI 人工凭证）。
+`GUANFU_HUMAN_TOKEN`（CLI 人工凭证；旧名 `WORKBENCH_HUMAN_TOKEN` 仍然认）。
 
 **归档路径必须落在数据目录之外**，落在里面启动后会被拒——那种归档等于没归档。
 归档位置本身能不能被同样的人改（只读挂载 / 另一台机器 / 另一个权限域）是**部署方的责任**。
@@ -133,7 +133,7 @@ REST 有每分钟 300 次的限流；`/api` 写方法要求 `Origin` 与 `Host` 
 读操作直通；**敏感操作没凭证直接 401**：
 
 - 裁决审批（含批量）、撤销审批
-- 改项目配置（仓库 / 启动命令 / 白名单 / webhook）
+- 改项目配置（仓库 / 启动命令 / webhook）
 - 存数据库连接密码
 - 启动 agent
 - 工作区导出 / 导入
@@ -208,7 +208,7 @@ REST 有每分钟 300 次的限流；`/api` 写方法要求 `Origin` 与 `Host` 
 |---|---|---|
 | `/` | 总览 | 三个页签：**现在**（要你处理的 / **我负责的**（分派给你的 + 还没人认领的）/ 正在发生的 / 最近活动）/ **项目**（仪表盘：顶部一条全局汇总，下面每个项目一块 —— 进度、完成数、进行中、待审、平均周期、测试通过率、平均覆盖率、状态分布、近 8 周流速）/ **规约**（工作区标准规约与并行上限 —— 所有项目通用，改它要人工凭证）。`?tab=projects` 可直接落地；15 秒自动刷新（不会拨回你的页码，也不会冲掉你正在填的规约） |
 | `/projects/{id}` | 项目任务 | 三个页签：**任务**（一张表：任务 / 状态 / 负责人 / 最后动静，元信息并到标题下面；点「状态」格弹菜单，菜单里只有当前合法的目标状态；状态筛选用下拉，50 条一页）/ **现在能干**（调度板与建议先做）/ **迭代版本**（添加、进度、删除、打包交付）；关键词 / 状态 / 负责人 / 迭代版本 / 含归档筛选；15 秒自动刷新不拨回页码 |
-| `/projects/{id}/settings` | 项目设置 | 仓库 / 远端 / 默认分支、agent 启动命令、命令白名单、审批 webhook；迭代版本的说明 / 上级 / 截止日在这里改 |
+| `/projects/{id}/settings` | 项目设置 | 仓库 / 远端 / 默认分支、agent 启动命令、审批 webhook、并发上限；迭代版本的说明 / 上级 / 截止日在这里改 |
 | `/tasks/{id}` | 任务详情 | 六个页签：**进展**（状态流转 + 需求理解与开发计划）/ **文档**（上传时选类别；查看是**渲染好的**，不给原始 md）/ **评审** / **产出**（登记的产物**能改**、改完留版本 + 版本历史）/ **交接**（交接包：上一个是谁、为什么交出来、接手要知道的事）/ **流水**（会话 + 事件时间线）；`?tab=review` 可直接落地；侧栏一块「任务属性」装用量 / 迭代版本 / 分派归档 / 类型 |
 | `/projects/{id}/milestones/{id}/delivery` | 打包交付 | 这个迭代版本要发出去的东西：候选池（文档 + 产物）勾选 → **一个 zip + 一份清单**（`清单.md` + `manifest.json`）；打完的包留在账上，可再下载；打包要人工凭证（东西是要发出去的） |
 | `/approvals` | 待批操作 | agent 的写操作等你点头；待批 / 历史两个页签；`?id=` 深链直接定位并高亮那一条；「已等 X · 剩余 Y」两个数分开；批量裁决；撤销 |
@@ -510,7 +510,7 @@ guanfu delivery pack "v1.4.0" --all --release-plan release-plan.json --output v1
 - 认领成功后任务挂到会话上，之后调用自动带 taskId。
 - 工具的 `projectId` 可选（会话绑了就省），但**显式传了就要跟会话比**，不一致直接拒——
   否则拿着 A 项目的会话能改 B 项目。
-- 调用方身份三层来源：工具显式 `callerId` → 会话里的 agent → 请求头 `X-Workbench-Agent`。
+- 调用方身份三层来源：工具显式 `callerId` → 会话里的 agent → 请求头 `X-Guanfu-Agent`（旧名 `X-Workbench-Agent` 仍然认）。
   自己的客户端建议在连接头里表明身份，审计里才有一列「是谁」。
 
 结果形状全局统一：所有工具返回 `ok` + `error`（成功时 error 为空）。
@@ -569,8 +569,8 @@ guanfu logout                              # 退出登录
 ```
 guanfu configure --url http://127.0.0.1:5177    保存默认服务地址
 guanfu serve / guanfu mcp                     起服务 / stdio↔HTTP 桥接
-guanfu project list|add|show|config       项目；config 改仓库/启动命令/白名单/webhook（敏感）
-guanfu task list|create|show|claim        任务；list 支持 --status/--key/--type/--branch/--milestone/--limit/--offset
+guanfu project list|add|show|config       项目；config 改仓库/启动命令/webhook（敏感）
+guanfu task list|create|show|claim        任务；list 支持 --status/--key/--type/--milestone/--limit/--offset
 guanfu task launch|assign                 启动 agent（敏感）/ 分派负责人、优先级、截止日、权重
 guanfu task deps|depend|undepend          任务依赖
 guanfu task events                        导出事件流水（markdown|csv|json）
@@ -613,12 +613,13 @@ CLI 用的是应用层同一批 DTO 与 JSON 选项，不会出现「界面有�
 - **备份**：每 6 小时自动备份到数据目录的 `backups/`。
 - **换机**：`guanfu workspace export <目录>` → 拷走 → `guanfu workspace import <目录> --home <目标数据目录>`。
   导出带库 + 文档 + 密钥 + 运行日志。归档文件不在导出里（它本来就该在别处）。
-- **重启对账**：执行途中进程被杀，再起同一个 `WORKBENCH_HOME` 时，那条写操作审批被标
+- **重启对账**：执行途中进程被杀，再起同一个 `GUANFU_HOME` 时，那条写操作审批被标
   「已过期 + 结果未知」，审批卡上有明显标记，交人工确认。端到端链路 G 真杀进程验这条。
-- **CI**：`.github/workflows/verify.yml` 每次 push / PR 跑 `./tests/verify.sh`。
-  仓库还没有 remote 时这份 CI 是待命的——推上去才生效。
-- **验收**：`./tests/verify.sh` = 编译（0 警告门槛）→ 单测 → 七条端到端链路
-  （A/B/C MCP 主链路与评审拦截与编号、D 审批门禁、E CLI 与 stdio 桥接、F 会话绑定、G 重启对账）。
+- **CI**：`verify.yml` 每次 push / PR 在 ubuntu 上跑 `./tests/verify.sh`；
+  `ci.yml` 在 macOS / Windows 上跑编译与单测。
+- **验收**：`./tests/verify.sh` = 编译 → 单测 → 八条端到端链路
+  （A/B/C MCP 主链路与评审拦截与编号、D 审批门禁、E CLI 与 stdio 桥接、F 会话绑定、G 重启对账、H 团队协作）。
+  总账里的警告数是数出来的。端到端依赖 `/bin/sh` 与 POSIX 信号，Windows 上不跑（总账里写「未运行」）。
 
 ---
 
