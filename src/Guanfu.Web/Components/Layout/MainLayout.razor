@@ -280,9 +280,9 @@
             // 页面正在查库时徽章也来查，就是 "A second operation was started"。
             using var scope = ScopeFactory.CreateScope();
 
+            // 徽章只要一个数：拉最多 500 条审批（带载荷、任务、项目）回来数个数太浪费
             var approvals = scope.ServiceProvider.GetRequiredService<IApprovalService>();
-            var pending = await approvals.ListAsync(ApprovalStatus.Pending);
-            PendingCount = pending.Count;
+            PendingCount = await approvals.CountPendingAsync();
 
             var projects = scope.ServiceProvider.GetRequiredService<IProjectService>();
             ProjectItems = await projects.ListAsync();

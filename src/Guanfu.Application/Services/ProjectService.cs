@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Guanfu.Application.Contracts;
 using Guanfu.Domain;
@@ -29,7 +30,7 @@ public interface IProjectService
         string? defaultBranch = null,
         CancellationToken cancellationToken = default);
 
-    /// <summary>读取项目配置（仓库路径、agent 启动命令、命令白名单、通知地址等）。</summary>
+    /// <summary>读取项目配置（仓库路径、agent 启动命令、通知地址等）。</summary>
     Task<ProjectConfigDto> GetConfigAsync(Guid id, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -102,7 +103,7 @@ public sealed class ProjectService(
         db.Projects.Add(project);
         await db.SaveChangesAsync(cancellationToken);
 
-        return BuildSummary(project, []);
+        return BuildSummary<SummaryRow>(project, []);
     }
 
     /// <summary>
@@ -227,23 +228,17 @@ public sealed class ProjectService(
         }
 
         var projects = await query
+            .AsNoTracking()
             .OrderBy(p => p.CreatedAt)
             .ToListAsync(cancellationToken);
 
-        var result = new List<ProjectSummaryDto>(projects.Count);
-        foreach (var project in projects)
-        {
-            // 可见性：项目卡片上的计数也按身份收 ——
-            // 否则「这个项目有 40 个活」本身就是一种泄露。
-            var tasks = await db.Tasks
-                .VisibleTo(Scope)
-                .Where(t => t.ProjectId == project.Id)
-                .AsNoTracking()
-                .ToListAsync(cancellationToken);
-            result.Add(BuildSummary(project, tasks));
-        }
+        // 一条查询取回所有项目的任务，按项目分组再算卡片 —— 别在循环里每个项目查一次
+        var rows = await LoadSummaryRowsAsync(projects.Select(p => p.Id).ToList(), Scope, cancellationToken);
+        var rowsByProject = rows.ToLookup(t => t.ProjectId);
 
-        return result;
+        return projects
+            .Select(project => BuildSummary(project, rowsByProject[project.Id].ToList()))
+            .ToList();
     }
 
     public async Task<ProjectSummaryDto?> GetAsync(Guid id, CancellationToken cancellationToken = default)
@@ -256,11 +251,7 @@ public sealed class ProjectService(
             return null;
         }
 
-        var tasks = await db.Tasks
-            .VisibleTo(Scope)
-            .Where(t => t.ProjectId == id)
-            .AsNoTracking()
-            .ToListAsync(cancellationToken);
+        var tasks = await LoadSummaryRowsAsync([id], Scope, cancellationToken);
         return BuildSummary(project, tasks);
     }
 
@@ -304,11 +295,52 @@ public sealed class ProjectService(
         project.UpdatedAt = clock.UtcNow;
         await db.SaveChangesAsync(cancellationToken);
 
-        var tasks = await db.Tasks
-            .Where(t => t.ProjectId == id)
+        return BuildSummary(project, await LoadSummaryRowsAsync([id], null, cancellationToken));
+    }
+
+    /// <summary>项目卡片要看的任务字段：进度口径（<see cref="IProgressTask"/>）加上「最近一次动静」。</summary>
+    private interface ISummaryTask : IProgressTask
+    {
+        DateTimeOffset? LastActivityAt { get; }
+
+        DateTimeOffset UpdatedAt { get; }
+    }
+
+    /// <summary>项目卡片的统计只看这几列。</summary>
+    private sealed record SummaryRow(
+        Guid Id,
+        Guid ProjectId,
+        Guid? ParentTaskId,
+        bool IsArchived,
+        TaskStatus Status,
+        double Weight,
+        DateTimeOffset? LastActivityAt,
+        DateTimeOffset UpdatedAt) : ISummaryTask;
+
+    /// <summary>
+    /// 取若干项目的任务，只取卡片统计用得上的列。
+    ///
+    /// 项目列表是界面上跑得最勤的一条查询（每个页面的侧栏徽章 30 秒刷一次）：
+    /// 以前是每个项目一条查询、整行实体（带描述）捞回来只为了数几个数。
+    /// 可见性按身份收 —— 否则「这个项目有 40 个活」本身就是一种泄露。
+    /// </summary>
+    private async Task<List<SummaryRow>> LoadSummaryRowsAsync(
+        IReadOnlyList<Guid> projectIds,
+        MemberScope? scope,
+        CancellationToken cancellationToken)
+    {
+        if (projectIds.Count == 0)
+        {
+            return [];
+        }
+
+        return await db.Tasks
             .AsNoTracking()
+            .VisibleTo(scope)
+            .Where(t => projectIds.Contains(t.ProjectId))
+            .Select(t => new SummaryRow(
+                t.Id, t.ProjectId, t.ParentTaskId, t.IsArchived, t.Status, t.Weight, t.LastActivityAt, t.UpdatedAt))
             .ToListAsync(cancellationToken);
-        return BuildSummary(project, tasks);
     }
 
     public async Task<ProjectConfigDto> GetConfigAsync(Guid id, CancellationToken cancellationToken = default)
@@ -370,7 +402,7 @@ public sealed class ProjectService(
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
-            // 空列表 = 清空白名单
+            // 空列表 = 清空（存 null）
             project.AllowedCommandsJson = cleaned.Count == 0
                 ? null
                 : System.Text.Json.JsonSerializer.Serialize(cleaned);
@@ -426,6 +458,28 @@ public sealed class ProjectService(
         return trimmed;
     }
 
+    /// <summary>
+    /// 读回命令白名单。这只是一条历史配置：约束它的 shell_run 工具已经下线，
+    /// 现在没有任何地方按它拦截，列在这里是为了老库里的值还能原样读出来。
+    /// </summary>
+    private static IReadOnlyList<string> ParseAllowed(string? allowedCommandsJson)
+    {
+        if (string.IsNullOrWhiteSpace(allowedCommandsJson))
+        {
+            return [];
+        }
+
+        try
+        {
+            var parsed = JsonSerializer.Deserialize<List<string>>(allowedCommandsJson);
+            return parsed?.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim()).ToList() ?? [];
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
     private static ProjectConfigDto BuildConfig(Project project, string? repoWarning = null) => new(
         project.Id,
         project.Name,
@@ -433,7 +487,7 @@ public sealed class ProjectService(
         project.RepoPath,
         project.RepoRemote,
         project.DefaultBranch,
-        ShellRunner.ParseAllowed(project.AllowedCommandsJson),
+        ParseAllowed(project.AllowedCommandsJson),
         project.AgentCommand,
         project.NotificationWebhookUrl,
         project.NotificationFormat,
@@ -442,9 +496,9 @@ public sealed class ProjectService(
         project.MaxConcurrentAgents,
         project.MaxToolCallsPerTask);
 
-    private ProjectSummaryDto BuildSummary(
-        Project project,
-        IReadOnlyList<TaskItem> tasks)
+    /// <summary>算项目卡片。任务是只取了统计列的窄行（<see cref="ISummaryTask"/>）。</summary>
+    private ProjectSummaryDto BuildSummary<T>(Project project, IReadOnlyList<T> tasks)
+        where T : ISummaryTask
     {
         // 统计口径统一走 TaskProgress：排除归档与取消，子任务归并到父任务。
         // 归档的任务以前只在列表里被排除，统计里照样算进分母 ——

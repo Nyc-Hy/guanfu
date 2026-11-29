@@ -179,8 +179,7 @@ public sealed class ProjectScopeResolver(
             session?.Id,
             session?.TaskId,
             // 没有会话时也带上 agent 身份（请求头里的）——
-            // 工位是「这个 agent 手上那个活」的属性，
-            // 身份丢了就找不到它在哪个目录干活。
+            // 认领、放手、评审分工都要记到这个 agent 头上。
             session?.AgentId ?? sessions?.CurrentAgentId,
             session?.RepoPath);
     }

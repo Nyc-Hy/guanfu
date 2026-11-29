@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Guanfu.Domain;
 
 namespace Guanfu.Tests;
@@ -53,7 +54,7 @@ public class ProjectConfigTests
         }
         finally
         {
-            Directory.Delete(repo, recursive: true);
+            TestDirectory.Delete(repo);
         }
     }
 
@@ -113,15 +114,18 @@ public class ProjectConfigTests
         using var host = new GuanfuTestHost();
         var project = await host.Projects.CreateAsync("测试项目");
 
+        // 别写死 "/tmp/repo"：那是 POSIX 的绝对路径，Windows 上会被解析到当前盘符下面。
+        var repo = Path.Combine(Path.GetTempPath(), "wb-config-repo-" + Guid.NewGuid().ToString("N"));
+
         var updated = await host.Projects.UpdateConfigAsync(
             project.Id,
-            repoPath: "/tmp/repo",
+            repoPath: repo,
             agentCommand: "agent -p \"{title}\"",
             allowedCommands: new[] { "dotnet test", "npm run build" },
             notificationWebhookUrl: "https://example.com/hook",
             notificationFormat: "dingtalk");
 
-        Assert.Equal("/tmp/repo", updated.RepoPath);
+        Assert.Equal(repo, updated.RepoPath);
         Assert.Equal("agent -p \"{title}\"", updated.AgentCommand);
         Assert.Equal(new[] { "dotnet test", "npm run build" }, updated.AllowedCommands);
         Assert.Equal("dingtalk", updated.NotificationFormat);
@@ -163,6 +167,22 @@ public class ProjectConfigTests
 
         await Assert.ThrowsAsync<GuanfuException>(
             () => host.Projects.UpdateConfigAsync(project.Id, notificationFormat: "wechat"));
+    }
+
+    [Fact]
+    public async Task 白名单存的是坏JSON时读回来按空处理()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("测试项目");
+
+        // 老库里的值可能被别的东西改坏：读不出来就当没配，不能让整个配置接口 500
+        var row = await host.Db.Projects.FirstAsync(p => p.Id == project.Id);
+        row.AllowedCommandsJson = "不是 JSON";
+        await host.Db.SaveChangesAsync();
+
+        var config = await host.Projects.GetConfigAsync(project.Id);
+
+        Assert.Empty(config.AllowedCommands);
     }
 
     [Fact]

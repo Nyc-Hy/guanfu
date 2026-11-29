@@ -191,7 +191,7 @@ public class HumanTokenTests
         {
             if (Directory.Exists(home))
             {
-                Directory.Delete(home, recursive: true);
+                TestDirectory.Delete(home);
             }
         }
     }
@@ -213,7 +213,7 @@ public class HumanTokenTests
                 var home = Path.GetDirectoryName(store.FilePath)!;
                 if (Directory.Exists(home))
                 {
-                    Directory.Delete(home, recursive: true);
+                    TestDirectory.Delete(home);
                 }
             }
         }

@@ -1385,13 +1385,7 @@ else
         return await action(scope.ServiceProvider);
     }
 
-    /// <summary>
-    /// 这个任务用的是项目主工作区（还是自己的 worktree）。
-    ///
-    /// 界面上要分得清：主工作区是**共享**的那一个（同一时刻只允许一个 agent 占），
-    /// 自己的 worktree 是隔离的 —— 两者的提示不一样。
-    /// </summary>
-    /// <summary>活已经干完（已完成 / 已取消）—— 工位可以收了。</summary>
+    /// <summary>活已经干完（已完成 / 已取消）。</summary>
     private bool IsFinished =>
         Context?.Task.Status is TaskStatus.Done or TaskStatus.Cancelled;
 

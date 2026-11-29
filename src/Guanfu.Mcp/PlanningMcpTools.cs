@@ -83,7 +83,7 @@ public sealed class PlanningMcpTools(
     }
 
     [McpServerTool(Name = "guanfu_get_project_config")]
-    [Description("读取项目配置：仓库路径、远端、默认分支、shell 白名单、agent 启动命令、通知地址")]
+    [Description("读取项目配置：仓库路径、远端、默认分支、agent 启动命令、通知地址")]
     public async Task<ProjectConfigDto> GetProjectConfigAsync(
         Guid? projectId = null,
         CancellationToken cancellationToken = default)

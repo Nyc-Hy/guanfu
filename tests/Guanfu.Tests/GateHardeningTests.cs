@@ -422,25 +422,4 @@ public class GateHardeningTests
         var byExact = await host.Tasks.ListAsync(project.Id, key: "REQ-007");
         Assert.Single(byExact);
     }
-
-    // ---- O4：二进制判定 ----
-
-    [Fact]
-    public void 带字节序标记的文本不算二进制()
-    {
-        var utf16 = Encoding.Unicode.GetPreamble().Concat(Encoding.Unicode.GetBytes("你好，world")).ToArray();
-        Assert.False(FileSystemService.LooksBinary(utf16));
-        Assert.Equal("你好，world", FileSystemService.DecodeText(utf16));
-
-        var utf8Bom = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes("你好")).ToArray();
-        Assert.False(FileSystemService.LooksBinary(utf8Bom));
-        Assert.Equal("你好", FileSystemService.DecodeText(utf8Bom));
-    }
-
-    [Fact]
-    public void 真正的二进制还是判得出来()
-    {
-        var binary = new byte[] { 0x00, 0x01, 0x02, 0x00, 0x03, 0x00 };
-        Assert.True(FileSystemService.LooksBinary(binary));
-    }
 }

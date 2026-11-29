@@ -319,38 +319,6 @@ public class TaskPlanningTests
             () => host.Exports.ExportReviewReportAsync(task.Id));
     }
 
-    // ---- SQL 目标表识别 ----
-
-    [Theory]
-    [InlineData("UPDATE Orders SET x = 1", "Orders")]
-    [InlineData("UPDATE dbo.Orders SET x = 1", "dbo.Orders")]
-    [InlineData("UPDATE [dbo].[Orders] SET x = 1", "dbo.Orders")]
-    [InlineData("INSERT INTO Orders (a) VALUES (1)", "Orders")]
-    [InlineData("INSERT INTO dbo.Orders (a) VALUES (1)", "dbo.Orders")]
-    [InlineData("DELETE FROM Orders WHERE id = 1", "Orders")]
-    [InlineData("TRUNCATE TABLE dbo.Orders", "dbo.Orders")]
-    [InlineData("MERGE INTO dbo.Orders AS t USING src ON t.id = src.id", "dbo.Orders")]
-    public void 能认出写操作的目标表(string sql, string expected)
-    {
-        Assert.Equal(expected, SqlTargetTable.TryExtract(sql));
-    }
-
-    [Fact]
-    public void 认不出目标表时返回空而不是乱猜()
-    {
-        // 认错了比多问一次审批糟糕得多 —— 宁可返回 null
-        Assert.Null(SqlTargetTable.TryExtract("SELECT * FROM Orders"));
-        Assert.Null(SqlTargetTable.TryExtract("EXEC dbo.SomeProc"));
-        Assert.Null(SqlTargetTable.TryExtract(""));
-    }
-
-    [Fact]
-    public void 字符串里的表名不会被当成目标表()
-    {
-        // "DELETE FROM 'x'" 里的引号内容不是表名
-        Assert.Null(SqlTargetTable.TryExtract("SELECT 'DELETE FROM Orders'"));
-    }
-
     // ---- 上传类型白名单 ----
     // 脚本类（.sql / .sh / .py …）现在放行：它们是**要交付出去的东西**，
     // 归档与打包都要用到。可执行文件仍然拒。

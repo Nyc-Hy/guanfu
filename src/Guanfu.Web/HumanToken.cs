@@ -41,7 +41,7 @@ public static class HumanTokenPolicy
     /// 判断某个请求是不是「必须有人在场」的端点。
     ///
     /// 覆盖的是「拿到这个能力就能自己给自己放行」的那几个口子：
-    /// 裁决 / 撤销审批、改项目配置（agentCommand / 命令白名单）、启动外部 agent、
+    /// 裁决 / 撤销审批、改项目配置（仓库路径 / agentCommand）、启动外部 agent、
     /// 工作区搬迁、存数据库连接、改表级规则（免审批写的门）、探活数据库连接、
     /// MCP 工具开关。其余端点一律保持开放 ——
     /// agent 走 MCP、CI 走普通任务写，堵死了整套工具就没用了。
@@ -246,7 +246,7 @@ public static class HumanTokenPolicy
             return !IsRead(method);
         }
 
-        // /api/projects/{id}/config —— 改 agentCommand / 命令白名单
+        // /api/projects/{id}/config —— 改仓库路径 / agentCommand
         // 读配置是普通读，任何写方法都要人工在场
         if (segments.Length == 4
             && segments[1].Equals("projects", StringComparison.OrdinalIgnoreCase)

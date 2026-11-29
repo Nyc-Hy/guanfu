@@ -85,27 +85,4 @@ public static class Visibility
 
         return query.Where(a => a.AssigneeMemberId == memberId);
     }
-
-    /// <summary>这个范围能不能看这个任务。</summary>
-    public static bool CanSeeTask(this MemberScope scope, TaskItem task)
-    {
-        if (scope.IsAdmin)
-        {
-            return true;
-        }
-
-        if (task.AssigneeMemberId == scope.MemberId)
-        {
-            return true;
-        }
-
-        if (scope.AgentId is not null && task.ClaimedByAgentId == scope.AgentId)
-        {
-            return true;
-        }
-
-        return task.AssigneeMemberId is null
-            && string.IsNullOrWhiteSpace(task.Assignee)
-            && task.ClaimedByAgentId is null;
-    }
 }

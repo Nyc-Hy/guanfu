@@ -75,12 +75,6 @@ public sealed class McpToolState(IServiceScopeFactory scopeFactory)
         }
     }
 
-    public IReadOnlyDictionary<string, bool> Snapshot()
-    {
-        EnsureLoaded();
-        return new Dictionary<string, bool>(_overrides, StringComparer.Ordinal);
-    }
-
     /// <summary>从库里重新加载（启动时调用）。</summary>
     public async Task RefreshAsync(CancellationToken cancellationToken = default)
     {

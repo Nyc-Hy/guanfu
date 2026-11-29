@@ -20,7 +20,7 @@ public class SqlitePragmasTests : IDisposable
     {
         if (File.Exists(_dbPath))
         {
-            File.Delete(_dbPath);
+            TestDirectory.Delete(_dbPath);
         }
     }
 

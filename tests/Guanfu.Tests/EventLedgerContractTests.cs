@@ -21,7 +21,7 @@ public sealed class EventLedgerContractTests
         using var host = new GuanfuTestHost();
         var project = await host.Projects.CreateAsync("测试项目");
 
-        // 领任务要走分支守卫：项目得配了仓库路径，假 git 还得报同一个分支。
+        // 给项目配一个仓库路径：上下文包里要带分支信息。分支守卫已经作废，这里只是让场景完整。
         await host.Projects.UpdateConfigAsync(project.Id, repoPath: "/tmp/wb-test-repo");
         host.Git.Branch = "feature/login";
 

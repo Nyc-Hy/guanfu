@@ -177,13 +177,23 @@ public sealed class AuditChainArchiver(
 
     private async Task<AuditHead?> LoadHeadAsync(CancellationToken cancellationToken)
     {
-        var rows = await db.ToolCallAudits.AsNoTracking()
-            .OrderByDescending(a => a.Sequence)
-            .ToListAsync(cancellationToken);
-
+        // 只要链头和总行数。审计表只增不减、每行还带着参数与结果摘要 ——
+        // 以前是整表拉回来只为了取第一条，归档任务每 10 分钟跑一次，表越大越吃亏。
         // 链启用前的老记录没有哈希，不参与。
-        var head = rows.FirstOrDefault(a => !string.IsNullOrEmpty(a.Hash));
-        return head is null ? null : new AuditHead(head.Sequence, head.Hash, head.PrevHash, rows.Count);
+        var head = await db.ToolCallAudits.AsNoTracking()
+            .Where(a => a.Hash != null && a.Hash != "")
+            .OrderByDescending(a => a.Sequence)
+            .Select(a => new { a.Sequence, a.Hash, a.PrevHash })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (head is null)
+        {
+            return null;
+        }
+
+        var count = await db.ToolCallAudits.AsNoTracking().CountAsync(cancellationToken);
+
+        return new AuditHead(head.Sequence, head.Hash, head.PrevHash, count);
     }
 
     private static async Task<List<AuditArchiveEntry>> ReadEntriesAsync(string path, CancellationToken cancellationToken)    {

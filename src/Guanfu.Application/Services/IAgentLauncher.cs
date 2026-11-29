@@ -50,7 +50,7 @@ public interface IAgentLauncher
         string template,
         IReadOnlyDictionary<string, string> values)
     {
-        var tokens = IGitWriter.Tokenize(template);
+        var tokens = CommandLineTokenizer.Tokenize(template);
         var result = new List<string>(tokens.Count);
 
         foreach (var token in tokens)

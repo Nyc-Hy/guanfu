@@ -1,3 +1,4 @@
+using System.Runtime.Versioning;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Guanfu.Domain;
@@ -231,14 +232,10 @@ public class WorkspaceArchiverTests : IDisposable
         Assert.True(File.Exists(Path.Combine(_imported, "runs", "task-1", "agent.log")));
     }
 
-    [Fact]
+    [UnixOnlyFact]
+    [UnsupportedOSPlatform("windows")]
     public async Task 导出保留密钥文件的Unix权限()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return;  // Unix 权限只在非 Windows 上有意义
-        }
-
         await using var db = CreateDb(_home);
 
         // secret.key 源文件是 0600 —— File.Copy 默认不保留权限，会变 0644
@@ -280,7 +277,7 @@ public class WorkspaceArchiverTests : IDisposable
         {
             if (Directory.Exists(dir))
             {
-                Directory.Delete(dir, recursive: true);
+                TestDirectory.Delete(dir);
             }
         }
 

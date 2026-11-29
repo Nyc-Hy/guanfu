@@ -148,14 +148,10 @@ public interface ITaskService
         DateTimeOffset? occurredAt = null,
         CancellationToken cancellationToken = default);
 
-    /// <param name="agentId">
-    /// 问上下文的是谁 —— 工位建议要按它算（「主工作区被我占着」还是「被别人占着」）。
-    /// </param>
     Task<TaskContextDto> GetContextAsync(
         Guid id,
         int eventLimit = 20,
-        CancellationToken cancellationToken = default,
-        string? agentId = null);
+        CancellationToken cancellationToken = default);
 
     /// <summary>
     /// 设置分派信息：负责人、优先级、截止日、权重。
@@ -765,7 +761,7 @@ public sealed class TaskService(
     }
 
     /// <summary>
-    /// 谁占着这个工位 —— 给出能照着做的错误信息（照着改就能继续）。
+    /// 领活。被别人占着、前置没做完、并发到上限时，给出能照着做的错误信息（照着改就能继续）。
     /// </summary>
     public async Task<ClaimOutcomeDto> ClaimAsync(
         Guid id,
@@ -1569,8 +1565,7 @@ public sealed class TaskService(
     public async Task<TaskContextDto> GetContextAsync(
         Guid id,
         int eventLimit = 20,
-        CancellationToken cancellationToken = default,
-        string? agentId = null)
+        CancellationToken cancellationToken = default)
     {
         var task = await db.Tasks.AsNoTracking()
             .VisibleTo(Scope)
@@ -1604,7 +1599,9 @@ public sealed class TaskService(
             .Take(Math.Clamp(eventLimit, 1, 200))
             .ToListAsync(cancellationToken);
 
-        var gitState = project?.RepoPath is { } repoPath ? git.Inspect(repoPath) : null;
+        var gitState = project?.RepoPath is { } repoPath
+            ? await git.InspectAsync(repoPath, cancellationToken)
+            : null;
 
         var projectContext = new ProjectContextDto(
             project?.Id ?? task.ProjectId,

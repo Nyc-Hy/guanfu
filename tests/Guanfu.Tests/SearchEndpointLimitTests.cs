@@ -141,7 +141,7 @@ public class SearchEndpointLimitTests
         {
             await app.StopAsync();
             await app.DisposeAsync();
-            Directory.Delete(home, recursive: true);
+            TestDirectory.Delete(home);
         }
     }
 }

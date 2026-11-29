@@ -72,8 +72,6 @@ public sealed record DispatchSuggestionDto(
     IReadOnlyList<string> Reasons,
     /// <summary>它做完能解锁几个任务（别人在等它）。</summary>
     int Unblocks,
-    /// <summary>工位提示（主工作区被占着 → 要自己开 worktree）。空 = 现在就能开工。</summary>
-    string? StationHint,
     DateTimeOffset CreatedAt,
     /// <summary>人工排的位次（为空 = 没排）。</summary>
     int? PinnedOrder = null,
@@ -167,12 +165,6 @@ public sealed class DispatchService(
             .GroupBy(e => e.TaskId)
             .ToDictionary(g => g.Key, g => g.Last().Actor);
 
-        // 现在被谁领着
-        var mainHolder = tasks.FirstOrDefault(t =>
-            t.LeaseExpiresAt is not null &&
-            t.LeaseExpiresAt.Value > now &&
-            t.ClaimedByAgentId is not null);
-
         var suggestions = new List<DispatchSuggestionDto>();
 
         foreach (var task in tasks)
@@ -262,18 +254,6 @@ public sealed class DispatchService(
                 reasons.Add($"做完能解锁 {unblocks} 个任务");
             }
 
-            // 工位：主工作区被占着 → 要并行就得开自己的 worktree
-            string? stationHint = null;
-            if (mainHolder is not null &&
-                !string.Equals(mainHolder.ClaimedByAgentId, task.ClaimedByAgentId, StringComparison.Ordinal))
-            {
-                stationHint = $"主工作区被 {mainHolder.ClaimedByAgentId} 占着，要并行就得开自己的 worktree";
-            }
-            else
-            {
-                reasons.Add("现在没人占主工作区");
-            }
-
             suggestions.Add(new DispatchSuggestionDto(
                 task.Id,
                 task.Key,
@@ -285,7 +265,6 @@ public sealed class DispatchService(
                 Math.Round(score, 1),
                 reasons,
                 unblocks,
-                stationHint,
                 task.CreatedAt,
                 task.PinnedOrder,
                 task.Assignee));

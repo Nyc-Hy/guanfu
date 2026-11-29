@@ -101,10 +101,10 @@ public sealed class TaskUsageService(
         var project = await db.Projects.AsNoTracking()
             .FirstOrDefaultAsync(p => p.Id == task.ProjectId, cancellationToken);
 
-        var calls = await db.ToolCallAudits.AsNoTracking()
-            .Where(a => a.TaskId == taskId)
-            .Select(a => a.ToolName)
-            .ToListAsync(cancellationToken);
+        // 只要两个数：别把每次调用的工具名都拉回来再数（任务详情页每次刷新都问一遍）
+        var usageQuery = db.ToolCallAudits.AsNoTracking().Where(a => a.TaskId == taskId);
+        var callCount = await usageQuery.CountAsync(cancellationToken);
+        var distinctTools = await usageQuery.Select(a => a.ToolName).Distinct().CountAsync(cancellationToken);
 
         var events = await db.StatusEvents.AsNoTracking()
             .CountAsync(e => e.TaskId == taskId, cancellationToken);
@@ -119,8 +119,8 @@ public sealed class TaskUsageService(
             task.Id,
             task.Key,
             task.Title,
-            calls.Count,
-            calls.Distinct(StringComparer.Ordinal).Count(),
+            callCount,
+            distinctTools,
             events,
             Math.Round(leaseMinutes, 1),
             task.ClaimedByAgentId,

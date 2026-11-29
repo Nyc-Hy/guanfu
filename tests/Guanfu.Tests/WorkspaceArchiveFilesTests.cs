@@ -1,3 +1,4 @@
+using System.Runtime.Versioning;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Guanfu.Application.Services;
@@ -95,18 +96,14 @@ public class WorkspaceArchiveFilesTests : IDisposable
         }
         finally
         {
-            Directory.Delete(notAnExport, recursive: true);
+            TestDirectory.Delete(notAnExport);
         }
     }
 
-    [Fact]
+    [UnixOnlyFact]
+    [UnsupportedOSPlatform("windows")]
     public void 导入按清单里的keyMode恢复密钥权限()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return;  // Unix 权限只在非 Windows 上有意义
-        }
-
         // 导出物经 zip / 不保留权限的文件系统中转：文件本身已经是 0644，
         // 只有 manifest 里的 keyMode 还记得它原本是 0600
         File.SetUnixFileMode(
@@ -123,14 +120,10 @@ public class WorkspaceArchiveFilesTests : IDisposable
             File.GetUnixFileMode(Path.Combine(_target, "secret.key")));
     }
 
-    [Fact]
+    [UnixOnlyFact]
+    [UnsupportedOSPlatform("windows")]
     public void 老导出包没有keyMode时密钥按0600落地()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
         File.SetUnixFileMode(
             Path.Combine(_source, "secret.key"),
             UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
@@ -147,14 +140,10 @@ public class WorkspaceArchiveFilesTests : IDisposable
             File.GetUnixFileMode(Path.Combine(_target, "secret.key")));
     }
 
-    [Fact]
+    [UnixOnlyFact]
+    [UnsupportedOSPlatform("windows")]
     public async Task 导出再导入会恢复密钥的Unix权限()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
         var home = Path.Combine(Path.GetTempPath(), "wb-key-home-" + Guid.NewGuid().ToString("N"));
         var export = Path.Combine(Path.GetTempPath(), "wb-key-export-" + Guid.NewGuid().ToString("N"));
         var imported = Path.Combine(Path.GetTempPath(), "wb-key-import-" + Guid.NewGuid().ToString("N"));
@@ -194,7 +183,7 @@ public class WorkspaceArchiveFilesTests : IDisposable
             {
                 if (Directory.Exists(dir))
                 {
-                    Directory.Delete(dir, recursive: true);
+                    TestDirectory.Delete(dir);
                 }
             }
         }
@@ -206,7 +195,7 @@ public class WorkspaceArchiveFilesTests : IDisposable
         {
             if (Directory.Exists(dir))
             {
-                Directory.Delete(dir, recursive: true);
+                TestDirectory.Delete(dir);
             }
         }
 

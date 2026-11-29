@@ -40,7 +40,10 @@ public class Project
     /// </summary>
     public string? RepoRoot { get; set; }
 
-    /// <summary>允许 shell.run 执行的命令前缀（JSON 数组）。不在白名单里的一律拒绝。</summary>
+    /// <summary>
+    /// 历史字段：命令白名单（JSON 数组）。约束它的跑命令工具已经下线，
+    /// 现在没有任何地方按它拦截；留着是为了老库里的值能原样读写。
+    /// </summary>
     public string? AllowedCommandsJson { get; set; }
 
     /// <summary>启动 agent 的命令模板，支持 {taskId} {title} {project} {repoPath} 占位符。</summary>
@@ -362,7 +365,7 @@ public class MilestoneSpec
 }
 
 /// <summary>需求任务。</summary>
-public class TaskItem
+public class TaskItem : IProgressTask
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid ProjectId { get; set; }

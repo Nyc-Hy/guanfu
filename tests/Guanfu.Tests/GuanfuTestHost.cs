@@ -85,7 +85,6 @@ public sealed class GuanfuTestHost : IDisposable
 
     public MilestoneService Milestones => new(_db, Clock, Specs);
     public MetricsService Metrics => new(_db, Clock);
-    public FileSystemService Files => new(_db);
     public TaskDependencyService Dependencies => new(_db, Clock);
 
     /// <summary>会话服务（绑定链路）。</summary>
@@ -116,50 +115,22 @@ public sealed class GuanfuTestHost : IDisposable
         public void Advance(TimeSpan delta) => UtcNow = UtcNow.Add(delta);
     }
 
-    /// <summary>可编程的 git 状态：分支、脏标记都能随便设。</summary>
+    /// <summary>可编程的 git 状态：分支、HEAD 都能随便设。</summary>
     public sealed class FakeGitInspector : IGitInspector
     {
         public string? Branch { get; set; }
 
+        /// <summary>读仓库时的错误（模拟「仓库读不到」）。</summary>
         public string? Error { get; set; }
 
         /// <summary>HEAD 的 sha。评审轮次绑 commit 的测试要能改它（默认值保持既有断言不变）。</summary>
         public string? HeadSha { get; set; } = "abc123";
 
-        /// <summary>待提交内容指纹。默认 null = 读不到，调用方必须按拒绝处理。</summary>
-        public string? PendingCommitFingerprint { get; set; }
+        public Task<GitState> InspectAsync(string repoPath, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new GitState(Branch, HeadSha, false, 0, Error));
 
-        /// <summary>某个 commit 改动的文件。产出文件采集的测试要能改它。</summary>
-        public List<GitFileChange> CommitFileChanges { get; set; } = [];
-
-        /// <summary>工作区里改动的文件。</summary>
-        public List<GitFileChange> WorkingTreeFileChanges { get; set; } = [];
-
-        public GitState Inspect(string repoPath) =>
-            new(Branch, HeadSha, false, 0, Error);
-
-        public string? GetPendingCommitFingerprint(string repoPath) => PendingCommitFingerprint;
-
-        public IReadOnlyList<GitFileChange> GetCommitFileChanges(string repoPath, string commitSha) =>
-            CommitFileChanges;
-
-        public IReadOnlyList<GitFileChange> GetWorkingTreeFileChanges(string repoPath) =>
-            WorkingTreeFileChanges;
-
-        /// <summary>读工作区时的错误（模拟「仓库读不到」）。</summary>
-        public string? WorkingTreeError { get; set; }
-
-        public GitWorkingTreeResult GetWorkingTreeChanges(string repoPath) =>
-            WorkingTreeError is null
-                ? new GitWorkingTreeResult(WorkingTreeFileChanges)
-                : new GitWorkingTreeResult([], Failed: true, Error: WorkingTreeError);
-
-        public string? GetHeadSha(string repoPath) => HeadSha;
-
-        /// <summary>仓库里的 worktree（默认只有主 checkout）。</summary>
-        public List<GitWorktree> Worktrees { get; set; } = [];
-
-        public IReadOnlyList<GitWorktree> ListWorktrees(string repoPath) => Worktrees;
+        public Task<string?> GetHeadShaAsync(string repoPath, CancellationToken cancellationToken = default) =>
+            Task.FromResult(HeadSha);
     }
 
     /// <summary>假连接探活器：默认连通，可以设成抛异常来验证失败路径。</summary>

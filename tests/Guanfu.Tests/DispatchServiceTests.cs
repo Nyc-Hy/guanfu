@@ -153,17 +153,17 @@ public class DispatchServiceTests
     }
 
     [Fact]
-    public async Task 工位要标出是不是主工作区()
+    public async Task 正在干的活标出是谁在干()
     {
         using var host = new GuanfuTestHost();
         var project = await host.Projects.CreateAsync("P");
-        var task = await host.Tasks.CreateAsync(project.Id, "有工位的");
+        var task = await host.Tasks.CreateAsync(project.Id, "正在干的");
 
         await host.Tasks.ClaimAsync(task.Id, "agent-a");
 
         var board = await new DispatchService(host.Db, host.Clock).GetAsync(project.Id);
 
-        // 没绑仓库的项目 → 工位为空 → 算主工作区
+        // 看板上「正在发生」的活要带上是谁认领的
         Assert.Equal("agent-a", board.InProgress[0].ClaimedBy);
     }
 }

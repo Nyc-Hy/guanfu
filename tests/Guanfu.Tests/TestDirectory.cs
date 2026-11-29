@@ -1,0 +1,77 @@
+using Microsoft.Data.Sqlite;
+
+namespace Guanfu.Tests;
+
+/// <summary>
+/// 测试临时目录的收摊。
+///
+/// Windows 上 <c>Directory.Delete(path, recursive: true)</c> 有两个坑，
+/// ubuntu / macOS 上都不出现，所以以前没人管：
+/// - 连接池里的空闲 SQLite 连接还握着 .db / -wal / -shm —— 得先清连接池；
+/// - git 对象文件是只读的 —— 得先去掉只读属性。
+/// </summary>
+internal static class TestDirectory
+{
+    public static void Delete(string? path)
+    {
+        if (string.IsNullOrEmpty(path))
+        {
+            return;
+        }
+
+        // 清完之后偶发还有句柄没放干净（杀掉的子进程刚退出），给几次机会。
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                DeleteCore(path);
+                return;
+            }
+            catch (IOException) when (attempt < 3)
+            {
+                Thread.Sleep(attempt * 50);
+            }
+            catch (UnauthorizedAccessException) when (attempt < 3)
+            {
+                Thread.Sleep(attempt * 50);
+            }
+        }
+    }
+
+    private static void DeleteCore(string path)
+    {
+        // 连接池是进程级的：别的测试类正在用的连接不受影响（用完归还时直接关掉，
+        // 下次再开新的）。
+        SqliteConnection.ClearAllPools();
+
+        if (Directory.Exists(path))
+        {
+            ClearReadOnly(path);
+            Directory.Delete(path, recursive: true);
+        }
+        else if (File.Exists(path))
+        {
+            File.SetAttributes(path, FileAttributes.Normal);
+            File.Delete(path);
+
+            // 一个库不止一个文件：WAL 模式下还有 -wal / -shm，回滚日志是 -journal。
+            // 只删 .db 的话旁边的小文件会一直躺在临时目录里。
+            foreach (var suffix in new[] { "-wal", "-shm", "-journal" })
+            {
+                File.Delete(path + suffix);
+            }
+        }
+    }
+
+    private static void ClearReadOnly(string root)
+    {
+        foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+        {
+            var attributes = File.GetAttributes(file);
+            if ((attributes & FileAttributes.ReadOnly) != 0)
+            {
+                File.SetAttributes(file, attributes & ~FileAttributes.ReadOnly);
+            }
+        }
+    }
+}

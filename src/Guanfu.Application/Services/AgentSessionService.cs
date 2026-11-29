@@ -51,11 +51,6 @@ public interface IAgentSessionService
         Guid? projectId = null,
         CancellationToken cancellationToken = default);
 
-    /// <summary>按仓库路径找项目。不建会话 —— 只想知道这个目录归谁。</summary>
-    Task<ProjectSummaryDto?> FindProjectByRepoAsync(
-        string repoPath,
-        CancellationToken cancellationToken = default);
-
     Task<AgentSessionDto?> GetAsync(Guid sessionId, CancellationToken cancellationToken = default);
 
     /// <summary>按 MCP 协议会话 id 找会话。同一个协议会话不该碎成一堆会话。</summary>
@@ -225,45 +220,6 @@ public sealed class AgentSessionService(IAppDbContext db, IClock clock) : IAgent
         await db.SaveChangesAsync(cancellationToken);
 
         return SessionBindResult.Succeeded(await BuildDtoAsync(session, cancellationToken));
-    }
-
-    public async Task<ProjectSummaryDto?> FindProjectByRepoAsync(
-        string repoPath,
-        CancellationToken cancellationToken = default)
-    {
-        if (string.IsNullOrWhiteSpace(repoPath))
-        {
-            return null;
-        }
-
-        var matches = await FindProjectMatchesAsync(Canonicalize(repoPath), cancellationToken);
-        var project = matches.Count > 0 ? matches[0] : null;
-
-        if (project is null)
-        {
-            return null;
-        }
-
-        var tasks = await db.Tasks
-            .Where(t => t.ProjectId == project.Id)
-            .AsNoTracking()
-            .ToListAsync(cancellationToken);
-
-        return new ProjectSummaryDto(
-            project.Id,
-            project.Name,
-            project.Description,
-            0,
-            tasks.Count,
-            0,
-            0,
-            0,
-            null,
-            false,
-            project.RepoPath,
-            project.DefaultBranch,
-            project.RepoRemote,
-            project.WorkspaceId);
     }
 
     public async Task<AgentSessionDto?> GetAsync(Guid sessionId, CancellationToken cancellationToken = default)

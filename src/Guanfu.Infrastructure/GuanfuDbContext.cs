@@ -186,6 +186,10 @@ public sealed class GuanfuDbContext(DbContextOptions<GuanfuDbContext> options) :
                 .OnDelete(DeleteBehavior.Cascade);
 
             e.HasIndex(x => new { x.TaskId, x.CreatedAt });
+
+            // 「最近发生的事」是按时间倒序取前几十条：复合索引以 TaskId 打头，
+            // 带不上这个排序，账本越长首页刷一次就越慢。
+            e.HasIndex(x => x.CreatedAt);
         });
 
         modelBuilder.Entity<Document>(e =>
@@ -502,6 +506,9 @@ public sealed class GuanfuDbContext(DbContextOptions<GuanfuDbContext> options) :
             e.HasIndex(x => x.TaskId);
             e.HasIndex(x => x.Hash);
             e.HasIndex(x => x.Sequence);
+
+            // 项目用量是按项目查的：没有它就是整表扫（这是库里最大的一张表）
+            e.HasIndex(x => x.ProjectId);
         });
 
         modelBuilder.Entity<DbConnectionConfig>(e =>

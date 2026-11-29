@@ -44,9 +44,6 @@ public interface ITaskDependencyService
 
     /// <summary>删掉一条依赖。</summary>
     Task RemoveAsync(Guid taskId, Guid dependsOnTaskId, CancellationToken cancellationToken = default);
-
-    /// <summary>还有几个前置任务没做完。0 表示可以开工。</summary>
-    Task<int> CountPendingAsync(Guid taskId, CancellationToken cancellationToken = default);
 }
 
 public sealed class TaskDependencyService(IAppDbContext db, IClock clock) : ITaskDependencyService
@@ -240,12 +237,6 @@ public sealed class TaskDependencyService(IAppDbContext db, IClock clock) : ITas
         await db.SaveChangesAsync(cancellationToken);
     }
 
-    public async Task<int> CountPendingAsync(Guid taskId, CancellationToken cancellationToken = default)
-    {
-        var counts = await PendingDependencyCounts.CountAsync(db, [taskId], cancellationToken);
-        return counts.GetValueOrDefault(taskId);
-    }
-
     /// <summary>
     /// 加这条依赖会不会形成环。
     ///
@@ -384,15 +375,6 @@ public static class TaskEventTypes
 
     /// <summary>项目规约（DoD）某一条的判定结果。</summary>
     public const string SpecVerdictResult = "review.spec_verdict";
-
-    /// <summary>放掉工位（worktree 登记被清掉，等着清理）。</summary>
-    public const string StationReleased = "task.station_released";
-
-    /// <summary>活干完了 —— 那个工位可以收了。</summary>
-    public const string StationReadyToClean = "task.station_ready_to_clean";
-
-    /// <summary>产出采集失败（工作区读不到，产出可能不完整）。</summary>
-    public const string ArtifactCaptureFailed = "artifact.capture_failed";
 
     /// <summary>某个评审维度被认领（多 agent 分工）。</summary>
     public const string ReviewDimensionClaimed = "review.dimension_claimed";

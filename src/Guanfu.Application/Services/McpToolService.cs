@@ -19,8 +19,7 @@ public sealed record McpToolInfo(
 /// MCP 工具开关。关掉的工具不再出现在 tools/list，调用也会被拒。
 ///
 /// 作用域是**观复级**（不是项目级）：MCP 的 tools/list 是会话级的，
-/// 没有项目参数，没法按项目返回不同的工具清单。要按项目管就用项目配置里的
-/// 命令白名单。
+/// 没有项目参数，没法按项目返回不同的工具清单。
 /// </summary>
 public interface IMcpToolService
 {

@@ -85,27 +85,6 @@ public class DispatchSuggestionTests
     }
 
     [Fact]
-    public async Task 主工作区被占时要提示开自己的worktree()
-    {
-        using var host = new GuanfuTestHost();
-        var project = await host.Projects.CreateAsync("P");
-        var task = await host.Tasks.CreateAsync(project.Id, "能干的活");
-
-        var service = new DispatchService(host.Db, host.Clock);
-        var before = await service.SuggestAsync(project.Id);
-        Assert.Null(before[0].StationHint);
-
-        // 另一个 agent 占了主工作区
-        var holder = await host.Tasks.CreateAsync(project.Id, "占着的活");
-        await host.Tasks.ClaimAsync(holder.Id, "agent-a");
-
-        var after = await service.SuggestAsync(project.Id);
-        var suggestion = after.First(s => s.TaskId == task.Id);
-        Assert.NotNull(suggestion.StationHint);
-        Assert.Contains("worktree", suggestion.StationHint);
-    }
-
-    [Fact]
     public async Task 人工排的活排最前()
     {
         using var host = new GuanfuTestHost();

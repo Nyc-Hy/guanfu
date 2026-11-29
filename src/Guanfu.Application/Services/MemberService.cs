@@ -43,9 +43,6 @@ public interface IMemberService
 
     Task<MemberDto?> GetAsync(Guid id, CancellationToken cancellationToken = default);
 
-    /// <summary>按登录名找。</summary>
-    Task<MemberDto?> FindByUserNameAsync(string? userName, CancellationToken cancellationToken = default);
-
     /// <summary>改角色。</summary>
     Task<MemberDto> SetRoleAsync(Guid id, MemberRole role, CancellationToken cancellationToken = default);
 
@@ -158,24 +155,6 @@ public sealed class MemberService(IAppDbContext db, IClock clock) : IMemberServi
         var member = await db.Members
             .AsNoTracking()
             .FirstOrDefaultAsync(m => m.Id == id, cancellationToken);
-
-        return member is null ? null : ToDto(member);
-    }
-
-    public async Task<MemberDto?> FindByUserNameAsync(
-        string? userName,
-        CancellationToken cancellationToken = default)
-    {
-        if (string.IsNullOrWhiteSpace(userName))
-        {
-            return null;
-        }
-
-        var normalized = NormalizeUserName(userName);
-
-        var member = await db.Members
-            .AsNoTracking()
-            .FirstOrDefaultAsync(m => m.UserNameNormalized == normalized, cancellationToken);
 
         return member is null ? null : ToDto(member);
     }

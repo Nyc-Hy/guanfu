@@ -269,11 +269,12 @@ public sealed class VisibilityTests
         var alice = await members.CreateAsync("alice", "爱丽丝", "password-1");
         var bob = await members.CreateAsync("bob", "鲍勃", "password-2");
 
+        // 每条的载荷都不一样：同工具 + 同载荷的请求会被合并成同一条审批
         var requester = new ApprovalService(host.Db, host.Clock, null, new FakeScope(null));
 
         await requester.RequestAsync("db_execute", "db.write", "{}", "爱丽丝的活", "agent-a",
             assigneeMemberId: alice.Id);
-        await requester.RequestAsync("db_execute", "db.write", "{}", "鲍勃的活", "agent-b",
+        await requester.RequestAsync("db_execute", "db.write", "{\"n\":3}", "鲍勃的活", "agent-b",
             assigneeMemberId: bob.Id);
 
         var asAlice = new ApprovalService(host.Db, host.Clock, null, new FakeScope(Member(alice.Id)));
@@ -281,6 +282,34 @@ public sealed class VisibilityTests
 
         Assert.Single(visible);
         Assert.Equal("爱丽丝的活", visible[0].Summary);
+    }
+
+    [Fact]
+    public async Task 待审批的个数也按身份收()
+    {
+        // 徽章只要一个数：数和列表必须是同一个口径，不然徽章上会露出别人的单子数
+        using var host = new GuanfuTestHost();
+        var members = new MemberService(host.Db, host.Clock);
+
+        var alice = await members.CreateAsync("alice", "爱丽丝", "password-1");
+        var bob = await members.CreateAsync("bob", "鲍勃", "password-2");
+
+        var requester = new ApprovalService(host.Db, host.Clock, null, new FakeScope(null));
+
+        // 每条的载荷都不一样：同工具 + 同载荷的待审申请会被合并成同一条审批
+        await requester.RequestAsync("db_execute", "db.write", "{}", "爱丽丝的活", "agent-a",
+            assigneeMemberId: alice.Id);
+        await requester.RequestAsync("db_execute", "db.write", "{\"n\":2}", "爱丽丝的另一件", "agent-a",
+            assigneeMemberId: alice.Id);
+        await requester.RequestAsync("db_execute", "db.write", "{\"n\":3}", "鲍勃的活", "agent-b",
+            assigneeMemberId: bob.Id);
+
+        var asAlice = new ApprovalService(host.Db, host.Clock, null, new FakeScope(Member(alice.Id)));
+        var asAdmin = new ApprovalService(
+            host.Db, host.Clock, null, new FakeScope(Member(alice.Id, MemberRole.Admin)));
+
+        Assert.Equal(2, await asAlice.CountPendingAsync());
+        Assert.Equal(3, await asAdmin.CountPendingAsync());
     }
 
     [Fact]

@@ -221,10 +221,15 @@ public sealed class OverviewService(IAppDbContext db, IClock clock,
 
         // 最近事件：观复自己记下的事（状态迁移、评审、产物…）。
         // 可见性同样按人过滤 —— 看不见的活，它的流水也不该出现在总览里。
+        // 只取要显示的列：Payload 动辄十几 KB，首页只要「谁、干了什么、什么时候」。
         var recentEvents = await db.StatusEvents
             .AsNoTracking()
             .OrderByDescending(e => e.CreatedAt)
             .Take(60)
+            .Select(e => new
+            {
+                e.Id, e.EventType, e.Actor, e.Source, e.Note, e.FromStatus, e.ToStatus, e.TaskId, e.CreatedAt
+            })
             .ToListAsync(cancellationToken);
 
         var eventTaskIds = recentEvents.Select(e => e.TaskId).Distinct().ToList();
@@ -292,10 +297,19 @@ public sealed class OverviewService(IAppDbContext db, IClock clock,
                 s.LastSeenAt))
             .ToList();
 
+        // 各项目的任务数一条查询数完 —— 别在循环里每个项目 COUNT 一次（首页 15 秒刷一遍）
+        var projectTaskCounts = await db.Tasks
+            .AsNoTracking()
+            .GroupBy(t => t.ProjectId)
+            .Select(g => new { ProjectId = g.Key, Count = g.Count() })
+            .ToListAsync(cancellationToken);
+
+        var taskCountByProject = projectTaskCounts.ToDictionary(c => c.ProjectId, c => c.Count);
+
         var projectSummaries = new List<ProjectSummaryDto>(projects.Count);
         foreach (var project in projects)
         {
-            var count = await db.Tasks.CountAsync(t => t.ProjectId == project.Id, cancellationToken);
+            var count = taskCountByProject.GetValueOrDefault(project.Id);
             projectSummaries.Add(new ProjectSummaryDto(
                 project.Id,
                 project.Name,

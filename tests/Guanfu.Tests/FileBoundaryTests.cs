@@ -47,7 +47,7 @@ public class FileBoundaryTests : IDisposable
 
         if (Directory.Exists(_tmp))
         {
-            Directory.Delete(_tmp, recursive: true);
+            TestDirectory.Delete(_tmp);
         }
 
         GC.SuppressFinalize(this);
@@ -55,23 +55,27 @@ public class FileBoundaryTests : IDisposable
 
     private static string FullRoot(string root) => Path.GetFullPath(root);
 
+    /// <summary>以 root 为边界解析相对路径，越界抛 GuanfuException。</summary>
+    private static string ResolveInside(string root, string? relativePath) =>
+        PathBoundary.Resolve(root, relativePath, message => new GuanfuException(message));
+
     private FileDocumentStore NewStore() =>
         new(Options.Create(new GuanfuOptions { HomeDirectory = _home }));
 
-    // ---------- 文件系统工具的路径边界 ----------
+    // ---------- 路径边界 ----------
 
     [Fact]
     public void 根目录本身允许()
     {
-        Assert.Equal(FullRoot(_root), FileSystemService.ResolveInside(_root, null));
-        Assert.Equal(FullRoot(_root), FileSystemService.ResolveInside(_root, ""));
-        Assert.Equal(FullRoot(_root), FileSystemService.ResolveInside(_root, "."));
+        Assert.Equal(FullRoot(_root), ResolveInside(_root, null));
+        Assert.Equal(FullRoot(_root), ResolveInside(_root, ""));
+        Assert.Equal(FullRoot(_root), ResolveInside(_root, "."));
     }
 
     [Fact]
     public void 根下的文件允许()
     {
-        var resolved = FileSystemService.ResolveInside(_root, "src/app.cs");
+        var resolved = ResolveInside(_root, "src/app.cs");
 
         Assert.Equal(Path.Combine(FullRoot(_root), "src", "app.cs"), resolved);
     }
@@ -79,7 +83,7 @@ public class FileBoundaryTests : IDisposable
     [Fact]
     public void 根外的相对路径被拒绝()
     {
-        Assert.Throws<GuanfuException>(() => FileSystemService.ResolveInside(_root, "../outside.txt"));
+        Assert.Throws<GuanfuException>(() => ResolveInside(_root, "../outside.txt"));
     }
 
     /// <summary>核心回归用例：同前缀兄弟目录。</summary>
@@ -91,7 +95,7 @@ public class FileBoundaryTests : IDisposable
         File.WriteAllText(Path.Combine(secrets, "secret.txt"), "top secret");
 
         var ex = Assert.Throws<GuanfuException>(
-            () => FileSystemService.ResolveInside(_root, "../wb-root-secrets/secret.txt"));
+            () => ResolveInside(_root, "../wb-root-secrets/secret.txt"));
 
         // 报错要说清楚是哪个路径越界，agent 才能自我纠正
         Assert.Contains("wb-root-secrets", ex.Message);
@@ -100,13 +104,13 @@ public class FileBoundaryTests : IDisposable
     [Fact]
     public void 多级上跳被拒绝()
     {
-        Assert.Throws<GuanfuException>(() => FileSystemService.ResolveInside(_root, "../../etc/passwd"));
+        Assert.Throws<GuanfuException>(() => ResolveInside(_root, "../../etc/passwd"));
     }
 
     [Fact]
     public void 绝对路径被拒绝()
     {
-        Assert.Throws<GuanfuException>(() => FileSystemService.ResolveInside(_root, "/etc/passwd"));
+        Assert.Throws<GuanfuException>(() => ResolveInside(_root, "/etc/passwd"));
     }
 
     [Fact]
@@ -114,24 +118,24 @@ public class FileBoundaryTests : IDisposable
     {
         var withSlash = _root + Path.DirectorySeparatorChar;
 
-        Assert.Equal(FullRoot(_root), FileSystemService.ResolveInside(withSlash, null));
-        Assert.Equal(Path.Combine(FullRoot(_root), "src", "app.cs"), FileSystemService.ResolveInside(withSlash, "src/app.cs"));
+        Assert.Equal(FullRoot(_root), ResolveInside(withSlash, null));
+        Assert.Equal(Path.Combine(FullRoot(_root), "src", "app.cs"), ResolveInside(withSlash, "src/app.cs"));
 
         // 带斜杠也不能变成绕过
         Assert.Throws<GuanfuException>(
-            () => FileSystemService.ResolveInside(withSlash, "../wb-root-secrets/secret.txt"));
+            () => ResolveInside(withSlash, "../wb-root-secrets/secret.txt"));
     }
 
     [Fact]
     public void 根目录是斜杠时不误伤()
     {
         // root = "/" 时任何绝对路径都在根内，不该被拦
-        var resolved = FileSystemService.ResolveInside("/", "etc/hosts");
+        var resolved = ResolveInside("/", "etc/hosts");
 
         Assert.Equal(Path.GetFullPath("/etc/hosts"), resolved);
     }
 
-    [Fact]
+    [SymbolicLinkFact]
     public void 软链指向根外被拒绝()
     {
         var outside = Path.Combine(_tmp, "outside");
@@ -141,11 +145,11 @@ public class FileBoundaryTests : IDisposable
         Directory.CreateSymbolicLink(Path.Combine(_root, "link"), outside);
         File.CreateSymbolicLink(Path.Combine(_root, "secret-link.txt"), Path.Combine(outside, "secret.txt"));
 
-        Assert.Throws<GuanfuException>(() => FileSystemService.ResolveInside(_root, "link/secret.txt"));
-        Assert.Throws<GuanfuException>(() => FileSystemService.ResolveInside(_root, "secret-link.txt"));
+        Assert.Throws<GuanfuException>(() => ResolveInside(_root, "link/secret.txt"));
+        Assert.Throws<GuanfuException>(() => ResolveInside(_root, "secret-link.txt"));
     }
 
-    [Fact]
+    [SymbolicLinkFact]
     public void 软链指向根内不误伤()
     {
         var other = Path.Combine(_root, "other");
@@ -153,12 +157,12 @@ public class FileBoundaryTests : IDisposable
         File.WriteAllText(Path.Combine(other, "inside.txt"), "ok");
         Directory.CreateSymbolicLink(Path.Combine(_root, "link"), other);
 
-        var resolved = FileSystemService.ResolveInside(_root, "link/inside.txt");
+        var resolved = ResolveInside(_root, "link/inside.txt");
 
         Assert.Equal(Path.Combine(FullRoot(_root), "link", "inside.txt"), resolved);
     }
 
-    [Fact]
+    [SymbolicLinkFact]
     public void 根目录本身是软链时不误伤()
     {
         var real = Path.Combine(_tmp, "real-root");
@@ -167,7 +171,7 @@ public class FileBoundaryTests : IDisposable
         var link = Path.Combine(_tmp, "linked-root");
         Directory.CreateSymbolicLink(link, real);
 
-        var resolved = FileSystemService.ResolveInside(link, "a.txt");
+        var resolved = ResolveInside(link, "a.txt");
 
         Assert.Equal(Path.Combine(Path.GetFullPath(link), "a.txt"), resolved);
     }

@@ -1,3 +1,4 @@
+using System.Runtime.Versioning;
 using Microsoft.Extensions.Options;
 using Guanfu.Application.Services;
 using Guanfu.Infrastructure;
@@ -22,7 +23,7 @@ public class SecretProtectorTests : IDisposable
     {
         if (Directory.Exists(_home))
         {
-            Directory.Delete(_home, recursive: true);
+            TestDirectory.Delete(_home);
         }
 
         GC.SuppressFinalize(this);
@@ -31,14 +32,10 @@ public class SecretProtectorTests : IDisposable
     private AesSecretProtector NewProtector() =>
         new(Options.Create(new GuanfuOptions { HomeDirectory = _home }));
 
-    [Fact]
+    [UnixOnlyFact]
+    [UnsupportedOSPlatform("windows")]
     public void 密钥文件权限是0600()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
         NewProtector();
 
         var path = Path.Combine(_home, "secret.key");

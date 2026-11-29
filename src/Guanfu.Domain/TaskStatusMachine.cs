@@ -60,8 +60,4 @@ public static class TaskStatusMachine
 
     public static bool IsTerminal(TaskStatus status) =>
         status is TaskStatus.Done or TaskStatus.Cancelled;
-
-    /// <summary>是否允许直接阻塞/取消的通用出口状态。</summary>
-    public static bool IsExceptionState(TaskStatus status) =>
-        status is TaskStatus.Blocked or TaskStatus.Cancelled;
 }

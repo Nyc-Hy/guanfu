@@ -38,6 +38,12 @@ public interface IApprovalService
         /// </summary>
         int limit = 500);
 
+    /// <summary>
+    /// 待审批有几条（按身份过滤）。只要个数的时候用它，别拉列表回来数 ——
+    /// 侧栏徽章每个页面每 30 秒问一次，而列表一条带着载荷、任务和项目。
+    /// </summary>
+    Task<int> CountPendingAsync(CancellationToken cancellationToken = default);
+
     Task<ApprovalDto> DecideAsync(
         Guid id,
         bool approve,
@@ -307,6 +313,17 @@ public sealed class ApprovalService(
             .ToListAsync(cancellationToken);
 
         return approvals.Select(ToDto).ToList();
+    }
+
+    public async Task<int> CountPendingAsync(CancellationToken cancellationToken = default)
+    {
+        // 与 ListAsync 同一口径：先把过期的待审落库，不然数里含着早就过期的单子
+        await ExpireOverdueAsync(cancellationToken);
+
+        return await db.Approvals
+            .AsNoTracking()
+            .VisibleTo(Scope)
+            .CountAsync(a => a.Status == ApprovalStatus.Pending, cancellationToken);
     }
 
     public async Task<ApprovalDto> DecideAsync(

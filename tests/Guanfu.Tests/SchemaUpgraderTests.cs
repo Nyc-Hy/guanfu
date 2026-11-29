@@ -24,7 +24,7 @@ public class SchemaUpgraderTests : IDisposable
     {
         if (File.Exists(_dbPath))
         {
-            File.Delete(_dbPath);
+            TestDirectory.Delete(_dbPath);
         }
     }
 
@@ -233,6 +233,25 @@ public class SchemaUpgraderTests : IDisposable
         command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='IX_tasks_ProjectId_Key';";
         var count = Convert.ToInt64(await command.ExecuteScalarAsync());
         Assert.Equal(1, count);
+    }
+
+    [Fact]
+    public async Task 老库会补上首页热路径的两个索引()
+    {
+        // 「最近发生的事」按时间倒序取前几十条 —— 复合索引以 TaskId 打头带不上这个排序；
+        // 项目用量按项目查 —— 审计表是库里最大的一张表。
+        // 两个索引都是后来加的，老库升级时要从模型里推出来补上。
+        CreateLegacyDatabase();
+
+        await using var db = new GuanfuDbContext(Options());
+        await SchemaUpgrader.UpgradeAsync(db);
+
+        Assert.Contains(
+            await ReadIndexDefinitionsAsync("status_events"),
+            d => Normalize(d).EndsWith("(CreatedAt)", StringComparison.Ordinal));
+        Assert.Contains(
+            await ReadIndexDefinitionsAsync("tool_call_audit"),
+            d => Normalize(d).EndsWith("(ProjectId)", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -515,6 +534,29 @@ public class SchemaUpgraderTests : IDisposable
         cmd.CommandText = "PRAGMA journal_mode;";
         Assert.Equal("wal", (string?)await cmd.ExecuteScalarAsync());
     }
+
+    private async Task<List<string>> ReadIndexDefinitionsAsync(string table)
+    {
+        await using var connection = new SqliteConnection($"Data Source={_dbPath}");
+        await connection.OpenAsync();
+
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COALESCE(sql, '') FROM sqlite_master WHERE type='index' AND tbl_name=$table;";
+        command.Parameters.AddWithValue("$table", table);
+
+        var definitions = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            definitions.Add(reader.GetString(0));
+        }
+
+        return definitions;
+    }
+
+    /// <summary>去掉引号和空白，索引定义怎么写引号不重要，只看它建在哪一列上。</summary>
+    private static string Normalize(string definition) =>
+        definition.Replace("\"", "").Replace("[", "").Replace("]", "").Replace(" ", "");
 
     private async Task<HashSet<string>> ReadColumnsAsync(string table)
     {

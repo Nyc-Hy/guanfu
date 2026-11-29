@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using Guanfu.Infrastructure;
 
 namespace Guanfu.Tests;
@@ -8,10 +9,11 @@ namespace Guanfu.Tests;
 public sealed class GitInspectorCollection { }
 
 /// <summary>
-/// Git 检视：porcelain 路径解析、porcelain=v2 的分支/HEAD、真实仓库、超时。
+/// Git 检视：porcelain=v2 的分支/HEAD、路径解码、真实仓库、结果缓存、超时。
 ///
-/// 回归点：git 默认把非 ASCII 路径转义成 "\346\226\207\346\241\243.md"，
-/// 解析出来是转义串而不是真实文件名，评审按路径读文件必然找不到（中文名仓库全中招）。
+/// 回归点：git 把非 ASCII 路径转义成 "\346\226\207\346\241\243.md"，
+/// 解出来是转义串而不是真实文件名；Windows 中文环境下进程输出还会被按 GBK 解码
+/// （「文档.md」成了「鏂囨。.md」）—— 中文名仓库全中招。
 /// </summary>
 [Collection("Git 进程检视")]
 public class GitInspectorTests : IDisposable
@@ -25,36 +27,10 @@ public class GitInspectorTests : IDisposable
     {
         if (Directory.Exists(_root))
         {
-            Directory.Delete(_root, recursive: true);
+            TestDirectory.Delete(_root);
         }
 
         GC.SuppressFinalize(this);
-    }
-
-    // ---------- porcelain（v1）路径解析 ----------
-
-    [Theory]
-    // git 把中文名转义成 UTF-8 字节的八进制，解回来才是真实文件名
-    [InlineData("?? \"\\346\\226\\207\\346\\241\\243.md\"", "文档.md")]
-    // 前导空格不能被吃掉（AGENTS.md #13）：" M src/x.cs" 的路径是 src/x.cs
-    [InlineData(" M src/x.cs", "src/x.cs")]
-    [InlineData("?? src/y.cs", "src/y.cs")]
-    [InlineData("M  src/z.cs", "src/z.cs")]
-    // 重命名取新路径
-    [InlineData("R  old.cs -> new.cs", "new.cs")]
-    // 带引号的路径
-    [InlineData("?? \"a b.txt\"", "a b.txt")]
-    public void porcelain路径解析(string line, string expected)
-    {
-        Assert.Equal(expected, GitInspector.ParsePorcelainPath(line));
-    }
-
-    [Fact]
-    public void 空行和太短的行当空处理()
-    {
-        Assert.Equal(string.Empty, GitInspector.ParsePorcelainPath(""));
-        Assert.Equal(string.Empty, GitInspector.ParsePorcelainPath(" M "));
-        Assert.Equal(string.Empty, GitInspector.ParsePorcelainPath("?? "));
     }
 
     // ---------- porcelain=v2（--branch 一次拿全） ----------
@@ -103,20 +79,40 @@ public class GitInspectorTests : IDisposable
         Assert.Equal("a b.txt", GitInspector.ParseStatusV2Path(line));
     }
 
+    [Theory]
+    // git 把中文名转义成 UTF-8 字节的八进制，解回来才是真实文件名
+    [InlineData("\"\\346\\226\\207\\346\\241\\243.md\"", "文档.md")]
+    // 带引号的路径：引号本身不进结果
+    [InlineData("\"a b.txt\"", "a b.txt")]
+    [InlineData("\"a\\tb.txt\"", "a\tb.txt")]
+    [InlineData("plain.cs", "plain.cs")]
+    public void 引号路径解回真实文件名(string path, string expected)
+    {
+        Assert.Equal(expected, GitInspector.DecodeGitPath(path));
+    }
+
+    [Fact]
+    public void v2里被引号包住的中文路径解得开()
+    {
+        // quotePath 关掉之后 git 不会转义非 ASCII，但控制符之类的仍会走引号转义
+        var line = "? \"\\346\\226\\207\\346\\241\\243.md\"";
+
+        Assert.Equal("文档.md", GitInspector.ParseStatusV2Path(line));
+    }
+
     // ---------- 真实仓库 ----------
 
     [Fact]
-    public void 真实仓库里中文文件名不是转义串()
+    public async Task 真实仓库里中文文件名不是转义串()
     {
         var repo = NewRepo();
         File.WriteAllText(Path.Combine(repo, "文档.md"), "# v1\n");
-        RunGit(repo, "add", "-A");
-        RunGit(repo, "commit", "-m", "init");
+        Commit(repo, "init");
 
         // 提交之后工作区是干净的，文件不会进变更列表；改一下才会
         File.WriteAllText(Path.Combine(repo, "文档.md"), "# v2\n");
 
-        var state = new GitInspector().Inspect(repo);
+        var state = await new GitInspector().InspectAsync(repo);
 
         Assert.Null(state.Error);
         Assert.Contains("文档.md", state.ChangedFilePaths);
@@ -124,17 +120,16 @@ public class GitInspectorTests : IDisposable
     }
 
     [Fact]
-    public void 真实仓库里未跟踪的中文文件名也是真实文件名()
+    public async Task 真实仓库里未跟踪的中文文件名也是真实文件名()
     {
         var repo = NewRepo();
         File.WriteAllText(Path.Combine(repo, "a.cs"), "x\n");
-        RunGit(repo, "add", "-A");
-        RunGit(repo, "commit", "-m", "init");
+        Commit(repo, "init");
 
         // 还没纳入版本控制的中文名文件
         File.WriteAllText(Path.Combine(repo, "需求文档.md"), "x\n");
 
-        var state = new GitInspector().Inspect(repo);
+        var state = await new GitInspector().InspectAsync(repo);
 
         Assert.Null(state.Error);
         Assert.Contains("需求文档.md", state.ChangedFilePaths);
@@ -142,17 +137,29 @@ public class GitInspectorTests : IDisposable
     }
 
     [Fact]
-    public void 分支与HEAD和git一致()
+    public async Task 中文分支名不是乱码()
+    {
+        // 回归：进程输出不指定编码的话，中文 Windows 上会按 GBK 解码
+        var repo = NewRepo();
+        CommitFile(repo, "a.cs", "init");
+        RunGit(repo, "checkout", "-b", "功能/登录");
+
+        var state = await new GitInspector().InspectAsync(repo);
+
+        Assert.Null(state.Error);
+        Assert.Equal("功能/登录", state.Branch);
+    }
+
+    [Fact]
+    public async Task 分支与HEAD和git一致()
     {
         var repo = NewRepo();
-        File.WriteAllText(Path.Combine(repo, "a.cs"), "x\n");
-        RunGit(repo, "add", "-A");
-        RunGit(repo, "commit", "-m", "init");
+        CommitFile(repo, "a.cs", "init");
 
         var expectedBranch = RunGit(repo, "rev-parse", "--abbrev-ref", "HEAD").Trim();
         var expectedHead = RunGit(repo, "rev-parse", "HEAD").Trim();
 
-        var state = new GitInspector().Inspect(repo);
+        var state = await new GitInspector().InspectAsync(repo);
 
         Assert.Null(state.Error);
         Assert.Equal(expectedBranch, state.Branch);
@@ -160,41 +167,100 @@ public class GitInspectorTests : IDisposable
     }
 
     [Fact]
-    public void 还没有提交的仓库返回错误状态()
+    public async Task 还没有提交的仓库返回错误状态()
     {
         var repo = NewRepo();
 
-        var state = new GitInspector().Inspect(repo);
+        var state = await new GitInspector().InspectAsync(repo);
 
         Assert.NotNull(state.Error);
         Assert.Null(state.Branch);
         Assert.Null(state.HeadSha);
     }
 
-    // ---------- 写操作（GitWriter 共用同一个 runner） ----------
+    [Fact]
+    public async Task 目录不存在返回错误状态而不是抛()
+    {
+        var missing = Path.Combine(_root, "no-such-repo");
+
+        var state = await new GitInspector().InspectAsync(missing);
+
+        Assert.NotNull(state.Error);
+        Assert.Null(state.HeadSha);
+    }
+
+    // ---------- GetHeadSha ----------
 
     [Fact]
-    public async Task 写操作仍然能提交()
+    public async Task 读HEAD只取sha()
     {
         var repo = NewRepo();
-        File.WriteAllText(Path.Combine(repo, "a.cs"), "x\n");
+        CommitFile(repo, "a.cs", "init");
 
-        var result = await new GitWriter().CommitAsync(repo, "init");
+        var sha = await new GitInspector().GetHeadShaAsync(repo);
 
-        Assert.True(result.Ok, result.Error);
-        Assert.Equal(0, new GitInspector().Inspect(repo).ChangedFiles);
+        Assert.Equal(RunGit(repo, "rev-parse", "HEAD").Trim(), sha);
     }
 
     [Fact]
-    public async Task 调用方取消原样抛出而不是报成超时()
+    public async Task 读不到HEAD返回null()
+    {
+        Assert.Null(await new GitInspector().GetHeadShaAsync(NewRepo()));                  // 还没有提交
+        Assert.Null(await new GitInspector().GetHeadShaAsync(Path.Combine(_root, "no"))); // 目录不存在
+    }
+
+    // ---------- 结果缓存 ----------
+
+    [Fact]
+    public async Task 缓存期内同一仓库不重复起进程()
+    {
+        // 任务详情页每 15 秒刷一次、每个页签都要分支和 HEAD —— 不缓存就是每个页签每 15 秒扫一次整棵工作区
+        var repo = NewRepo();
+        CommitFile(repo, "a.cs", "init");
+        var inspector = new GitInspector(TimeSpan.FromMinutes(10));
+
+        var first = await inspector.InspectAsync(repo);
+        CommitFile(repo, "b.cs", "second");
+
+        var second = await inspector.InspectAsync(repo);
+
+        Assert.Equal(first.HeadSha, second.HeadSha);   // 还是缓存的那份快照
+    }
+
+    [Fact]
+    public async Task 缓存过期后重新读()
     {
         var repo = NewRepo();
-        using var cancelled = new CancellationTokenSource();
-        await cancelled.CancelAsync();
+        CommitFile(repo, "a.cs", "init");
+        var inspector = new GitInspector(TimeSpan.Zero);
 
-        // 超时和调用方取消是两回事：调用方取消就该原样抛 OperationCanceledException
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => new GitWriter().CommitAsync(repo, "init", cancelled.Token));
+        var first = await inspector.InspectAsync(repo);
+        CommitFile(repo, "b.cs", "second");
+
+        var second = await inspector.InspectAsync(repo);
+
+        Assert.NotEqual(first.HeadSha, second.HeadSha);
+    }
+
+    [Fact]
+    public async Task 读不到的结果不缓存()
+    {
+        // 目录刚建出来还不是仓库：先读到错误态，随后 init + commit，应该立刻读得到
+        var repo = Path.Combine(_root, "late");
+        Directory.CreateDirectory(repo);
+        var inspector = new GitInspector(TimeSpan.FromMinutes(10));
+
+        var failed = await inspector.InspectAsync(repo);
+
+        Assert.NotNull(failed.Error);
+
+        InitRepo(repo);
+        CommitFile(repo, "a.cs", "init");
+
+        var state = await inspector.InspectAsync(repo);
+
+        Assert.Null(state.Error);
+        Assert.NotNull(state.HeadSha);
     }
 
     // ---------- 超时 ----------
@@ -204,16 +270,11 @@ public class GitInspectorTests : IDisposable
     /// 老写法把 WaitForExit(10s) 放在两次同步 ReadToEnd 之后，git 一挂住就永远等不到那个超时。
     ///
     /// 这里用 sh 造一个挂住的子进程 —— 产品代码里没有 shell 路径
-    /// （git 命令一律 ProcessStartInfo + ArgumentList，AGENTS.md #6/#7）。
+    /// （git 命令一律 ProcessStartInfo + ArgumentList）。
     /// </summary>
-    [Fact]
+    [UnixOnlyFact]
     public async Task 命令挂住时到点超时()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return;  // CI 只跑 ubuntu/macos
-        }
-
         var timer = Stopwatch.StartNew();
 
         var ex = await Assert.ThrowsAsync<TimeoutException>(() => GitProcessRunner.RunAsync(
@@ -234,14 +295,9 @@ public class GitInspectorTests : IDisposable
     /// 之后所有 git 命令都报 "Unable to create '.git/index.lock': File exists"。
     /// 让孙进程在 2 秒后写个标记文件 —— 标记没出现就说明它确实被杀掉了。
     /// </summary>
-    [Fact]
+    [UnixOnlyFact]
     public async Task 超时会杀掉整棵进程树()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
         var marker = Path.Combine(_root, "still-alive.txt");
 
         await Assert.ThrowsAsync<TimeoutException>(() => GitProcessRunner.RunAsync(
@@ -256,195 +312,39 @@ public class GitInspectorTests : IDisposable
         Assert.False(File.Exists(marker), "超时后孙进程还活着 —— 进程树没杀干净。");
     }
 
-    // ---------- 待提交指纹（git_commit 审批要绑的内容指纹） ----------
-
-    [Fact]
-    public void 指纹_干净仓库稳定且非空()
-    {
-        var repo = NewRepo();
-        File.WriteAllText(Path.Combine(repo, "a.cs"), "x\n");
-        RunGit(repo, "add", "-A");
-        RunGit(repo, "commit", "-m", "init");
-
-        var inspector = new GitInspector();
-        var first = inspector.GetPendingCommitFingerprint(repo);
-        var second = inspector.GetPendingCommitFingerprint(repo);
-
-        Assert.NotNull(first);
-        Assert.Matches("^[0-9a-f]{64}$", first!);
-        Assert.Equal(first, second);
-    }
-
-    [Fact]
-    public void 指纹_对已跟踪文件内容敏感()
-    {
-        var repo = NewRepo();
-        File.WriteAllText(Path.Combine(repo, "a.cs"), "v1\n");
-        RunGit(repo, "add", "-A");
-        RunGit(repo, "commit", "-m", "init");
-
-        var inspector = new GitInspector();
-        var before = inspector.GetPendingCommitFingerprint(repo);
-
-        File.WriteAllText(Path.Combine(repo, "a.cs"), "v2\n");
-        var after = inspector.GetPendingCommitFingerprint(repo);
-
-        Assert.NotNull(before);
-        Assert.NotNull(after);
-        Assert.NotEqual(before, after);
-    }
-
-    [Fact]
-    public void 指纹_对未跟踪文件内容敏感()
-    {
-        var repo = NewRepo();
-        File.WriteAllText(Path.Combine(repo, "a.cs"), "x\n");
-        RunGit(repo, "add", "-A");
-        RunGit(repo, "commit", "-m", "init");
-
-        File.WriteAllText(Path.Combine(repo, "u.txt"), "one\n");
-        var inspector = new GitInspector();
-        var before = inspector.GetPendingCommitFingerprint(repo);
-
-        // 未跟踪文件不在 git diff HEAD 里 —— 内容哈希必须自己覆盖它
-        File.WriteAllText(Path.Combine(repo, "u.txt"), "two\n");
-        var after = inspector.GetPendingCommitFingerprint(repo);
-
-        Assert.NotNull(before);
-        Assert.NotNull(after);
-        Assert.NotEqual(before, after);
-    }
-
-    [Fact]
-    public void 指纹_新增未跟踪文件会变()
-    {
-        var repo = NewRepo();
-        File.WriteAllText(Path.Combine(repo, "a.cs"), "x\n");
-        RunGit(repo, "add", "-A");
-        RunGit(repo, "commit", "-m", "init");
-
-        var inspector = new GitInspector();
-        var before = inspector.GetPendingCommitFingerprint(repo);
-
-        File.WriteAllText(Path.Combine(repo, "新文件.txt"), "hello\n");
-        var after = inspector.GetPendingCommitFingerprint(repo);
-
-        Assert.NotEqual(before, after);
-    }
-
-    [Fact]
-    public void 指纹_未跟踪目录里的文件逐个纳入()
-    {
-        var repo = NewRepo();
-        File.WriteAllText(Path.Combine(repo, "a.cs"), "x\n");
-        RunGit(repo, "add", "-A");
-        RunGit(repo, "commit", "-m", "init");
-
-        Directory.CreateDirectory(Path.Combine(repo, "dir"));
-        File.WriteAllText(Path.Combine(repo, "dir", "a.txt"), "a\n");
-
-        var inspector = new GitInspector();
-        var before = inspector.GetPendingCommitFingerprint(repo);
-
-        // 默认 porcelain 只报 "?? dir/"，目录里加文件就漏了 —— 必须 -uall 展开
-        File.WriteAllText(Path.Combine(repo, "dir", "b.txt"), "b\n");
-        var after = inspector.GetPendingCommitFingerprint(repo);
-
-        Assert.NotNull(before);
-        Assert.NotEqual(before, after);
-    }
-
-    [Fact]
-    public void 指纹_中文未跟踪文件名内容敏感()
-    {
-        var repo = NewRepo();
-        File.WriteAllText(Path.Combine(repo, "a.cs"), "x\n");
-        RunGit(repo, "add", "-A");
-        RunGit(repo, "commit", "-m", "init");
-
-        File.WriteAllText(Path.Combine(repo, "需求文档.md"), "v1\n");
-        var inspector = new GitInspector();
-        var before = inspector.GetPendingCommitFingerprint(repo);
-
-        File.WriteAllText(Path.Combine(repo, "需求文档.md"), "v2\n");
-        var after = inspector.GetPendingCommitFingerprint(repo);
-
-        Assert.NotNull(before);
-        Assert.NotEqual(before, after);
-    }
-
-    [Fact]
-    public void 指纹_读不到仓库返回null()
-    {
-        var inspector = new GitInspector();
-
-        // 不是 git 仓库
-        Assert.Null(inspector.GetPendingCommitFingerprint(_root));
-        // 路径不存在
-        Assert.Null(inspector.GetPendingCommitFingerprint(Path.Combine(_root, "不存在")));
-        // 空路径
-        Assert.Null(inspector.GetPendingCommitFingerprint(" "));
-    }
-
-    [Fact]
-    public void 指纹_还没有提交的仓库也能算()
-    {
-        var repo = NewRepo();
-        File.WriteAllText(Path.Combine(repo, "a.cs"), "x\n");
-        RunGit(repo, "add", "-A");  // 只暂存，不提交：git diff HEAD 会失败，要能退回
-
-        var inspector = new GitInspector();
-        var before = inspector.GetPendingCommitFingerprint(repo);
-        Assert.NotNull(before);
-
-        File.WriteAllText(Path.Combine(repo, "a.cs"), "y\n");
-        RunGit(repo, "add", "-A");
-        var after = inspector.GetPendingCommitFingerprint(repo);
-
-        Assert.NotEqual(before, after);
-    }
-
-    [Fact]
-    public void 指纹_超大未跟踪文件只哈希路径与长度()
-    {
-        var repo = NewRepo();
-        File.WriteAllText(Path.Combine(repo, "a.cs"), "x\n");
-        RunGit(repo, "add", "-A");
-        RunGit(repo, "commit", "-m", "init");
-
-        // 超过 10MB 的未跟踪文件：只哈希路径+长度（取舍见实现注释）。
-        // 同长度换内容指纹不变 —— 这是明示的取舍，钉住它防止口径漂移。
-        var big = new byte[11 * 1024 * 1024];
-        File.WriteAllBytes(Path.Combine(repo, "big.bin"), big);
-
-        var inspector = new GitInspector();
-        var before = inspector.GetPendingCommitFingerprint(repo);
-        Assert.NotNull(before);
-
-        big[0] = 1;
-        File.WriteAllBytes(Path.Combine(repo, "big.bin"), big);
-        var after = inspector.GetPendingCommitFingerprint(repo);
-
-        Assert.Equal(before, after);
-
-        // 长度变了就必须能察觉
-        File.WriteAllBytes(Path.Combine(repo, "big.bin"), new byte[11 * 1024 * 1024 + 1]);
-        var resized = inspector.GetPendingCommitFingerprint(repo);
-        Assert.NotEqual(before, resized);
-    }
-
     // ---------- 辅助 ----------
 
+    /// <summary>建一个空仓库（已配好身份）。每个用例一个新目录，互不串味。</summary>
     private string NewRepo()
     {
         var repo = Path.Combine(_root, Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(repo);
+        InitRepo(repo);
 
+        return repo;
+    }
+
+    private static void InitRepo(string repo)
+    {
         RunGit(repo, "init");
         RunGit(repo, "config", "user.email", "test@example.com");
         RunGit(repo, "config", "user.name", "test");
+        // 开发机上若配了 commit.gpgsign，提交会卡在要口令 —— 这里显式关掉
+        RunGit(repo, "config", "commit.gpgsign", "false");
+    }
 
-        return repo;
+    /// <summary>把当前工作区全部提交。</summary>
+    private static void Commit(string repo, string message)
+    {
+        RunGit(repo, "add", "-A");
+        RunGit(repo, "commit", "-m", message);
+    }
+
+    /// <summary>写一个文件并提交，得到一个有提交的仓库。</summary>
+    private static void CommitFile(string repo, string fileName, string message)
+    {
+        File.WriteAllText(Path.Combine(repo, fileName), message + "\n");
+        Commit(repo, message);
     }
 
     /// <summary>跑一条 git 命令（不走 shell，参数用 ArgumentList 传）。</summary>
@@ -456,6 +356,8 @@ public class GitInspectorTests : IDisposable
             WorkingDirectory = repoPath,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
             UseShellExecute = false
         };
 

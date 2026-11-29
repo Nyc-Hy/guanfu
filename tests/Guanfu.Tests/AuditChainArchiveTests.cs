@@ -30,7 +30,7 @@ public sealed class AuditChainArchiveTests : IDisposable
         {
             try
             {
-                Directory.Delete(directory, recursive: true);
+                TestDirectory.Delete(directory);
             }
             catch (IOException)
             {

@@ -341,7 +341,7 @@ public sealed class GuanfuMcpTools(
         "**我正做的活**（租约到期时间）、**我卡着谁**（别人在等我的哪个活）、" +
         "**我放掉过的活**（为什么交出去、谁接了）、**接下来建议我做什么**（带理由）、" +
         "**生效的规约**（目标 / 完成定义 / 提交约定 / 测试命令）、" +
-        "**我认领了但还没交结论的评审维度**、**我的工位**（在哪干活、主工作区被谁占着）、" +
+        "**我认领了但还没交结论的评审维度**、" +
         "当前任务能去哪。agentId 不给就用当前会话的 agent；projectId 不给就用会话绑定的项目。")]
     public async Task<MyWorkToolResult> GetMyWorkAsync(
         Guid? projectId = null,
@@ -387,7 +387,7 @@ public sealed class GuanfuMcpTools(
     [Description(
         "取交接包：这个活现在是什么样、上一位 agent 留下了什么。" +
         "包含：任务与项目、当前分支与 HEAD、生效的规约（目标 / 完成定义 / 提交约定 / 测试命令）、" +
-        "最新计划、文档清单、产物、最近一次测试、当前评审轮、当前工位、" +
+        "最新计划、文档清单、产物、最近一次测试、当前评审轮、" +
         "**上一个是谁 / 为什么交出来 / 什么时候交的**、最近流水、当前允许的状态迁移。" +
         "接手一个别人放下的活时先调这个 —— 比自己把十个接口挨个问一遍快得多。")]
     public async Task<HandoffToolResult> GetHandoffPackAsync(
@@ -482,7 +482,7 @@ public sealed class GuanfuMcpTools(
     [Description(
         "放掉认领（把这个活交回去）。" +
         "卡住了就该交 —— 分支不对、缺上下文、跑不动、环境有问题，都比占着强：" +
-        "占着别人就接不了这个活（主工作区同一时刻只允许一个 agent）。" +
+        "占着别人就接不了这个活。" +
         "reason 写清楚为什么交（下一个 agent 看得见，它能少踩一遍坑）。" +
         "agentId 不给就用当前会话的 agent。")]
     public async Task<ReleaseTaskResult> ReleaseTaskAsync(
@@ -533,13 +533,7 @@ public sealed class GuanfuMcpTools(
     {
         var id = await ResolveTaskIdAsync(taskId, taskKey, cancellationToken, projectId);
 
-        // 工位建议要按「谁在问」算：自己占着主工作区跟自己说「可用」，
-        // 跟看到「被别人占着，要另开工位」是两回事。
-        var scope = scopeResolver is null
-            ? null
-            : await scopeResolver.ResolveOrNullAsync(projectId, cancellationToken);
-
-        return await tasks.GetContextAsync(id, eventLimit, cancellationToken, scope?.AgentId);
+        return await tasks.GetContextAsync(id, eventLimit, cancellationToken);
     }
 
     [McpServerTool(Name = "guanfu_set_plan")]

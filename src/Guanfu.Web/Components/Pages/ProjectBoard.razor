@@ -105,12 +105,6 @@ else
                             <td><a class="wb-link-title" href="/tasks/@s.TaskId">@UiText.TaskRef(s.Key, s.Title)</a></td>
                             <td><span class="wb-chip @TaskTypes.CssClass(s.Type)">@TaskTypes.Name(s.Type)</span></td>
                             <td class="wb-muted">@string.Join("；", s.Reasons)</td>
-                            <td>
-                                else
-                                {
-                                    <span class="wb-muted" title="主工作区可用，现在就能开工">可用</span>
-                                }
-                            </td>
                         </tr>
                     }
                     </tbody>

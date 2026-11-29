@@ -155,10 +155,9 @@ static void PrintUsage()
           guanfu project add <名称> [--desc 描述]
           guanfu project show <项目ID>
           guanfu task list [--project <项目ID>] [--status <状态>] [--key 编号] [--type 类型]
-                            [--branch 分支] [--milestone 里程碑ID] [--limit 条数] [--offset 偏移]
+                            [--milestone 里程碑ID] [--limit 条数] [--offset 偏移]
                             [--archived]
           guanfu task create <项目ID> <标题> [--desc 描述] [--type requirement|bug|optimization]
-                                       [--branch 分支]
           guanfu task show <任务ID或编号> [--project <项目ID>]
           guanfu task claim <任务ID> --agent <名称> [--lease 30]
           guanfu status set <任务ID> <状态> [--note 说明]
@@ -500,16 +499,23 @@ static async Task<int> TaskCommandAsync(string url, List<string> cliArgs)
             var status = GetOption(cliArgs, "--status");
             var key = GetOption(cliArgs, "--key");
             var type = GetOption(cliArgs, "--type");
-            var branch = GetOption(cliArgs, "--branch");
             var milestone = GetOption(cliArgs, "--milestone");
             var limit = GetOption(cliArgs, "--limit");
             var offset = GetOption(cliArgs, "--offset");
             var includeArchived = cliArgs.Contains("--archived");
+
+            // --branch 是分支守卫时代的选项，任务早就不再绑分支、服务端也不收这个参数。
+            // 以前是静默忽略 —— 脚本带着它跑还以为筛过了，不如直接说清楚。
+            if (GetOption(cliArgs, "--branch") is not null || cliArgs.Contains("--branch"))
+            {
+                Console.Error.WriteLine("--branch 已作废：任务不再绑定分支。要缩小范围请用 --status / --type / --milestone。");
+                return 1;
+            }
+
             if (project is not null) query.Add(GuanfuClient.Query("projectId", project));
             if (status is not null) query.Add(GuanfuClient.Query("status", status));
             if (key is not null) query.Add(GuanfuClient.Query("key", key));
             if (type is not null) query.Add(GuanfuClient.Query("type", type));
-            if (branch is not null) query.Add(GuanfuClient.Query("branch", branch));
             if (milestone is not null) query.Add(GuanfuClient.Query("milestoneId", milestone));
             if (limit is not null) query.Add(GuanfuClient.Query("limit", limit));
             if (offset is not null) query.Add(GuanfuClient.Query("offset", offset));
@@ -686,18 +692,24 @@ static async Task<int> TaskCommandAsync(string url, List<string> cliArgs)
         {
             if (cliArgs.Count < 2)
             {
-                Console.Error.WriteLine("用法: guanfu task claim <任务ID> --agent <名称> [--lease 30] [--worktree <目录>]");
+                Console.Error.WriteLine("用法: guanfu task claim <任务ID> --agent <名称> [--lease 30]");
+                return 1;
+            }
+
+            // --worktree 是登记工位时代的选项。工位已经作废，服务端的领活请求里没有这个字段 ——
+            // 以前带着它跑会被静默丢掉，让人以为登记上了。直接说清楚。
+            if (GetOption(cliArgs, "--worktree") is not null || cliArgs.Contains("--worktree"))
+            {
+                Console.Error.WriteLine("--worktree 已作废：观复不再登记工作目录，你在哪个目录干活是你自己的事。");
                 return 1;
             }
 
             var agent = GetOption(cliArgs, "--agent") ?? "cli";
             var lease = ParseIntArg(GetOption(cliArgs, "--lease") ?? "30", "租约分钟数", 30);
 
-            // --worktree：自己在哪个工作目录干活。不给 = 项目主工作区（同一时刻只允许一个 agent）。
-            var worktree = GetOption(cliArgs, "--worktree");
             var task = await client.PostAsync<TaskSummaryDto>(
                 $"/api/tasks/{Arg(cliArgs, 1)}/claim",
-                new { agentId = agent, leaseMinutes = lease, workPath = worktree });
+                new { agentId = agent, leaseMinutes = lease });
             Console.WriteLine($"已认领 {task.Id}，租约至 {task.LeaseExpiresAt}");
             return 0;
         }

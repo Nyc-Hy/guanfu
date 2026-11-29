@@ -27,20 +27,15 @@ public class AgentLauncherTests : IDisposable
     {
         if (Directory.Exists(_home))
         {
-            Directory.Delete(_home, recursive: true);
+            TestDirectory.Delete(_home);
         }
 
         GC.SuppressFinalize(this);
     }
 
-    [Fact]
+    [UnixOnlyFact]
     public async Task 双路输出都落盘_事件带类型与结构化载荷()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return;  // 用 /bin/sh 造双路输出，CI 只跑 ubuntu/macos
-        }
-
         var (launcher, db, task, scopeFactory) = await SetupAsync(
             "/bin/sh -c \"echo stdout-line; echo stderr-line 1>&2\"");
 
@@ -76,14 +71,9 @@ public class AgentLauncherTests : IDisposable
         Assert.True(await db.Artifacts.AsNoTracking().AnyAsync(a => a.TaskId == task.Id));
     }
 
-    [Fact]
+    [UnixOnlyFact]
     public async Task 非零退出码记进事件载荷()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
         var (launcher, db, task, _) = await SetupAsync("/bin/sh -c \"exit 3\"");
 
         var result = await launcher.LaunchAsync(task.Id);
@@ -94,14 +84,9 @@ public class AgentLauncherTests : IDisposable
         Assert.Equal(3, payload.RootElement.GetProperty("exitCode").GetInt32());
     }
 
-    [Fact]
+    [UnixOnlyFact]
     public async Task 大量双路输出不死锁且尾部完整()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
         // 两路各 5000 行，远超管道缓冲 —— 没人读就会写满死锁。
         // 退出事件出现时日志必须已 drain 完（最后一行在）。
         var (launcher, db, task, _) = await SetupAsync(
@@ -139,7 +124,7 @@ public class AgentLauncherTests : IDisposable
             Workspace = workspace,
             Name = "p",
             AgentCommand = agentCommand
-            // RepoPath 留空 → 工作目录落在 WORKBENCH_HOME
+            // RepoPath 留空 → 工作目录落在数据目录（GUANFU_HOME）
         };
         var task = new TaskItem { Project = project, Title = "t" };
         db.Tasks.Add(task);
@@ -189,22 +174,13 @@ public class AgentLauncherTests : IDisposable
         public DateTimeOffset UtcNow { get; } = now;
     }
 
-    /// <summary>任务不绑分支，分支守卫直接放行，用不到 git。</summary>
+    /// <summary>测试环境没有 git：读出来一律是「仓库读不到」。</summary>
     private sealed class NoGit : IGitInspector
     {
-        public GitState Inspect(string repoPath) => new(null, null, false, 0, "测试环境无 git");
+        public Task<GitState> InspectAsync(string repoPath, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new GitState(null, null, false, 0, "测试环境无 git"));
 
-        public string? GetPendingCommitFingerprint(string repoPath) => null;
-
-        public IReadOnlyList<GitFileChange> GetCommitFileChanges(string repoPath, string commitSha) => [];
-
-        public IReadOnlyList<GitFileChange> GetWorkingTreeFileChanges(string repoPath) => [];
-
-        public GitWorkingTreeResult GetWorkingTreeChanges(string repoPath) =>
-            new([], Failed: true, Error: "测试环境无 git");
-
-        public string? GetHeadSha(string repoPath) => null;
-
-        public IReadOnlyList<GitWorktree> ListWorktrees(string repoPath) => [];
+        public Task<string?> GetHeadShaAsync(string repoPath, CancellationToken cancellationToken = default) =>
+            Task.FromResult<string?>(null);
     }
 }

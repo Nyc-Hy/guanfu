@@ -120,36 +120,6 @@ public static class UiText
         _ => status
     };
 
-    /// <summary>工具调用结果。</summary>
-    public static string Outcome(string outcome) => outcome switch
-    {
-        "success" => "成功",
-        "denied" => "已拒绝",
-        "error" => "出错",
-        "pending" => "待审批",
-        _ => outcome
-    };
-
-    /// <summary>读写类型。</summary>
-    public static string DbKind(string? kind) => kind switch
-    {
-        "Read" => "只读",
-        "Write" => "写入",
-        "Unknown" => "未识别",
-        null or "" => "—",
-        _ => kind
-    };
-
-    /// <summary>文件变更类型。</summary>
-    public static string ChangeKind(string kind) => kind switch
-    {
-        "Added" => "新增",
-        "Modified" => "修改",
-        "Deleted" => "删除",
-        "Renamed" => "改名",
-        _ => kind
-    };
-
     /// <summary>事件来源：是谁干的。</summary>
     public static string EventSource(string? source) => source switch
     {

@@ -25,7 +25,7 @@ else
         <div>
             <a class="wb-back" href="/projects/@Config.Id">← @Config.Name</a>
             <h1>项目设置</h1>
-            <p class="wb-muted">仓库路径、agent 启动命令、命令白名单、审批通知。</p>
+            <p class="wb-muted">仓库路径、agent 启动命令、审批通知、并发上限。</p>
         </div>
         <button class="wb-btn wb-btn-primary" disabled="@(Saving || !Gate.Authorized)" @onclick="SaveAsync">
             @(Saving ? "保存中…" : "保存")
@@ -38,7 +38,7 @@ else
     @if (!Gate.Authorized)
     {
         <div class="wb-panel">
-            <p class="wb-error">修改项目配置需要人工凭证 —— 这里能改 agent 启动命令与命令白名单。</p>
+            <p class="wb-error">修改项目配置需要人工凭证 —— 这里能改仓库路径与 agent 启动命令。</p>
             <p class="wb-muted">
                 在本机打开观复时会自动获取；远程访问请从启动观复的控制台复制人工 token，粘贴到下面。
             </p>
@@ -137,20 +137,6 @@ else
             </section>
 
             <section class="wb-panel">
-                <h3>命令白名单</h3>
-                <div class="wb-form-row">
-                    <label class="wb-label">允许的命令</label>
-                    <textarea class="wb-input wb-textarea" rows="5"
-                              placeholder="一行一条，例如&#10;dotnet test&#10;npm run build"
-                              @bind="AllowedCommandsText" @bind:event="oninput"></textarea>
-                </div>
-                <p class="wb-hint">
-                    跑命令只能执行命中白名单的命令，且每次都要人工审批。
-                    命令不走 shell 解析，不支持管道与重定向。
-                </p>
-            </section>
-
-            <section class="wb-panel">
                 <h3>agent 并发</h3>
                 <div class="wb-form-row">
                     <label class="wb-label">同时领活的 agent 上限</label>
@@ -169,10 +155,6 @@ else
                 <p class="wb-hint">
                     agent 是并发生产者 —— 不设上限，几个 agent 一起抢同一个仓库就会踩文件。
                     上限是节流阀：超过就领不到，等一个做完再来。填 0 表示不限。
-                </p>
-                <p class="wb-hint">
-                    另外，<strong>主工作区同一时刻只允许一个 agent 占着</strong>。
-                    要多个 agent 并行，各开各的 git worktree，领任务时带上 worktree 参数。
                 </p>
             </section>
             }
@@ -373,13 +355,6 @@ else
                 <h3>当前配置</h3>
                 <ul class="wb-timeline">
                     <li>
-                        <div class="wb-timeline-what"><span>白名单 @Config.AllowedCommands.Count 条</span></div>
-                        @foreach (var cmd in Config.AllowedCommands)
-                        {
-                            <div class="wb-timeline-note">@cmd</div>
-                        }
-                    </li>
-                    <li>
                         <div class="wb-timeline-what">
                             <span>通知 @(string.IsNullOrWhiteSpace(Config.NotificationWebhookUrl) ? "未配置" : Config.NotificationFormat)</span>
                         </div>
@@ -420,7 +395,6 @@ else
     private string RepoRemote { get; set; } = string.Empty;
     private string DefaultBranch { get; set; } = string.Empty;
     private string AgentCommand { get; set; } = string.Empty;
-    private string AllowedCommandsText { get; set; } = string.Empty;
     private string NotificationWebhookUrl { get; set; } = string.Empty;
     private string NotificationFormat { get; set; } = "generic";
     private string MaxConcurrentAgentsText { get; set; } = "0";
@@ -641,7 +615,6 @@ else
             RepoRemote = Config.RepoRemote ?? string.Empty;
             DefaultBranch = Config.DefaultBranch ?? "main";
             AgentCommand = Config.AgentCommand ?? string.Empty;
-            AllowedCommandsText = string.Join(Environment.NewLine, Config.AllowedCommands);
             NotificationWebhookUrl = Config.NotificationWebhookUrl ?? string.Empty;
             NotificationFormat = Config.NotificationFormat ?? "generic";
             MaxConcurrentAgentsText = Config.MaxConcurrentAgents.ToString();
@@ -692,11 +665,8 @@ else
 
         try
         {
-            var allowed = AllowedCommandsText
-                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Where(l => l.Length > 0)
-                .ToList();
-
+            // 命令白名单传 null = 不改：约束它的跑命令工具已经下线，界面上不再编辑它，
+            // 但老库里存着的值原样留着（接口和 CLI 还读得到）。
             Config = await Projects.UpdateConfigAsync(
                 ProjectId,
                 Name,
@@ -704,7 +674,7 @@ else
                 RepoPath,
                 RepoRemote,
                 DefaultBranch,
-                allowed,
+                null,
                 AgentCommand,
                 NotificationWebhookUrl,
                 NotificationFormat,
@@ -712,7 +682,6 @@ else
                 ParseMaxConcurrentAgents(),
                 ParseMaxToolCallsPerTask());
 
-            AllowedCommandsText = string.Join(Environment.NewLine, Config.AllowedCommands);
             MaxConcurrentAgentsText = Config.MaxConcurrentAgents.ToString();
             MaxToolCallsPerTaskText = Config.MaxToolCallsPerTask.ToString();
 

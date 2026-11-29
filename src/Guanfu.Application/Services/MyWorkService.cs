@@ -42,7 +42,7 @@ public sealed record HandedOverDto(
 /// 我手上正做谁的活、我卡着谁、我放掉过什么、接下来该领哪个、
 /// 干活的规矩是什么、我认领了哪个维度还没交。
 ///
-/// 这些事实散在任务、依赖、流水、规约、评审、工位六处 ——
+/// 这些事实散在任务、依赖、流水、规约、评审五处 ——
 /// 让 agent 挨个问一遍，就是十几次调用；而且它最容易漏掉「我卡着谁」那一项。
 /// </summary>
 public sealed record MyWorkDto(
@@ -64,7 +64,6 @@ public sealed record MyWorkDto(
     ReviewRoundDto? Review,
     /// <summary>我认领了但还没交结论的评审维度。</summary>
     IReadOnlyList<string> PendingReviewDimensions,
-    /// <summary>我的工位（在哪干活、主工作区被谁占着）。</summary>
     /// <summary>当前任务能去哪（状态机允许的迁移）。</summary>
     IReadOnlyList<string> AllowedTransitions,
     DateTimeOffset GeneratedAt);

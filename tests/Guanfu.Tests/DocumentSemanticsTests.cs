@@ -533,7 +533,7 @@ public class DocumentCacheVersionTests : IDisposable
     {
         if (Directory.Exists(_root))
         {
-            Directory.Delete(_root, recursive: true);
+            TestDirectory.Delete(_root);
         }
 
         GC.SuppressFinalize(this);

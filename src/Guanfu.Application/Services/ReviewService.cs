@@ -185,7 +185,7 @@ public sealed class ReviewService(
 
         // 轮次绑 commit：评的是「这一版代码」。开轮时把 HEAD 记下来，
         // 结项门禁才能判断「评完之后代码是不是又变了」。
-        var commitHash = ReadHeadSha(project);
+        var commitHash = await ReadHeadShaAsync(project, cancellationToken);
 
         // 轮次号可能撞车：并发开轮时两个请求会算出同一个号。
         // 唯一索引挡得住，撞了就重算一个再来。
@@ -1110,7 +1110,7 @@ public sealed class ReviewService(
             ? null
             : await db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == projectId.Value, cancellationToken);
 
-        var head = ReadHeadSha(project);
+        var head = await ReadHeadShaAsync(project, cancellationToken);
 
         if (head is null)
         {
@@ -1293,7 +1293,7 @@ public sealed class ReviewService(
     /// 读仓库当前 HEAD。项目没配仓库、git 读不出来（不是仓库、git 不可用、HEAD 为空）
     /// 一律返回 null —— 调用方必须按「读不到」处理，不能当成「没变化」。
     /// </summary>
-    private string? ReadHeadSha(Project? project)
+    private async Task<string?> ReadHeadShaAsync(Project? project, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(project?.RepoPath))
         {
@@ -1302,8 +1302,11 @@ public sealed class ReviewService(
 
         try
         {
-            var state = git.Inspect(project!.RepoPath!);
-            return string.IsNullOrWhiteSpace(state.HeadSha) ? null : state.HeadSha;
+            return await git.GetHeadShaAsync(project!.RepoPath!, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch (Exception)
         {
