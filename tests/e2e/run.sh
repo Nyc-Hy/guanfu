@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 端到端验证：起一个临时观复，跑 MCP 全链路，退出时收摊。
+# 端到端验证：起一个临时观复，按顺序跑八条链路（A~H），退出时收摊。
+# 只能在类 Unix 上跑：链路 E、G 依赖 /bin/sh 与 POSIX 信号。
 #
 #   ./tests/e2e/run.sh
 #
@@ -73,10 +74,11 @@ if [ ! -f "$CLI_DLL" ]; then
   CLI_DLL="$(find "$ROOT/src/Guanfu.Cli/bin" -name 'Guanfu.Cli.dll' -path '*/net8.0/*' ! -path '*/*/*/*' -print -quit)"
 fi
 if [[ -z "$CLI_DLL" ]]; then
-  echo "找不到 Guanfu.Cli.dll —— CLI 冒烟跳过" >&2
-else
-  export CLI_DLL
+  # 链路 E、H 都要 CLI。以前是跳过它们然后以 0 退出，总账上就成了「全过」。
+  echo "找不到 Guanfu.Cli.dll —— 链路 E、H 跑不了，验收不算完成。" >&2
+  exit 1
 fi
+export CLI_DLL
 
 status=0
 
@@ -97,17 +99,15 @@ echo
 echo "### 链路 G：重启对账（执行中断 → 结果未知）"
 python3 "$ROOT/tests/e2e/restart_e2e.py" --dotnet "$DOTNET" --root "$ROOT" || status=1
 
-if [[ -n "${CLI_DLL:-}" ]]; then
-  echo
-  echo "### 链路 E：CLI（guanfu）冒烟"
-  python3 "$ROOT/tests/e2e/cli_smoke.py" \
-    --url "http://127.0.0.1:$PORT" \
-    --dotnet "$DOTNET" \
-    --cli "$CLI_DLL" || status=1
+echo
+echo "### 链路 E：CLI（guanfu）冒烟"
+python3 "$ROOT/tests/e2e/cli_smoke.py" \
+  --url "http://127.0.0.1:$PORT" \
+  --dotnet "$DOTNET" \
+  --cli "$CLI_DLL" || status=1
 
-  echo
-  echo "### 链路 H：团队协作、项目隔离与备份恢复"
-  python3 "$ROOT/tests/e2e/team_e2e.py" --root "$ROOT" --dotnet "$DOTNET" --cli "$CLI_DLL" || status=1
-fi
+echo
+echo "### 链路 H：团队协作、项目隔离与备份恢复"
+python3 "$ROOT/tests/e2e/team_e2e.py" --root "$ROOT" --dotnet "$DOTNET" --cli "$CLI_DLL" || status=1
 
 exit "$status"

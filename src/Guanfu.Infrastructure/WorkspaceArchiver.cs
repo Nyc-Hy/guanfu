@@ -201,7 +201,7 @@ public sealed class WorkspaceArchiver(
 
     /// <summary>
     /// 导出目录不能落在数据目录里 —— 否则会把源目录当目标删掉：
-    /// 目标是 home 时 workbench.db 会被删（正在用的库），home/documents 会被删（原件）。
+    /// 目标是 home 时 guanfu.db 会被删（正在用的库），home/documents 会被删（原件）。
     ///
     /// 比较必须归一化：GetFullPath 会保留尾斜杠，"/home/" != "/home"，
     /// 而 StartsWith("/root/documents") 又会把 "/root/documents-backup" 误判成子目录。

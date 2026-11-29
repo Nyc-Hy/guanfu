@@ -9,11 +9,11 @@ obj/
 .idea/
 *.swp
 
-# 本地隔离安装的 .NET SDK（用 install-dotnet.sh 重建，不要提交）
+# 本地隔离安装的 .NET SDK（不要提交；要重建就用 dotnet-install 脚本装 8.0 这一代）
 .dotnet/
 *.nupkg
 
-# 工作台运行时数据（WORKBENCH_HOME）
+# 运行时数据目录里的东西（GUANFU_HOME）—— 换名前的 workbench.* 也仍然认
 workbench.db
 workbench.db-shm
 workbench.db-wal
