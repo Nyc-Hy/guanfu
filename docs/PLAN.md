@@ -353,7 +353,7 @@ Guanfu.sln
 │  ├─ Guanfu.Mcp             MCP 工具集（68 个工具）+ 注册
 │  ├─ Guanfu.Web             Blazor UI + REST API + /mcp 端点（宿主进程）、人工凭证、定时备份
 │  └─ Guanfu.Cli             guanfu 命令行 + stdio↔HTTP MCP 桥接
-└─ tests/Guanfu.Tests        934 项测试（`dotnet test` 的口径，理论用例的每一行各算一项；其中 10 项只在类 Unix 上跑）
+└─ tests/Guanfu.Tests        943 项测试（`dotnet test` 的口径，理论用例的每一行各算一项；其中 10 项只在类 Unix 上跑）
 ```
 
 **唯一数据通路**：Web 独占 SQLite（唯一写者）。MCP 与 CLI 都是 Web 的 HTTP 客户端，不直连数据库。
