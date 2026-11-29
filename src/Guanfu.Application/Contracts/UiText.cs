@@ -370,6 +370,17 @@ public static class UiText
         null or "" => "成员",
         _ => role
     };
+
+    /// <summary>
+    /// 绝对时间：鼠标停上去看的那种。
+    ///
+    /// 相对时间（「3 天前」「刚刚」）看不出是哪天哪一秒，所以相对时间后面
+    /// 要跟一个悬浮提示给绝对时间。格式只在这里定一份 ——
+    /// 各页各写各的，就会出现有的带日期有的不带。
+    /// 默认到分钟；流水这种同一分钟里挤着好几条的地方要带秒。
+    /// </summary>
+    public static string AbsoluteTime(DateTimeOffset time, bool withSeconds = false)
+        => time.ToLocalTime().ToString(withSeconds ? "yyyy-MM-dd HH:mm:ss" : "yyyy-MM-dd HH:mm");
 }
 
 /// <summary>

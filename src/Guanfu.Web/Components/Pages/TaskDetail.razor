@@ -929,7 +929,7 @@ else
                         @foreach (var evt in Events)
                         {
                             <li>
-                                <div class="wb-timeline-when" title="@(evt.OccurredAt ?? evt.CreatedAt).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")">
+                                <div class="wb-timeline-when" title="@UiText.AbsoluteTime(evt.OccurredAt ?? evt.CreatedAt, withSeconds: true)">
                                     <span class="@EventColorClass(evt.EventType)">@EventIcon(evt.EventType)</span>
                                     @Relative(evt.OccurredAt ?? evt.CreatedAt)
                                 </div>
