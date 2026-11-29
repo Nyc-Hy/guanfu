@@ -50,6 +50,14 @@ public interface IDocumentService
 
     Task<IReadOnlyList<SearchHitDto>> SearchAsync(Guid documentId, string query, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// 跨任务搜文档：先比文件名（全量，不碰内容），再对有限篇做内容匹配。
+    /// 文档一条查询取回、解析缓存成批读 —— 别在调用方里逐任务、逐文档地各查两次，
+    /// 那样一次搜索就是几百条查询。
+    /// </summary>
+    Task<DocumentSearchResultDto> SearchAcrossTasksAsync(
+        DocumentSearchScope scope, string query, CancellationToken cancellationToken = default);
+
     Task<string> GetTextAsync(Guid documentId, CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<ParserCapability>> GetCapabilitiesAsync(CancellationToken cancellationToken = default);
@@ -58,6 +66,33 @@ public interface IDocumentService
 public sealed record StruckContentDto(string Text, string Context);
 
 public sealed record SearchHitDto(int BlockIndex, string Kind, string Text);
+
+/// <summary>一篇文档的搜索结果：文件名命中、内容命中，可以两者都中。</summary>
+public sealed record DocumentSearchHitDto(
+    Guid TaskId,
+    DocumentDto Document,
+    bool NameMatch,
+    IReadOnlyList<SearchHitDto> Hits);
+
+/// <summary>
+/// 跨任务搜文档的范围与上限。每一项都是量闸门 —— 内容匹配要真去读解析后的正文，
+/// 不设上限就是全库检索。
+/// </summary>
+public sealed record DocumentSearchScope(
+    /// <summary>在哪些任务下找，按这个顺序扫。</summary>
+    IReadOnlyList<Guid> TaskIds,
+    /// <summary>文件名命中最多收多少条。</summary>
+    int MaxNameHits = int.MaxValue,
+    /// <summary>内容命中最多收多少条。</summary>
+    int MaxContentHits = int.MaxValue,
+    /// <summary>最多对多少篇文档做内容匹配。</summary>
+    int MaxScanDocuments = int.MaxValue,
+    /// <summary>文件名命中 + 内容命中到了这个数，就不再往下做内容匹配。</summary>
+    int StopAfter = int.MaxValue);
+
+/// <param name="Hits">按扫描顺序排好的命中。</param>
+/// <param name="Skipped">有几篇文档读不了（解析失败），没参与内容匹配。</param>
+public sealed record DocumentSearchResultDto(IReadOnlyList<DocumentSearchHitDto> Hits, int Skipped);
 
 public sealed class DocumentService(
     IAppDbContext db,
@@ -68,6 +103,9 @@ public sealed class DocumentService(
 {
     /// <summary>一次批量上传的文件数上限。</summary>
     private const int MaxBatchFiles = 50;
+
+    /// <summary>搜索时解析缓存每批读多少篇。批太大就得把几百篇的正文同时握在内存里。</summary>
+    private const int ParseCacheChunkSize = 25;
 
     private static readonly JsonSerializerOptions JsonOptions = GuanfuJson.Options;
 
@@ -387,8 +425,191 @@ public sealed class DocumentService(
         }
 
         var parsed = await ParseAsync(documentId, false, cancellationToken);
-        var hits = new List<SearchHitDto>();
+        return FindHits(parsed, query.Trim());
+    }
+
+    public async Task<DocumentSearchResultDto> SearchAcrossTasksAsync(
+        DocumentSearchScope scope,
+        string query,
+        CancellationToken cancellationToken = default)
+    {
+        if (scope.TaskIds.Count == 0 || string.IsNullOrWhiteSpace(query))
+        {
+            return new DocumentSearchResultDto([], 0);
+        }
+
         var keyword = query.Trim();
+
+        // 一条查询把这些任务下看得见的文档全取出来，再按任务顺序、上传顺序排好
+        // （OrderBy 是稳定排序：同一任务里保持着查询带回来的上传顺序）。
+        var documents = await VisibleDocuments()
+            .AsNoTracking()
+            .Where(d => scope.TaskIds.Contains(d.TaskId))
+            .OrderBy(d => d.UploadedAt)
+            .ToListAsync(cancellationToken);
+
+        var taskOrder = new Dictionary<Guid, int>();
+        for (var i = 0; i < scope.TaskIds.Count; i++)
+        {
+            taskOrder[scope.TaskIds[i]] = i;
+        }
+
+        var ordered = documents
+            .OrderBy(d => taskOrder[d.TaskId])
+            .ToList();
+
+        var position = new Dictionary<Guid, int>();
+        for (var i = 0; i < ordered.Count; i++)
+        {
+            position[ordered[i].Id] = i;
+        }
+
+        var byId = new Dictionary<Guid, DocumentSearchHitDto>();
+
+        // 第一遍：文件名。不碰文档内容，全量比。
+        var nameHits = 0;
+        foreach (var document in ordered)
+        {
+            if (nameHits >= scope.MaxNameHits)
+            {
+                break;
+            }
+
+            if (document.FileName.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+            {
+                byId[document.Id] = new DocumentSearchHitDto(document.TaskId, TaskService.ToDocumentDto(document), true, []);
+                nameHits++;
+            }
+        }
+
+        // 第二遍：内容。只对前面有限篇做，解析缓存成批读。
+        var contentHits = 0;
+        var skipped = 0;
+
+        foreach (var chunk in ordered.Take(scope.MaxScanDocuments).Chunk(ParseCacheChunkSize))
+        {
+            if (contentHits >= scope.MaxContentHits || byId.Count >= scope.StopAfter)
+            {
+                break;
+            }
+
+            var cache = await LoadCachedParsesAsync(chunk, cancellationToken);
+
+            foreach (var document in chunk)
+            {
+                if (contentHits >= scope.MaxContentHits || byId.Count >= scope.StopAfter)
+                {
+                    break;
+                }
+
+                IReadOnlyList<SearchHitDto> found;
+
+                if (cache.TryGetValue(document.Id, out var parsed))
+                {
+                    found = FindHits(parsed, keyword);
+                }
+                else
+                {
+                    // 从没解析过、或解析器换了版本：退回单篇搜索 ——
+                    // 它会解析并写下缓存，下次就走上面成批读的那条路。
+                    try
+                    {
+                        found = await SearchAsync(document.Id, keyword, cancellationToken);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception)
+                    {
+                        // 单个文档读不了（比如原件丢了）不拖垮整组搜索
+                        skipped++;
+                        continue;
+                    }
+                }
+
+                if (found.Count == 0)
+                {
+                    continue;
+                }
+
+                contentHits++;
+
+                byId[document.Id] = byId.TryGetValue(document.Id, out var named)
+                    ? named with { Hits = found }
+                    : new DocumentSearchHitDto(document.TaskId, TaskService.ToDocumentDto(document), false, found);
+            }
+        }
+
+        var hits = byId.Values
+            .OrderBy(h => position[h.Document.Id])
+            .ToList();
+
+        return new DocumentSearchResultDto(hits, skipped);
+    }
+
+    /// <summary>
+    /// 成批取回这些文档的解析缓存：只认「当前解析器版本里最新的那一行」。
+    /// 分两条查询 —— 先只取小列挑出每篇该用哪一行，再按行取正文。
+    /// 直接按文档把正文全拉回来的话，解析器升级之前留下的旧版本也会跟着来。
+    /// </summary>
+    private async Task<Dictionary<Guid, ParsedDocDto>> LoadCachedParsesAsync(
+        IReadOnlyList<Document> documents,
+        CancellationToken cancellationToken)
+    {
+        var ids = documents.Select(d => d.Id).ToList();
+        var versionOf = documents.ToDictionary(d => d.Id, d => registry.Resolve(d.FileName).ParserVersion);
+
+        var rows = await db.DocumentParses
+            .AsNoTracking()
+            .Where(p => ids.Contains(p.DocumentId))
+            .Select(p => new { p.Id, p.DocumentId, p.ParserVersion, p.ParsedAt })
+            .ToListAsync(cancellationToken);
+
+        var latest = new Dictionary<Guid, (Guid RowId, DateTimeOffset ParsedAt)>();
+        foreach (var row in rows)
+        {
+            if (row.ParserVersion != versionOf[row.DocumentId])
+            {
+                continue;
+            }
+
+            if (!latest.TryGetValue(row.DocumentId, out var current) || row.ParsedAt > current.ParsedAt)
+            {
+                latest[row.DocumentId] = (row.Id, row.ParsedAt);
+            }
+        }
+
+        if (latest.Count == 0)
+        {
+            return [];
+        }
+
+        var documentOfRow = latest.ToDictionary(pair => pair.Value.RowId, pair => pair.Key);
+        var rowIds = latest.Values.Select(row => row.RowId).ToList();
+
+        var bodies = await db.DocumentParses
+            .AsNoTracking()
+            .Where(p => rowIds.Contains(p.Id))
+            .Select(p => new { p.Id, p.Json })
+            .ToListAsync(cancellationToken);
+
+        var cache = new Dictionary<Guid, ParsedDocDto>();
+        foreach (var body in bodies)
+        {
+            var parsed = JsonSerializer.Deserialize<ParsedDocDto>(body.Json, JsonOptions);
+            if (parsed is not null)
+            {
+                cache[documentOfRow[body.Id]] = parsed;
+            }
+        }
+
+        return cache;
+    }
+
+    private static IReadOnlyList<SearchHitDto> FindHits(ParsedDocDto parsed, string keyword)
+    {
+        var hits = new List<SearchHitDto>();
 
         for (var i = 0; i < parsed.Blocks.Count; i++)
         {

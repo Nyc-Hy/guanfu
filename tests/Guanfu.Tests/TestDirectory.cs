@@ -12,6 +12,18 @@ namespace Guanfu.Tests;
 /// </summary>
 internal static class TestDirectory
 {
+    /// <summary>建一个新的空临时目录。</summary>
+    public static string Create(string prefix)
+    {
+        var path = Reserve(prefix);
+        Directory.CreateDirectory(path);
+        return path;
+    }
+
+    /// <summary>预留一个还不存在的临时路径（调用方自己决定往里面写什么）。</summary>
+    public static string Reserve(string prefix) =>
+        Path.Combine(Path.GetTempPath(), prefix + Guid.NewGuid().ToString("N"));
+
     public static void Delete(string? path)
     {
         if (string.IsNullOrEmpty(path))

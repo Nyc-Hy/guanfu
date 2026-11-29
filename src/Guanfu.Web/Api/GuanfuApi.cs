@@ -909,43 +909,28 @@ public static class GuanfuApi
                 .Where(p => p.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase))
                 .Take(take).ToList();
 
-            var documentHits = new List<object>();
-            var scannedTasks = 0;
-            var scannedDocs = 0;
-            var allTasks = await tasks.ListAsync(limit: SearchTaskScanLimit, includeArchived: true, cancellationToken: ct);
-            foreach (var task in allTasks)
-            {
-                if (documentHits.Count >= take || scannedTasks >= SearchTaskScanLimit)
+            // 文档：一条查询取回候选、解析缓存成批读
+            // （以前是逐任务、逐文档各查两次，一次搜索就是几百条查询）。
+            // 命中数到了 take 就不再往下做内容匹配。
+            var scanTasks = await tasks.ListAsync(limit: SearchTaskScanLimit, includeArchived: true, cancellationToken: ct);
+            var documentHits = (await documents.SearchAcrossTasksAsync(
+                    new DocumentSearchScope(
+                        scanTasks.Select(t => t.Id).ToList(),
+                        MaxScanDocuments: SearchDocScanLimit,
+                        StopAfter: take),
+                    keyword,
+                    ct))
+                .Hits
+                .Take(take)
+                .Select(hit => new
                 {
-                    break;
-                }
-
-                scannedTasks++;
-
-                foreach (var doc in await documents.ListAsync(task.Id, ct))
-                {
-                    if (documentHits.Count >= take || scannedDocs >= SearchDocScanLimit)
-                    {
-                        break;
-                    }
-
-                    scannedDocs++;
-
-                    var hits = await documents.SearchAsync(doc.Id, keyword, ct);
-                    var nameMatch = doc.FileName.Contains(keyword, StringComparison.OrdinalIgnoreCase);
-                    if (hits.Count > 0 || nameMatch)
-                    {
-                        documentHits.Add(new
-                        {
-                            id = doc.Id,
-                            fileName = doc.FileName,
-                            taskId = task.Id,
-                            kind = doc.Kind,
-                            hits
-                        });
-                    }
-                }
-            }
+                    id = hit.Document.Id,
+                    fileName = hit.Document.FileName,
+                    taskId = hit.TaskId,
+                    kind = hit.Document.Kind,
+                    hits = hit.Hits
+                })
+                .ToList();
 
             // 产物（脚本、报告）：交付物得能被搜到 ——
             // 「这段 SQL 在哪个任务里」答不出来，脚本一多就没人找得到它是哪个版本带来的。

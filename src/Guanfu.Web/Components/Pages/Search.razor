@@ -400,74 +400,44 @@ else
     {
         try
         {
-            // 没有跨文档的全局检索接口：先按文件名匹配，再对有限个文档做内容检索
-            // （DocumentService.SearchAsync 是单文档的，解析有缓存，但仍要限量）。
+            // 文件名匹配覆盖扫描范围内的全部任务；内容匹配只对前 DocContentScanLimit 篇做
+            // （要真去读解析后的正文）。两件事都在服务里一次做完 —— 别逐任务、逐文档地查。
             var tasks = await Tasks.ListAsync(limit: DocScanTaskLimit, includeArchived: true);
-            var byId = new Dictionary<Guid, DocHit>();
-            var contentCandidates = new List<(DocumentDto Doc, string TaskLabel)>();
+            var labels = tasks.ToDictionary(
+                t => t.Id,
+                t => string.IsNullOrWhiteSpace(t.Key) ? t.Title : $"{t.Key} {t.Title}");
 
-            foreach (var task in tasks)
+            var result = await Documents.SearchAcrossTasksAsync(
+                new DocumentSearchScope(
+                    tasks.Select(t => t.Id).ToList(),
+                    MaxNameHits: DocLimit,
+                    MaxScanDocuments: DocContentScanLimit),
+                query);
+
+            SkippedDocs += result.Skipped;
+
+            // 文件名命中排前面（各按扫描顺序），只有内容命中的跟在后面
+            var byId = new Dictionary<Guid, DocHit>();
+            foreach (var hit in result.Hits.OrderByDescending(hit => hit.NameMatch))
             {
-                if (byId.Count >= DocLimit && contentCandidates.Count >= DocContentScanLimit)
+                if (byId.Count >= DocLimit)
                 {
                     break;
                 }
 
-                var label = string.IsNullOrWhiteSpace(task.Key) ? task.Title : $"{task.Key} {task.Title}";
-                var docs = await Documents.ListAsync(task.Id);
+                var label = labels[hit.TaskId];
 
-                foreach (var doc in docs)
-                {
-                    if (byId.Count >= DocLimit && contentCandidates.Count >= DocContentScanLimit)
-                    {
-                        break;
-                    }
-
-                    if (SearchMatcher.Contains(doc.FileName, query) && !byId.ContainsKey(doc.Id))
-                    {
-                        byId[doc.Id] = new DocHit(doc, label, null);
-                    }
-
-                    if (contentCandidates.Count < DocContentScanLimit)
-                    {
-                        contentCandidates.Add((doc, label));
-                    }
-                }
-            }
-
-            foreach (var (doc, label) in contentCandidates)
-            {
-                IReadOnlyList<SearchHitDto> hits;
-                try
-                {
-                    hits = await Documents.SearchAsync(doc.Id, query);
-                }
-                catch (Exception)
-                {
-                    // 单个文档解析失败不拖垮整组搜索
-                    SkippedDocs++;
-                    continue;
-                }
-
-                if (hits.Count == 0)
-                {
-                    continue;
-                }
-
-                var snippet = hits[0].Text;
-                if (snippet.Length > 200)
+                // 内容命中比只有文件名的信息量大：带摘要；只有文件名的就没有摘要
+                var snippet = hit.Hits.Count == 0 ? null : hit.Hits[0].Text;
+                if (snippet is { Length: > 200 })
                 {
                     snippet = snippet[..200] + "…";
                 }
 
-                // 内容命中比文件名命中信息量大：覆盖掉只有文件名的那条
-                if (byId.Count < DocLimit || byId.ContainsKey(doc.Id))
-                {
-                    byId[doc.Id] = new DocHit(doc, label, snippet);
-                }
+                byId[hit.Document.Id] = new DocHit(hit.Document, label, snippet);
             }
 
-            DocHits = byId.Values.Take(DocLimit).ToList();
+            DocHits = byId.Values.ToList();
         }
         catch (Exception ex)
         {

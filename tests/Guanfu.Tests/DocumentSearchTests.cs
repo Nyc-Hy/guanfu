@@ -1,0 +1,229 @@
+using System.Text;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using Guanfu.Application;
+using Guanfu.Application.Contracts;
+using Guanfu.Application.Services;
+using Guanfu.Domain;
+using Guanfu.Documents;
+using Guanfu.Infrastructure;
+
+namespace Guanfu.Tests;
+
+/// <summary>
+/// 跨任务搜文档。
+///
+/// 以前是逐任务、逐文档地各查两次 —— 一次搜索就是几百条查询；
+/// 现在一条查询取文档、解析缓存成批读。
+/// 行为不能跟着变：搜到什么、按什么顺序、上限怎么截、读不了的怎么处理，都在这里钉住。
+/// </summary>
+public sealed class DocumentSearchTests : IDisposable
+{
+    private readonly string _root = TestDirectory.Create("wb-doc-search-");
+
+    public void Dispose()
+    {
+        TestDirectory.Delete(_root);
+        GC.SuppressFinalize(this);
+    }
+
+    private sealed class FakeScope(MemberScope? scope) : ICurrentMemberScope
+    {
+        public MemberScope? Current { get; set; } = scope;
+    }
+
+    private DocumentService NewService(
+        GuanfuTestHost host,
+        ICurrentMemberScope? scope = null,
+        QueryCounter? counter = null)
+    {
+        var options = counter is null
+            ? new DbContextOptionsBuilder<GuanfuDbContext>().UseSqlite(host.Db.Database.GetDbConnection()).Options
+            : QueryCounter.OptionsFor(host.Db, counter);
+
+        var registry = new DocumentParserRegistry([new MarkdownDocumentParser()]);
+        return new DocumentService(
+            new GuanfuDbContext(options),
+            registry,
+            new FileDocumentStore(Options.Create(new GuanfuOptions { HomeDirectory = _root })),
+            host.Clock,
+            scope);
+    }
+
+    private static async Task<DocumentDto> UploadAsync(
+        DocumentService documents, Guid taskId, string fileName, string content)
+    {
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(content));
+        return await documents.UploadAsync(taskId, fileName, stream);
+    }
+
+    private static string[] Names(DocumentSearchResultDto result) =>
+        result.Hits.Select(h => h.Document.FileName).ToArray();
+
+    [Fact]
+    public async Task 内容命中能跨任务找到_按任务顺序再按上传顺序()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("P");
+        var first = await host.Tasks.CreateAsync(project.Id, "甲");
+        var second = await host.Tasks.CreateAsync(project.Id, "乙");
+        var documents = NewService(host);
+
+        await UploadAsync(documents, first.Id, "背景.md", "# 背景\n\n没有要找的词。\n");
+        await UploadAsync(documents, second.Id, "接口.md", "# 接口\n\n这里提到续期登录。\n");
+        await UploadAsync(documents, first.Id, "需求.md", "# 需求\n\n登录续期要做。\n");
+
+        var result = await documents.SearchAcrossTasksAsync(
+            new DocumentSearchScope([first.Id, second.Id]), "续期");
+
+        Assert.Equal(0, result.Skipped);
+        Assert.Equal(new[] { "需求.md", "接口.md" }, Names(result));
+        Assert.Equal(new[] { first.Id, second.Id }, result.Hits.Select(h => h.TaskId).ToArray());
+        Assert.All(result.Hits, hit => Assert.False(hit.NameMatch));
+        Assert.Contains("续期", result.Hits[0].Hits[0].Text);
+    }
+
+    [Fact]
+    public async Task 文件名命中不用读内容()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("P");
+        var task = await host.Tasks.CreateAsync(project.Id, "甲");
+        var documents = NewService(host);
+
+        await UploadAsync(documents, task.Id, "登录接口说明.md", "# 说明\n\n正文里没有那个词。\n");
+
+        // MaxScanDocuments = 0：一篇内容都不读，只比文件名
+        var result = await documents.SearchAcrossTasksAsync(
+            new DocumentSearchScope([task.Id], MaxScanDocuments: 0), "接口说明");
+
+        var hit = Assert.Single(result.Hits);
+        Assert.True(hit.NameMatch);
+        Assert.Empty(hit.Hits);
+        Assert.Equal(task.Id, hit.TaskId);
+    }
+
+    [Fact]
+    public async Task 查询数不跟着文档数走()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("P");
+        var counter = new QueryCounter();
+        var documents = NewService(host, counter: counter);
+
+        // 8 个任务 × 5 篇。以前是每个任务一条 + 每篇两条 = 48 条查询
+        var taskIds = new List<Guid>();
+        for (var t = 0; t < 8; t++)
+        {
+            var current = await host.Tasks.CreateAsync(project.Id, $"任务 {t}");
+            taskIds.Add(current.Id);
+            for (var d = 0; d < 5; d++)
+            {
+                await UploadAsync(documents, current.Id, $"文档{d}.md", $"# 文档 {d}\n\n正文里提到续期。\n");
+            }
+        }
+
+        var scope = new DocumentSearchScope(taskIds);
+
+        // 第一次：都没解析过，逐篇解析并写缓存（这一步本来就免不了逐篇做）
+        var first = await documents.SearchAcrossTasksAsync(scope, "续期");
+        Assert.Equal(40, first.Hits.Count);
+        Assert.Equal(0, first.Skipped);
+
+        // 第二次：全部走缓存。查询数只跟「批数」有关，不跟文档数、任务数走。
+        counter.Selects = 0;
+        var second = await documents.SearchAcrossTasksAsync(scope, "续期");
+
+        Assert.Equal(40, second.Hits.Count);
+        // 一条取文档 + 每批（25 篇）两条读缓存：40 篇是 5 条。留点余量，别把批大小钉死在断言里。
+        Assert.InRange(counter.Selects, 1, 10);
+    }
+
+    [Fact]
+    public async Task 上限管用()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("P");
+        var task = await host.Tasks.CreateAsync(project.Id, "甲");
+        var documents = NewService(host);
+
+        // 第一篇只命中文件名，正文里没有；后两篇命中内容
+        await UploadAsync(documents, task.Id, "续期说明.md", "# 说明\n\n没有那个词。\n");
+        host.Clock.Advance(TimeSpan.FromSeconds(1));
+        await UploadAsync(documents, task.Id, "乙.md", "# 乙\n\n续期要做。\n");
+        host.Clock.Advance(TimeSpan.FromSeconds(1));
+        await UploadAsync(documents, task.Id, "丙.md", "# 丙\n\n续期也要做。\n");
+
+        // 内容匹配只做第一篇（它没有命中）→ 只剩文件名那一条
+        var scanOne = await documents.SearchAcrossTasksAsync(
+            new DocumentSearchScope([task.Id], MaxScanDocuments: 1), "续期");
+        Assert.Equal(new[] { "续期说明.md" }, Names(scanOne));
+
+        // 命中数（文件名 + 内容）到了 2 就停：第三篇不会被扫到
+        var stopEarly = await documents.SearchAcrossTasksAsync(
+            new DocumentSearchScope([task.Id], StopAfter: 2), "续期");
+        Assert.Equal(new[] { "续期说明.md", "乙.md" }, Names(stopEarly));
+
+        // 不限：三篇都算命中，文件名那篇也带着它的内容结果（没有命中就是空）
+        var all = await documents.SearchAcrossTasksAsync(new DocumentSearchScope([task.Id]), "续期");
+        Assert.Equal(new[] { "续期说明.md", "乙.md", "丙.md" }, Names(all));
+        Assert.Empty(all.Hits[0].Hits);
+        Assert.NotEmpty(all.Hits[2].Hits);
+    }
+
+    [Fact]
+    public async Task 单篇读不了不拖垮整组_记成跳过()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("P");
+        var task = await host.Tasks.CreateAsync(project.Id, "甲");
+        var documents = NewService(host);
+
+        // 原件指向数据目录之外：读它会被路径边界拒掉
+        host.Db.Documents.Add(new Document
+        {
+            TaskId = task.Id,
+            FileName = "坏了.md",
+            StoredPath = "../outside.md",
+            Format = DocFormat.Markdown,
+            UploadedAt = host.Clock.UtcNow
+        });
+        await host.Db.SaveChangesAsync();
+
+        host.Clock.Advance(TimeSpan.FromSeconds(1));
+        await UploadAsync(documents, task.Id, "好的.md", "# 好\n\n续期要做。\n");
+
+        var result = await documents.SearchAcrossTasksAsync(new DocumentSearchScope([task.Id]), "续期");
+
+        Assert.Equal(1, result.Skipped);
+        Assert.Equal(new[] { "好的.md" }, Names(result));
+    }
+
+    [Fact]
+    public async Task 普通成员只搜得到自己任务的文档()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("P");
+        var members = new MemberService(host.Db, host.Clock);
+        var alice = await members.CreateAsync("alice", "爱丽丝", "password-1");
+        var bob = await members.CreateAsync("bob", "鲍勃", "password-2");
+
+        var mine = await host.Tasks.CreateAsync(project.Id, "爱丽丝的活");
+        // 分给了别人：对爱丽丝不可见（没分派的活人人都看得见，所以得真分出去）
+        var theirs = await host.Tasks.CreateAsync(project.Id, "鲍勃的活");
+        (await host.Db.Tasks.FirstAsync(t => t.Id == mine.Id)).AssigneeMemberId = alice.Id;
+        (await host.Db.Tasks.FirstAsync(t => t.Id == theirs.Id)).AssigneeMemberId = bob.Id;
+        await host.Db.SaveChangesAsync();
+
+        var documents = NewService(host);
+        await UploadAsync(documents, mine.Id, "我的.md", "# 我的\n\n续期要做。\n");
+        await UploadAsync(documents, theirs.Id, "别人的.md", "# 别人的\n\n续期要做。\n");
+
+        var scope = new DocumentSearchScope([mine.Id, theirs.Id]);
+        var asAlice = await NewService(
+            host, new FakeScope(new MemberScope(alice.Id, "alice", "爱丽丝", MemberRole.Member)))
+            .SearchAcrossTasksAsync(scope, "续期");
+
+        Assert.Equal(new[] { "我的.md" }, Names(asAlice));
+    }
+}
