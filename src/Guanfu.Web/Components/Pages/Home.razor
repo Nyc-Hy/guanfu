@@ -187,7 +187,8 @@ else
                 </div>
             }
 
-            @* ①.5「我负责的」—— 人打开观复最先要看的：哪些活归我、哪些还没人认领。 *@
+            @* ①.5「我负责的」—— 人打开观复最先要看的：哪些活归我、哪些还没人认领。
+               这一块本身是团队的（只在登录成成员之后才有内容）；单人形态下没做完的活在「正在发生的」里。 *@
             @if (Data.MyTasks.Count > 0)
             {
                 <section class="wb-panel">
@@ -248,7 +249,7 @@ else
                         <div class="wb-table-scroll">
                             <table class="wb-table">
                                 <thead>
-                                <tr><th>任务</th><th>项目</th><th>状态</th><th>负责人</th><th>在谁手上</th><th>最后动静</th></tr>
+                                <tr><th>任务</th><th>项目</th><th>状态</th>@if (Team) { <th>负责人</th><th>在谁手上</th> }<th>最后动静</th></tr>
                                 </thead>
                                 <tbody>
                                 @foreach (var t in Data.ActiveTasks)
@@ -257,17 +258,20 @@ else
                                         <td><a class="wb-link-title" href="/tasks/@t.Id">@UiText.TaskRef(t.Key, t.Title)</a></td>
                                         <td class="wb-muted">@t.ProjectName</td>
                                         <td><span class="wb-chip @UiText.StatusClass(t.Status)">@UiText.Status(t.Status)</span></td>
-                                        <td class="wb-muted">@(string.IsNullOrWhiteSpace(t.Assignee) ? "—" : t.Assignee)</td>
-                                        <td>
-                                            @if (!string.IsNullOrWhiteSpace(t.AgentId))
-                                            {
-                                                <span class="wb-chip wb-chip-agent">@t.AgentId</span>
-                                            }
-                                            else
-                                            {
-                                                <span class="wb-muted">还没人领</span>
-                                            }
-                                        </td>
+                                        @if (Team) { <td class="wb-muted">@(string.IsNullOrWhiteSpace(t.Assignee) ? "—" : t.Assignee)</td> }
+                                        @if (Team)
+                                        {
+                                            <td>
+                                                @if (!string.IsNullOrWhiteSpace(t.AgentId))
+                                                {
+                                                    <span class="wb-chip wb-chip-agent">@t.AgentId</span>
+                                                }
+                                                else
+                                                {
+                                                    <span class="wb-muted">还没人领</span>
+                                                }
+                                            </td>
+                                        }
                                         <td class="wb-muted" title="@(t.LastActivityAt is null ? "" : Absolute(t.LastActivityAt.Value))">@(t.LastActivityAt is null ? "—" : Relative(t.LastActivityAt.Value))</td>
                                     </tr>
                                 }
@@ -521,6 +525,9 @@ else
     private IReadOnlyList<ActivityItem> Activity { get; set; } = [];
     private IReadOnlyList<ProjectMetricsDto> Metrics { get; set; } = [];
     private bool Loading { get; set; } = true;
+
+    /// <summary>建过成员（团队形态）才摆「负责人」「在谁手上」。</summary>
+    private bool Team { get; set; } = true;
     private bool Creating { get; set; }
     private string NewName { get; set; } = string.Empty;
     private string NewDescription { get; set; } = string.Empty;
@@ -733,6 +740,9 @@ else
             var overview = scope.ServiceProvider.GetRequiredService<IOverviewService>();
             Data = await overview.GetAsync();
             Activity = BuildActivity(Data);
+
+            // 团队形态才摆「负责人」「在谁手上」这类只有团队才用得上的东西
+            Team = await TeamMode.HasMembersAsync(ScopeFactory);
 
             // 度量是每个项目一行的体检，跟项目清单放一起看。
             var metrics = scope.ServiceProvider.GetRequiredService<IMetricsService>();

@@ -699,23 +699,28 @@ else
                                     }
                                 </td>
                             </tr>
-                            <tr>
-                                <td>现在在谁手上</td>
-                                <td>
-                                    @if (!string.IsNullOrWhiteSpace(Handoff.Task.ClaimedBy))
-                                    {
-                                        <span class="wb-chip wb-chip-agent">@Handoff.Task.ClaimedBy</span>
-                                        @if (Handoff.Task.LeaseExpiresAt is DateTimeOffset lease)
+                            @* 「谁持有」是团队才问的：单人形态下持有的就是你刚对话的那个 agent。
+                               认领与租约照旧在跑，只是不摆出来。 *@
+                            @if (MemberItems.Count > 0)
+                            {
+                                <tr>
+                                    <td>现在在谁手上</td>
+                                    <td>
+                                        @if (!string.IsNullOrWhiteSpace(Handoff.Task.ClaimedBy))
                                         {
-                                            <span class="wb-muted">租约到 @lease.ToLocalTime().ToString("MM-dd HH:mm")</span>
+                                            <span class="wb-chip wb-chip-agent">@Handoff.Task.ClaimedBy</span>
+                                            @if (Handoff.Task.LeaseExpiresAt is DateTimeOffset lease)
+                                            {
+                                                <span class="wb-muted">租约到 @lease.ToLocalTime().ToString("MM-dd HH:mm")</span>
+                                            }
                                         }
-                                    }
-                                    else
-                                    {
-                                        <span class="wb-muted">没人持有 —— 接手的人可以直接领。</span>
-                                    }
-                                </td>
-                            </tr>
+                                        else
+                                        {
+                                            <span class="wb-muted">没人持有 —— 接手的人可以直接领。</span>
+                                        }
+                                    </td>
+                                </tr>
+                            }
                             <tr>
                                 <td>分支 / HEAD</td>
                                 <td>
@@ -1018,23 +1023,25 @@ else
                     <p class="wb-muted">项目还没有迭代版本，去项目页的「迭代版本」页签添加。</p>
                 }
 
-                <h4>分派与归档</h4>
-                @* 未分派的活，谁都能自己认领 —— 认领之后它就归你了（别人也就看不见了）。 *@
-                @if (CanClaimTask)
-                {
-                    <div class="wb-form-row wb-mb-3">
-                        <button class="wb-btn wb-btn-primary" disabled="@Busy" @onclick="ClaimForMeAsync">
-                            认领这个活
-                        </button>
-                        <span class="wb-muted">还没分派 —— 认领了它就归你，别人看不见了。</span>
-                    </div>
-                }
-                <div class="wb-field-row">
-                    <label class="wb-label">负责人</label>
-                    <input class="wb-input" placeholder="人名或 agent id" @bind="AssigneeInput" @bind:event="oninput" />
-                </div>
+                <h4>@(MemberItems.Count > 0 ? "分派与归档" : "优先级与归档")</h4>
+                @* 负责人、归属成员、「认领这个活」是团队才有的：一个人带 agent 干活时没有可分派的人，
+                   也不用「认领了别人看不见」。优先级、截止日、归档两种形态一样可用。 *@
                 @if (MemberItems.Count > 0)
                 {
+                    @* 未分派的活，谁都能自己认领 —— 认领之后它就归你了（别人也就看不见了）。 *@
+                    @if (CanClaimTask)
+                    {
+                        <div class="wb-form-row wb-mb-3">
+                            <button class="wb-btn wb-btn-primary" disabled="@Busy" @onclick="ClaimForMeAsync">
+                                认领这个活
+                            </button>
+                            <span class="wb-muted">还没分派 —— 认领了它就归你，别人看不见了。</span>
+                        </div>
+                    }
+                    <div class="wb-field-row">
+                        <label class="wb-label">负责人</label>
+                        <input class="wb-input" placeholder="人名或 agent id" @bind="AssigneeInput" @bind:event="oninput" />
+                    </div>
                     <div class="wb-field-row">
                         <label class="wb-label">归属成员</label>
                         <select class="wb-input" @bind="AssigneeMemberValue">
@@ -1069,15 +1076,19 @@ else
                 </div>
                 <div class="wb-field-row wb-field-row-act">
                     <div class="wb-field-ctl">
-                        <button class="wb-btn" disabled="@Busy" @onclick="SaveAssignmentAsync">保存分派</button>
+                        <button class="wb-btn" disabled="@Busy" @onclick="SaveAssignmentAsync">@(MemberItems.Count > 0 ? "保存分派" : "保存")</button>
                         <button class="wb-btn" disabled="@Busy" @onclick="ToggleArchiveAsync">
                             @(Context.Task.IsArchived ? "取消归档" : "归档")
                         </button>
                     </div>
                 </div>
                 <p class="wb-muted">
-                    当前：@(string.IsNullOrWhiteSpace(Context.Task.Assignee) ? "未分派" : Context.Task.Assignee)
-                    · @UiText.Priority(Context.Task.Priority)
+                    当前：
+                    @if (MemberItems.Count > 0)
+                    {
+                        <text>@(string.IsNullOrWhiteSpace(Context.Task.Assignee) ? "未分派" : Context.Task.Assignee) · </text>
+                    }
+                    @UiText.Priority(Context.Task.Priority)
                     @if (Context.Task.DueAt is not null)
                     {
                         <span> · 截止 @Context.Task.DueAt.Value.ToLocalTime().ToString("MM-dd HH:mm")</span>

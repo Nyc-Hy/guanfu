@@ -25,9 +25,6 @@ documents/
 .human-token
 secret.key
 .env
-cli.json
-cli-server-url
-cli-session-*.json*
 .guanfu-archive-*/
 .*.guanfu-archive.lock
 packages/
@@ -47,3 +44,6 @@ __pycache__/
 
 # 发布包（scripts/publish.sh 的产物）—— 不进版本库
 dist/
+
+# 本机 agent 客户端的工作区目录（.zcode/config.json 里写着这台机器上观复的地址）—— 每台机器都不一样
+.zcode/

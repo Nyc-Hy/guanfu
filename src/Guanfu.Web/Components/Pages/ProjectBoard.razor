@@ -135,7 +135,7 @@ else
             <div class="wb-table-scroll">
                 <table class="wb-table">
                     <thead>
-                    <tr><th>任务</th><th>类型</th><th>状态</th><th>负责人</th><th>权重</th></tr>
+                    <tr><th>任务</th><th>类型</th><th>状态</th>@if (Team) { <th>负责人</th> }<th>权重</th></tr>
                     </thead>
                     <tbody>
                     @foreach (var t in Dispatch.Ready)
@@ -144,7 +144,7 @@ else
                             <td><a class="wb-link-title" href="/tasks/@t.Id">@UiText.TaskRef(t.Key, t.Title)</a></td>
                             <td><span class="wb-chip @TaskTypes.CssClass(t.Type)">@TaskTypes.Name(t.Type)</span></td>
                             <td><span class="wb-chip @UiText.StatusClass(t.Status.ToString())">@UiText.Status(t.Status.ToString())</span></td>
-                            <td class="wb-muted">@(string.IsNullOrWhiteSpace(t.Assignee) ? "—" : t.Assignee)</td>
+                            @if (Team) { <td class="wb-muted">@(string.IsNullOrWhiteSpace(t.Assignee) ? "—" : t.Assignee)</td> }
                             <td class="wb-muted">@t.Weight.ToString("0.##")</td>
                         </tr>
                     }
@@ -154,33 +154,38 @@ else
         }
     </section>
 
-    <section class="wb-panel">
-        <h3>有人在干的活</h3>
-        @if (Dispatch.InProgress.Count == 0)
-        {
-            <p class="wb-muted">现在没有 agent 领着活。</p>
-        }
-        else
-        {
-            <div class="wb-table-scroll">
-                <table class="wb-table">
-                    <thead>
-                    <tr><th>任务</th><th>在谁手上</th></tr>
-                    </thead>
-                    <tbody>
-                    @foreach (var t in Dispatch.InProgress)
-                    {
-                        <tr>
-                            <td><a class="wb-link-title" href="/tasks/@t.Id">@UiText.TaskRef(t.Key, t.Title)</a></td>
-                            <td><span class="wb-chip wb-chip-agent">@t.ClaimedBy</span></td>
-                            <td class="wb-muted">—</td>
-                        </tr>
-                    }
-                    </tbody>
-                </table>
-            </div>
-        }
-    </section>
+    @* 「谁在干」是团队才问的：单人形态下在干的就是你刚对话的那个 agent，
+       任务表的状态已经说明了它在进行中。认领与租约照旧在跑，只是不摆出来。 *@
+    @if (Team)
+    {
+        <section class="wb-panel">
+            <h3>有人在干的活</h3>
+            @if (Dispatch.InProgress.Count == 0)
+            {
+                <p class="wb-muted">现在没有 agent 领着活。</p>
+            }
+            else
+            {
+                <div class="wb-table-scroll">
+                    <table class="wb-table">
+                        <thead>
+                        <tr><th>任务</th><th>在谁手上</th></tr>
+                        </thead>
+                        <tbody>
+                        @foreach (var t in Dispatch.InProgress)
+                        {
+                            <tr>
+                                <td><a class="wb-link-title" href="/tasks/@t.Id">@UiText.TaskRef(t.Key, t.Title)</a></td>
+                                <td><span class="wb-chip wb-chip-agent">@t.ClaimedBy</span></td>
+                                <td class="wb-muted">—</td>
+                            </tr>
+                        }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </section>
+    }
 
     <section class="wb-panel">
         <h3>卡着的活</h3>
@@ -304,13 +309,16 @@ else
                         <option value="@status">@UiText.Status(status)（@FilteredItems.Count(t => t.Status == status)）</option>
                     }
                 </select>
-                <select class="wb-input" @bind="AssigneeFilter" @bind:after="ResetPage">
-                    <option value="">负责人：全部</option>
-                    @foreach (var assignee in Assignees)
-                    {
-                        <option value="@assignee">负责人：@assignee</option>
-                    }
-                </select>
+                @if (Team)
+                {
+                    <select class="wb-input" @bind="AssigneeFilter" @bind:after="ResetPage">
+                        <option value="">负责人：全部</option>
+                        @foreach (var assignee in Assignees)
+                        {
+                            <option value="@assignee">负责人：@assignee</option>
+                        }
+                    </select>
+                }
                 <select class="wb-input" @bind="SelectedMilestoneFilter" @bind:after="ReloadFromFilterAsync">
                     <option value="">迭代版本：全部</option>
                     @foreach (var m in MilestoneItems)
@@ -356,7 +364,7 @@ else
                 <table class="wb-table wb-task-table">
                     <thead>
                     <tr>
-                        <th>任务</th><th>状态</th><th>负责人</th><th>最后动静</th>
+                        <th>任务</th><th>状态</th>@if (Team) { <th>负责人</th> }<th>最后动静</th>
                     </tr>
                     </thead>
                     <tbody>
@@ -389,7 +397,7 @@ else
                                     {
                                         <span>@milestoneName</span>
                                     }
-                                    @if (!string.IsNullOrWhiteSpace(task.ClaimedBy))
+                                    @if (Team && !string.IsNullOrWhiteSpace(task.ClaimedBy))
                                     {
                                         <span>
                                             在 @task.ClaimedBy 手上
@@ -411,17 +419,20 @@ else
                                     <span class="wb-caret">▾</span>
                                 </button>
                             </td>
-                            <td>
-                                @if (!string.IsNullOrWhiteSpace(task.Assignee))
-                                {
-                                    <span>@task.Assignee</span>
-                                    <span class="wb-chip wb-chip-muted">@UiText.Priority(task.Priority)</span>
-                                }
-                                else
-                                {
-                                    <span class="wb-muted">—</span>
-                                }
-                            </td>
+                            @if (Team)
+                            {
+                                <td>
+                                    @if (!string.IsNullOrWhiteSpace(task.Assignee))
+                                    {
+                                        <span>@task.Assignee</span>
+                                        <span class="wb-chip wb-chip-muted">@UiText.Priority(task.Priority)</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="wb-muted">—</span>
+                                    }
+                                </td>
+                            }
                             <td class="wb-muted" title="@(task.LastActivityAt is null ? "" : Absolute(task.LastActivityAt.Value))">
                                 @(task.LastActivityAt is null ? "—" : Relative(task.LastActivityAt.Value))
                             </td>
@@ -493,6 +504,9 @@ else
     private PageError? LoadError { get; set; }
     private bool Busy { get; set; }
     private bool Loading { get; set; }
+
+    /// <summary>建过成员（团队形态）才摆「负责人」「在谁手上」。</summary>
+    private bool Team { get; set; } = true;
 
     // ---- 页签 ----
     private string ActiveTab { get; set; } = "tasks";
@@ -775,6 +789,9 @@ else
             Items = await tasks.ListAsync(ProjectId, null, null, milestoneId, includeArchived: IncludeArchived, limit: MaxTasks);
             Dispatch = await dispatch.GetAsync(ProjectId, 50);
             Suggestions = suggestions;
+
+            // 团队形态才摆「负责人」「谁在干」这类只有团队才用得上的东西
+            Team = await TeamMode.HasMembersAsync(ScopeFactory);
             LoadError = null;
 
             if (resetPage)
