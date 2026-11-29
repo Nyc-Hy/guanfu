@@ -130,7 +130,8 @@ def main() -> int:
             def cli(*parameters: str, stdin: str | None = None) -> subprocess.CompletedProcess:
                 return subprocess.run(
                     [args.dotnet, args.cli, *parameters],
-                    env=client_env, cwd=checkout, input=stdin, capture_output=True, text=True, timeout=20)
+                    env=client_env, cwd=checkout, input=stdin, capture_output=True, text=True,
+                    encoding="utf-8", timeout=20)
 
             unconfigured = cli("whoami")
             expect(unconfigured.returncode != 0 and "尚未配置观复服务" in unconfigured.stderr,

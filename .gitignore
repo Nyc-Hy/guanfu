@@ -39,6 +39,8 @@ TestResults/
 coverage*.json
 coverage*.xml
 *.coverage
+# 端到端脚本互相 import，跑过之后会留下字节码缓存
+__pycache__/
 
 # macOS
 .DS_Store

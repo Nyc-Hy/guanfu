@@ -79,29 +79,27 @@ fi
 # ── 3 端到端 ─────────────────────────────────────────────────────────
 echo
 echo "── [3/3] 端到端（A~H 八条链路） ────────────────────────────"
-if [[ "$(uname -s)" == *_NT* || "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* ]]; then
-  # 链路 E、G 依赖 /bin/sh 与 POSIX 信号（SIGKILL、select 管道），Windows 上跑不起来。
-  # 不跑就写「没跑」：不能让总账看起来像全过了。CI（ubuntu）上会真的跑。
-  echo "Windows 上不跑端到端：链路 E、G 依赖 /bin/sh 与 POSIX 信号。请在 CI（ubuntu）或 WSL 里跑。"
-  record "端到端" "no" "未运行（Windows 上不支持）"
+# Linux / macOS / Windows（Git Bash）上都跑；run.sh 自己找 Python、起临时服务。
+"$ROOT/tests/e2e/run.sh" > "$E2E_LOG" 2>&1
+E2E_CODE=$?
+# 崩溃时的原因也在 ❌ 行里 —— 只挑「失败」两个字会把真正的报错滤掉
+grep -E '^###|全部通过|❌' "$E2E_LOG" || true
+PASSED="$(grep -c '✓' "$E2E_LOG" || true)"
+# 失败数：✗ 是一条没过的断言；「❌ 失败 N 项」只是各链路的小结，不重复数；
+# 其余 ❌ 行是脚本自己崩了，单独算。
+ASSERTION_FAILS="$(grep -c '✗' "$E2E_LOG" || true)"
+CRASHES="$(grep -E '❌' "$E2E_LOG" | grep -vc '❌ 失败 [0-9]+ 项' || true)"
+FAILED_CASES=$(( ${ASSERTION_FAILS:-0} + ${CRASHES:-0} ))
+if [[ $E2E_CODE -eq 0 ]]; then
+  record "端到端" "yes" "${PASSED} 条断言全过"
 else
-  "$ROOT/tests/e2e/run.sh" > "$E2E_LOG" 2>&1
-  E2E_CODE=$?
-  # 崩溃时的原因也在 ❌ 行里 —— 只挑「失败」两个字会把真正的报错滤掉
-  grep -E '^###|全部通过|❌' "$E2E_LOG" || true
-  PASSED="$(grep -c '✓' "$E2E_LOG" || true)"
-  FAILED_CASES="$(grep -c '❌' "$E2E_LOG" || true)"
-  if [[ $E2E_CODE -eq 0 ]]; then
-    record "端到端" "yes" "${PASSED} 条断言全过"
+  grep -E '✗|❌' "$E2E_LOG" | head -30
+  # 「0 条断言没过」是个骗人的说法：链路崩了（脚本起不来、服务没起来）也是没跑完。
+  # 那种情况要说清楚是**没跑完**，不是「一条都没挂」。
+  if [[ "${FAILED_CASES:-0}" -eq 0 ]]; then
+    record "端到端" "no" "没跑完（${PASSED} 条跑过，链路中途出错）"
   else
-    grep -E '❌' "$E2E_LOG" | head -30
-    # 「0 条断言没过」是个骗人的说法：链路崩了（脚本起不来、服务没起来）也是没跑完。
-    # 那种情况要说清楚是**没跑完**，不是「一条都没挂」。
-    if [[ "${FAILED_CASES:-0}" -eq 0 ]]; then
-      record "端到端" "no" "没跑完（${PASSED} 条跑过，链路中途出错）"
-    else
-      record "端到端" "no" "${FAILED_CASES} 条断言没过"
-    fi
+    record "端到端" "no" "${FAILED_CASES} 条断言没过"
   fi
 fi
 

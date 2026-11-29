@@ -157,6 +157,8 @@
     只 `TrimEnd()`。
     起 git 进程读输出同理要**显式指定 UTF-8**：不指定的话 .NET 按控制台代码页解码，
     中文 Windows 上就是 GBK，中文文件名、分支名读回来是乱码。
+    CLI 自己的输入输出也一样（启动时把 `Console.Input/OutputEncoding` 设成 UTF-8）：
+    不然被管道接住时输出的是 GBK，`guanfu mcp` 的 stdio 桥接会把乱码直接递给 MCP 客户端。
 14. **这个项目不用 EF Migrations，用 `EnsureCreated` 建表**。但 SQLite 的
     `EnsureCreated` **不会给已存在的表补列** —— 所以有 `SchemaUpgrader`，
     而它**完全从 EF 模型推导**（`db.Database.GenerateCreateScript()` 解析出表/列/索引，
@@ -673,7 +675,7 @@ dotnet run --project src/Guanfu.Cli -- --help # CLI
 ```
 
 CI 分两条：`verify.yml` 在 ubuntu 上每次推送与 PR 都跑 `verify.sh`（编译 → 单测 → 端到端）；
-`ci.yml` 在 macOS / Windows 上跑编译与单测（端到端依赖 `/bin/sh` 与 POSIX 信号，只在 ubuntu 上跑）。
+`ci.yml` 在 macOS 上跑编译与单测，在 Windows 上连端到端一起跑（编译 → 单测 → 端到端）。
 SDK 由根目录的 `global.json` 钉在 8.0 这一代 —— 本机装了更新的 SDK 也会选 8.0，与 CI 一致。
 仓库里没有 `.dotnet/` 时脚本会退回用 PATH 上的 dotnet —— **别把 SDK 重新塞回仓库**。
 

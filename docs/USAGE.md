@@ -616,10 +616,10 @@ CLI 用的是应用层同一批 DTO 与 JSON 选项，不会出现「界面有�
 - **重启对账**：执行途中进程被杀，再起同一个 `GUANFU_HOME` 时，那条写操作审批被标
   「已过期 + 结果未知」，审批卡上有明显标记，交人工确认。端到端链路 G 真杀进程验这条。
 - **CI**：`verify.yml` 每次 push / PR 在 ubuntu 上跑 `./tests/verify.sh`；
-  `ci.yml` 在 macOS / Windows 上跑编译与单测。
+  `ci.yml` 在 macOS 上跑编译与单测，在 Windows 上连端到端一起跑。
 - **验收**：`./tests/verify.sh` = 编译 → 单测 → 八条端到端链路
   （A/B/C MCP 主链路与评审拦截与编号、D 审批门禁、E CLI 与 stdio 桥接、F 会话绑定、G 重启对账、H 团队协作）。
-  总账里的警告数是数出来的。端到端依赖 `/bin/sh` 与 POSIX 信号，Windows 上不跑（总账里写「未运行」）。
+  总账里的警告数是数出来的。Windows（Git Bash）上也能直接跑，`python3` 不可用时脚本会退回 `py`。
 
 ---
 

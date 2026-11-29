@@ -20,12 +20,13 @@ import argparse
 import hashlib
 import json
 import os
+import queue
 import re
-import select
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from zipfile import ZipFile
@@ -46,14 +47,23 @@ def main() -> int:
 
     suffix = str(int(time.time()))[-6:]
 
+    # CLI 认这几套名字的凭证（新旧都在），「没凭证」的跑法得把它们全摘掉。
+    TOKEN_KEYS = ("GUANFU_TOKEN", "GUANFU_HUMAN_TOKEN", "WORKBENCH_TOKEN", "WORKBENCH_HUMAN_TOKEN")
+
+    # 没凭证时给 CLI 一个空的数据目录（它不该从里面捡到 token 文件）；脚本跑完自动清掉。
+    no_token_home = tempfile.TemporaryDirectory(prefix="wb-e2e-no-token-")
+
     def env_with_token(token: str) -> dict:
         env = dict(os.environ)
         if token:
             env["WORKBENCH_HUMAN_TOKEN"] = token
         else:
-            # 没凭证的跑法：既不给环境变量，也不让 CLI 从 WORKBENCH_HOME 里捡到 token 文件。
-            env.pop("WORKBENCH_HUMAN_TOKEN", None)
-            env["WORKBENCH_HOME"] = tempfile.mkdtemp(prefix="wb-e2e-no-token-")
+            # 没凭证的跑法：既不给环境变量，也不让 CLI 从数据目录里捡到 token 文件。
+            for key in TOKEN_KEYS:
+                env.pop(key, None)
+
+            env["WORKBENCH_HOME"] = no_token_home.name
+            env["GUANFU_HOME"] = no_token_home.name
         return env
 
     def guanfu(*cli_args: str, token: str | None = None, expect_code: int | None = 0) -> tuple[int, str]:
@@ -67,6 +77,7 @@ def main() -> int:
             command,
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=180,
             env=env_with_token(use_token),
         )
@@ -431,6 +442,53 @@ def main() -> int:
     return 0
 
 
+def pump(stream, lines: "queue.Queue[str | None]") -> None:
+    """把桥接的 stdout 逐行搬进队列；流结束时放一个 None 当 EOF。"""
+    try:
+        for raw in stream:
+            lines.put(raw)
+    except Exception:  # noqa: BLE001
+        # 进程被杀时管道会掐断：读不到就算了，真正该报的问题在别处
+        pass
+    finally:
+        lines.put(None)
+
+
+def wait_response(lines: "queue.Queue[str | None]", want_id: int, timeout: float = 30.0) -> str:
+    """等桥接回出 id 对得上的那条 JSON-RPC 响应；超时或流结束返回空串。
+
+    读 stdout 用一个线程、主线程带超时地从队列里取 —— 不能用 select：
+    select 只认套接字，管道在 Windows 上不行。
+    """
+    deadline = time.time() + timeout
+    while True:
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            return ""
+
+        try:
+            raw = lines.get(timeout=remaining)
+        except queue.Empty:
+            return ""
+
+        if raw is None:
+            return ""
+
+        raw = raw.strip()
+        if not raw:
+            continue
+
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError:
+            # 桥接的 stdout 只能有 JSON-RPC：出现别的就是流污染。
+            expect(False, f"guanfu mcp 的 stdout 混进了非 JSON 内容：{raw[:160]}")
+            return ""
+
+        if isinstance(payload, dict) and payload.get("id") == want_id:
+            return raw
+
+
 def bridge_roundtrip(args) -> bool:
     """跑一次 guanfu mcp：喂一条 initialize，读回一条 JSON-RPC 响应。"""
     command = [args.dotnet, args.cli, "--url", args.url, "mcp"]
@@ -440,8 +498,13 @@ def bridge_roundtrip(args) -> bool:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        # 编码写死 UTF-8：桥接的 stdout 是 UTF-8 的 JSON-RPC，不能跟着系统区域设置走
+        encoding="utf-8",
         bufsize=1,
     )
+
+    lines: queue.Queue[str | None] = queue.Queue()
+    threading.Thread(target=pump, args=(proc.stdout, lines), daemon=True).start()
 
     try:
         request = {
@@ -457,69 +520,20 @@ def bridge_roundtrip(args) -> bool:
         proc.stdin.write(json.dumps(request) + "\n")
         proc.stdin.flush()
 
-        # 最多等 30 秒读一行 —— 桥接不该卡住，但别把测试挂死。
-        deadline = time.time() + 30
-        line = ""
-        while time.time() < deadline:
-            ready, _, _ = select.select([proc.stdout], [], [], 1.0)
-            if not ready:
-                continue
-
-            raw = proc.stdout.readline()
-            if not raw:
-                break
-
-            raw = raw.strip()
-            if not raw:
-                continue
-
-            try:
-                payload = json.loads(raw)
-            except json.JSONDecodeError:
-                # 桥接的 stdout 只能有 JSON-RPC：出现别的就是流污染。
-                expect(False, f"guanfu mcp 的 stdout 混进了非 JSON 内容：{raw[:160]}")
-                return False
-
-            line = raw
-            break
-
+        # 最多等 30 秒 —— 桥接不该卡住，但别把测试挂死。
+        line = wait_response(lines, want_id=1)
         if not line:
             expect(False, "guanfu mcp 没有在 30 秒内回出响应")
             return False
 
         payload = json.loads(line)
-        expect(payload.get("id") == 1, f"回应的 id 应与请求对上（实际 {payload.get('id')}）")
         expect("result" in payload, f"initialize 应回 result（实际 {payload}）")
 
         # 再来一条 tools/list —— 桥接的价值就在「把客户端的请求原样接进来」。
         proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}) + "\n")
         proc.stdin.flush()
 
-        deadline = time.time() + 30
-        tools_line = ""
-        while time.time() < deadline:
-            ready, _, _ = select.select([proc.stdout], [], [], 1.0)
-            if not ready:
-                continue
-
-            raw = proc.stdout.readline()
-            if not raw:
-                break
-
-            raw = raw.strip()
-            if not raw:
-                continue
-
-            try:
-                payload = json.loads(raw)
-            except json.JSONDecodeError:
-                expect(False, f"guanfu mcp 的 stdout 混进了非 JSON 内容：{raw[:160]}")
-                return False
-
-            if payload.get("id") == 2:
-                tools_line = raw
-                break
-
+        tools_line = wait_response(lines, want_id=2)
         if not tools_line:
             expect(False, "guanfu mcp 的 tools/list 没有回包")
             return False

@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
-import signal
 import socket
 import subprocess
 import sys
@@ -62,15 +61,16 @@ def start_server(dotnet: str, root: str, home: str, port: int) -> subprocess.Pop
 
 
 def kill_hard(proc: subprocess.Popen) -> None:
-    """模拟崩溃：SIGKILL，不给收尾的机会。
+    """模拟崩溃：不给收尾的机会。
 
-    优雅退出（SIGTERM）会让 ASP.NET Core 等在途请求跑完 ——
+    优雅退出会让 ASP.NET Core 等在途请求跑完 ——
     数据库连接可能超时并触发正常收尾，这条链路需要模拟进程崩溃。
+    Unix 上是 SIGKILL，Windows 上是 TerminateProcess：都是「立刻死，别说遗言」。
     """
-    try:
-        os.kill(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
+    if proc.poll() is not None:
         return
+
+    proc.kill()
 
     try:
         proc.wait(timeout=15)

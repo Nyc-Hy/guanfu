@@ -2,10 +2,10 @@ name: CI
 
 # 编译 + 单元测试（Release 配置），跑在 ubuntu 之外的平台上。
 #
-# 分工：ubuntu 那一份由 verify.yml 跑（编译 → 单测 → 端到端，Debug 配置），
-# 这一条只补 macOS 和 Windows —— 单测不在同一个系统上跑两遍。
-# Windows 必须在矩阵里：开发机就是 Windows，而文件清理、进程输出编码
-# 这类问题只在它上面出现，ubuntu 全绿说明不了什么。
+# 分工：ubuntu 那一份由 verify.yml 跑（编译 → 单测 → 端到端，Debug 配置）；
+# 这一条补 macOS 和 Windows —— 单测不在同一个系统上跑两遍。
+# Windows 必须在矩阵里，而且连端到端一起跑：开发机就是 Windows，
+# 而文件清理、进程输出编码这类问题只在它上面出现，ubuntu 全绿说明不了什么。
 on:
   push:
     branches: [ main ]
@@ -14,7 +14,7 @@ on:
 jobs:
   build:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -36,6 +36,24 @@ jobs:
 
       - name: 测试
         run: dotnet test Guanfu.sln --configuration Release --no-build --logger "trx;LogFileName=results.trx"
+
+      # 端到端只在 Windows 上跑（ubuntu 的在 verify.yml 里，macOS 只跑编译与单测）。
+      - name: 装 Python（端到端脚本用）
+        if: runner.os == 'Windows'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # 端到端的会话链路会真的提交一次 git commit，CI 里没有全局身份 —— 先把身份定死。
+      - name: 定 git 身份
+        if: runner.os == 'Windows'
+        run: |
+          git config --global user.email "ci@guanfu.local"
+          git config --global user.name "Guanfu CI"
+
+      - name: 端到端
+        if: runner.os == 'Windows'
+        run: ./tests/e2e/run.sh
 
       - name: 上传测试报告
         if: always()
