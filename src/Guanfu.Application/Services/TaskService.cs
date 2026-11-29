@@ -51,18 +51,17 @@ public interface ITaskService
     Task<TaskSummaryDto> SetTypeAsync(Guid id, TaskType type, CancellationToken cancellationToken = default);
 
 
+    /// <summary>
+    /// 推进状态。<paramref name="actor"/> 记在流水上 ——
+    /// 留空时按当前调用方补（带 agent 凭证时以凭证为准），见 <c>ResolveActor</c>。
+    /// </summary>
     Task<TaskSummaryDto> ChangeStatusAsync(
         Guid id,
         TaskStatus to,
         string? note = null,
         TaskEventSource source = TaskEventSource.System,
         string? actor = null,
-        CancellationToken cancellationToken = default,
-        /// <summary>
-        /// 这次操作归属的会话（可空）。只有进 Review 时用它给产出来源标个会话，
-        /// 其余地方不需要 —— 参数放在 CancellationToken 之后，不破坏既有位置参数调用。
-        /// </summary>
-        Guid? sessionId = null);
+        CancellationToken cancellationToken = default);
 
     /// <summary>
     /// 领任务。agent 自己领，带租约。
@@ -207,7 +206,8 @@ public sealed class TaskService(
     IGitInspector git,
     IReviewGate? reviewGate = null,
     IProjectSpecService? specService = null,
-    ICurrentMemberScope? currentMember = null) : ITaskService
+    ICurrentMemberScope? currentMember = null,
+    IAgentSessionAccessor? agentSessions = null) : ITaskService
 {
     public const int StaleAfterHours = 72;
 
@@ -215,6 +215,31 @@ public sealed class TaskService(
     /// 当前身份（没有人登录 = 单人本机模式 = 不过滤）。
     /// </summary>
     private MemberScope? Scope => currentMember?.Current;
+
+    /// <summary>
+    /// 这次操作算在谁头上 —— 流水、计划、产物、测试结果上「是谁做的」。
+    ///
+    /// 两条规矩：
+    /// - **凭证说了算**：带了 agent 凭证，身份就是签发时绑定的那个 agent。
+    ///   参数和请求头都是自报的，谁都能填「我是别人」，不能当身份用 ——
+    ///   审计、认领、绑会话都是这个口径，流水不能是例外；
+    /// - **没凭证时**（单人本机用）：调用方报了算谁，没报就按请求头里的 agent 标识记，
+    ///   都没有才留空。
+    /// </summary>
+    private string? ResolveActor(string? reported)
+    {
+        if (agentSessions?.CurrentCredential is { Kind: CredentialKind.Agent } credential)
+        {
+            return credential.Subject;
+        }
+
+        if (!string.IsNullOrWhiteSpace(reported))
+        {
+            return reported;
+        }
+
+        return agentSessions?.CurrentAgentId;
+    }
 
     /// <summary>补报的时间最多能比记录时间晚多久（留点时钟误差的余量）。</summary>
     private static readonly TimeSpan FutureTolerance = TimeSpan.FromMinutes(5);
@@ -562,9 +587,9 @@ public sealed class TaskService(
         string? note = null,
         TaskEventSource source = TaskEventSource.System,
         string? actor = null,
-        CancellationToken cancellationToken = default,
-        Guid? sessionId = null)
+        CancellationToken cancellationToken = default)
     {
+        actor = ResolveActor(actor);
         var terminal = TaskStatusMachine.IsTerminal(to);
         await using var transaction = terminal ? null : await db.BeginWriteTransactionAsync(cancellationToken);
         var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == id, cancellationToken)
@@ -1008,6 +1033,7 @@ public sealed class TaskService(
         DateTimeOffset? occurredAt = null,
         CancellationToken cancellationToken = default)
     {
+        author = ResolveActor(author);
         var recordedAt = clock.UtcNow;
         var happenedAt = ResolveOccurredAt(occurredAt, recordedAt);
 
@@ -1120,6 +1146,7 @@ public sealed class TaskService(
         DateTimeOffset? occurredAt = null,
         CancellationToken cancellationToken = default)
     {
+        author = ResolveActor(author);
         var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == id, cancellationToken)
                    ?? throw new NotFoundException("任务", id);
 
@@ -1182,6 +1209,7 @@ public sealed class TaskService(
         DateTimeOffset? occurredAt = null,
         CancellationToken cancellationToken = default)
     {
+        author = ResolveActor(author);
         var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == id, cancellationToken)
                    ?? throw new NotFoundException("任务", id);
 
@@ -1273,6 +1301,7 @@ public sealed class TaskService(
         DateTimeOffset? occurredAt = null,
         CancellationToken cancellationToken = default)
     {
+        actor = ResolveActor(actor);
         var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == id, cancellationToken)
                    ?? throw new NotFoundException("任务", id);
 

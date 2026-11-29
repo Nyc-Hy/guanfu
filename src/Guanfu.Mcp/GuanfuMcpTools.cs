@@ -550,11 +550,16 @@ public sealed class GuanfuMcpTools(
         string? breakdown = null,
         string? acceptanceCriteria = null,
         string? risks = null,
+        [Description("谁回写的。不传就按凭证 / 会话 / 请求头自动记；带 agent 凭证时以凭证为准")]
         string? author = null,
         DateTimeOffset? occurredAt = null,
         CancellationToken cancellationToken = default)
-        => await tasks.SetPlanAsync(
+    {
+        author = await ResolveActorAsync(author, cancellationToken);
+
+        return await tasks.SetPlanAsync(
             taskId, background, understanding, breakdown, acceptanceCriteria, risks, author, occurredAt, cancellationToken);
+    }
 
     [McpServerTool(Name = "guanfu_update_status")]
     [Description(
@@ -566,6 +571,7 @@ public sealed class GuanfuMcpTools(
         Guid taskId,
         string status,
         string? note = null,
+        [Description("谁推进的。不传就按凭证 / 会话 / 请求头自动记；带 agent 凭证时以凭证为准")]
         string? actor = null,
         string source = "Agent",
         CancellationToken cancellationToken = default)
@@ -583,12 +589,8 @@ public sealed class GuanfuMcpTools(
 
         try
         {
-            // 会话 id 用来给产出标来源（进 Review 时采工作区要用）。
-            // 采工作区本身已经下沉到 TaskService —— 所有入口（这里 / 界面 / REST）
-            // 都得走到同一处，不然只有 MCP 那条路会采。
-            var sessionId = await ResolveSessionIdAsync(cancellationToken);
-
-            var task = await tasks.ChangeStatusAsync(taskId, target, note, eventSource, actor, cancellationToken, sessionId);
+            var who = await ResolveActorAsync(actor, cancellationToken);
+            var task = await tasks.ChangeStatusAsync(taskId, target, note, eventSource, who, cancellationToken);
 
             return StatusChangeResult.Succeeded(task);
         }
@@ -600,30 +602,6 @@ public sealed class GuanfuMcpTools(
         catch (GuanfuException ex)
         {
             return StatusChangeResult.Failed(ex.Message);
-        }
-    }
-
-    /// <summary>
-    /// 当前调用属于哪个会话。查不到就返回 null。
-    ///
-    /// 会话只是「附加信息」（顺着它能查到是谁干的），不是采集的前提 ——
-    /// 所以这里自己吞异常，不让它影响采集。
-    /// </summary>
-    private async Task<Guid?> ResolveSessionIdAsync(CancellationToken cancellationToken)
-    {
-        if (scopeResolver is null)
-        {
-            return null;
-        }
-
-        try
-        {
-            var scope = await scopeResolver.ResolveOrNullAsync(null, cancellationToken);
-            return scope?.SessionId;
-        }
-        catch (Exception)
-        {
-            return null;
         }
     }
 
@@ -643,6 +621,7 @@ public sealed class GuanfuMcpTools(
         string? externalPath = null,
         string? commitSha = null,
         string? branch = null,
+        [Description("谁登记的。不传就按凭证 / 会话 / 请求头自动记；带 agent 凭证时以凭证为准")]
         string? author = null,
         DateTimeOffset? occurredAt = null,
         [Description("本地文本文件的绝对路径，内容当产物正文（给了就不用再给 content）。只在调用方与观复同一台机器时可用。")]
@@ -659,6 +638,8 @@ public sealed class GuanfuMcpTools(
         {
             content = await ReadLocalTextAsync(localPath, cancellationToken);
         }
+
+        author = await ResolveActorAsync(author, cancellationToken);
 
         return await tasks.AddArtifactAsync(
             taskId, artifactType, title, content, externalPath, commitSha, branch, author, occurredAt, cancellationToken);
@@ -703,10 +684,16 @@ public sealed class GuanfuMcpTools(
         int passed,
         string? failures = null,
         double? coverage = null,
+        [Description("谁回写的。不传就按凭证 / 会话 / 请求头自动记；带 agent 凭证时以凭证为准")]
         string? author = null,
         DateTimeOffset? occurredAt = null,
         CancellationToken cancellationToken = default)
-        => await tasks.ReportTestResultAsync(taskId, total, passed, failures, coverage, author, occurredAt, cancellationToken);
+    {
+        author = await ResolveActorAsync(author, cancellationToken);
+
+        return await tasks.ReportTestResultAsync(
+            taskId, total, passed, failures, coverage, author, occurredAt, cancellationToken);
+    }
 
     [McpServerTool(Name = "guanfu_post_event")]
     [Description(
@@ -716,6 +703,7 @@ public sealed class GuanfuMcpTools(
         Guid taskId,
         string message,
         string source = "Agent",
+        [Description("谁写的。不传就按凭证 / 会话 / 请求头自动记；带 agent 凭证时以凭证为准")]
         string? actor = null,
         DateTimeOffset? occurredAt = null,
         CancellationToken cancellationToken = default)
@@ -724,7 +712,9 @@ public sealed class GuanfuMcpTools(
             ? parsedSource
             : TaskEventSource.Agent;
 
-        return await tasks.PostEventAsync(taskId, message, eventSource, actor, occurredAt, cancellationToken);
+        var who = await ResolveActorAsync(actor, cancellationToken);
+
+        return await tasks.PostEventAsync(taskId, message, eventSource, who, occurredAt, cancellationToken);
     }
 
     [McpServerTool(Name = "guanfu_list_approvals")]
@@ -888,15 +878,18 @@ public sealed class GuanfuMcpTools(
     }
 
     /// <summary>
-    /// 这次调用算在谁头上：工具显式传的 callerId → 会话里的 agent → 请求头里的 agent。
+    /// 这次调用算在谁头上：调用方显式报的 → 会话里绑定的 agent → 请求头里的 agent。
     ///
-    /// 撤销是「谁改的门禁」，审计里必须是真的那个人 —— 记成「human」就是假账。
+    /// 客户端不一定给工具显式传操作人，也不一定发 X-Guanfu-Agent 头（Claude Code 就是这样），
+    /// 只靠会话才认得出是谁 —— 流水上的「是谁做的」不能指望调用方记得传。
+    /// 带 agent 凭证时凭证说了算：那一层在服务层（TaskService.ResolveActor）统一压过，
+    /// 免得每个工具各记一遍。
     /// </summary>
-    private async Task<string?> ResolveActorAsync(string? callerId, CancellationToken cancellationToken)
+    private async Task<string?> ResolveActorAsync(string? reported, CancellationToken cancellationToken)
     {
-        if (!string.IsNullOrWhiteSpace(callerId))
+        if (!string.IsNullOrWhiteSpace(reported))
         {
-            return callerId.Trim();
+            return reported.Trim();
         }
 
         if (sessionAccessor is null)
@@ -911,7 +904,7 @@ public sealed class GuanfuMcpTools(
         }
         catch (Exception)
         {
-            // 查不到会话就退回请求头里的 agent 标识；都没有就留 null（按「human」记）。
+            // 查不到会话就退回请求头里的 agent 标识；都没有就留空。
             return sessionAccessor.CurrentAgentId;
         }
     }
