@@ -31,7 +31,10 @@ internal static class TestDirectory
             return;
         }
 
-        // 清完之后偶发还有句柄没放干净（杀掉的子进程刚退出），给几次机会。
+        // 清完之后偶发还有句柄没放干净，给几次机会：
+        // 杀掉的子进程刚退出、ClearAllPools 之后池里的物理连接还在后台关、
+        // 杀毒软件正在扫刚建出来的库文件。整摊单测并行跑、机器吃紧的时候，
+        // 两三次几十毫秒的重试不够（全量里偶发就是这儿炸的）—— 最多等三秒左右。
         for (var attempt = 1; ; attempt++)
         {
             try
@@ -39,13 +42,13 @@ internal static class TestDirectory
                 DeleteCore(path);
                 return;
             }
-            catch (IOException) when (attempt < 3)
+            catch (IOException) when (attempt < 9)
             {
-                Thread.Sleep(attempt * 50);
+                Thread.Sleep(Math.Min(attempt * 100, 400));
             }
-            catch (UnauthorizedAccessException) when (attempt < 3)
+            catch (UnauthorizedAccessException) when (attempt < 9)
             {
-                Thread.Sleep(attempt * 50);
+                Thread.Sleep(Math.Min(attempt * 100, 400));
             }
         }
     }

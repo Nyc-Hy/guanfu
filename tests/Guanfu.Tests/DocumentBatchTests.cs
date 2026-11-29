@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text;
 using Guanfu.Application;
 using Guanfu.Application.Contracts;
@@ -5,6 +6,8 @@ using Guanfu.Application.Services;
 using Guanfu.Domain;
 using Guanfu.Documents;
 using Guanfu.Mcp;
+using Guanfu.Web;
+using Microsoft.AspNetCore.Http;
 
 namespace Guanfu.Tests;
 
@@ -158,6 +161,110 @@ public sealed class DocumentBatchTests : IDisposable
         Assert.NotNull(result.Document);
         Assert.Null(result.Error);
     }
+
+    // ---- 按本地路径收：观复与 agent 在同一台机器上时，内容不经过工具参数 ----
+
+    [Fact]
+    public async Task MCP按本地路径上传_一个读不到不牵连其它()
+    {
+        var (host, documents) = NewService();
+        using var _ = host;
+
+        var project = await host.Projects.CreateAsync("测试项目");
+        var task = await host.Tasks.CreateAsync(project.Id, "测试任务");
+
+        var dir = TestDirectory.Create("wb-local-docs-");
+
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(dir, "需求.md"), "# 需求");
+            await File.WriteAllTextAsync(Path.Combine(dir, "坏文件.exe"), "x");
+            await File.WriteAllTextAsync(Path.Combine(dir, "用例.md"), "# 用例");
+
+            var tools = new DocumentMcpTools(documents, LocalFiles());
+
+            var result = await tools.UploadAsync(task.Id, localPaths:
+            [
+                Path.Combine(dir, "需求.md"),
+                Path.Combine(dir, "坏文件.exe"),
+                Path.Combine(dir, "用例.md"),
+                Path.Combine(dir, "没有这个.md")
+            ]);
+
+            // 两边都看得到 —— 与按内容传的同一个口径
+            Assert.False(result.Ok);
+            Assert.Equal(["需求.md", "用例.md"], result.Documents!.Select(d => d.FileName).ToList());
+            Assert.Equal(["坏文件.exe", "没有这个.md"], result.Failures!.Select(f => f.FileName).ToList());
+            Assert.Contains("文件不存在", result.Failures![1].Error);
+
+            // 存进去的是文件本身的内容（读回来的是解析后的正文，不带井号）
+            var stored = await documents.ListAsync(task.Id);
+            Assert.Equal("需求", (await documents.GetTextAsync(stored.Single(d => d.FileName == "需求.md").Id)).Trim());
+        }
+        finally
+        {
+            TestDirectory.Delete(dir);
+        }
+    }
+
+    [Fact]
+    public async Task MCP远程调用不能用本地路径()
+    {
+        var (host, documents) = NewService();
+        using var _ = host;
+
+        var project = await host.Projects.CreateAsync("测试项目");
+        var task = await host.Tasks.CreateAsync(project.Id, "测试任务");
+
+        var remote = new LocalFileAccess(
+            new HttpContextAccessor { HttpContext = LocalRequest.Create(remote: IPAddress.Parse("192.168.1.9")) },
+            new HumanTokenAccessor("t"));
+
+        var result = await new DocumentMcpTools(documents, remote)
+            .UploadAsync(task.Id, localPaths: ["C:/不在服务器上的文件.md"]);
+
+        // 服务端去读「调用方给的路径」读到的是服务器上的文件 —— 那是一扇任意文件读取的门
+        Assert.False(result.Ok);
+        Assert.Empty(result.Documents!);
+        Assert.Contains("只在本机可用", result.Error);
+        Assert.Empty(await documents.ListAsync(task.Id));
+    }
+
+    [Fact]
+    public async Task MCP本地路径与按内容传的合起来算五十个()
+    {
+        var (host, documents) = NewService();
+        using var _ = host;
+
+        var project = await host.Projects.CreateAsync("测试项目");
+        var task = await host.Tasks.CreateAsync(project.Id, "测试任务");
+
+        var paths = Enumerable.Range(0, 50).Select(i => $"/tmp/文件{i}.md").ToList();
+
+        var result = await new DocumentMcpTools(documents, LocalFiles())
+            .UploadAsync(task.Id, localPaths: paths, fileName: "多出来的.md", content: "x");
+
+        Assert.False(result.Ok);
+        Assert.Contains("最多上传 50 个文件", result.Error);
+    }
+
+    [Fact]
+    public async Task MCP什么都不给要报错()
+    {
+        var (host, documents) = NewService();
+        using var _ = host;
+
+        var project = await host.Projects.CreateAsync("测试项目");
+        var task = await host.Tasks.CreateAsync(project.Id, "测试任务");
+
+        var result = await new DocumentMcpTools(documents, LocalFiles()).UploadAsync(task.Id);
+
+        Assert.False(result.Ok);
+        Assert.Contains("至少要给一个", result.Error);
+    }
+
+    private static LocalFileAccess LocalFiles() =>
+        new(new HttpContextAccessor { HttpContext = LocalRequest.Create() }, new HumanTokenAccessor("t"));
 
     [Theory]
     [InlineData("PRD-需求.md", "prd")]

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 端到端验证：起一个临时观复，按顺序跑八条链路（A~H），退出时收摊。
+# 端到端验证：起一个临时观复，按顺序跑七条链路（A/B/C、D、F、G、H），退出时收摊。
 #
 #   ./tests/e2e/run.sh          # 只跑端到端
 #   ./tests/verify.sh           # 一键验收：编译 → 单测 → 端到端
@@ -86,7 +86,8 @@ WEB_DLL="$ROOT/src/Guanfu.Web/bin/Debug/net8.0/Guanfu.Web.dll"
 echo "起服务: http://127.0.0.1:$PORT  （Python: $PYTHON）"
 # 在工程目录下起：配置文件和静态资源都按内容根目录找
 pushd "$ROOT/src/Guanfu.Web" >/dev/null
-WORKBENCH_HOME="$HOME_NATIVE" "$DOTNET" "$WEB_DLL" --urls "http://127.0.0.1:$PORT" > "$LOG" 2>&1 &
+# --no-open：服务端启动后会自己开浏览器（给人装在自己电脑上用的），验收时不要弹
+WORKBENCH_HOME="$HOME_NATIVE" "$DOTNET" "$WEB_DLL" --urls "http://127.0.0.1:$PORT" --no-open > "$LOG" 2>&1 &
 SERVER_PID=$!
 popd >/dev/null
 
@@ -107,30 +108,6 @@ fi
 # 所以把观复生成的 token 带上 —— agent 那条路（MCP）本来就没有这个权限。
 WB_HUMAN_TOKEN="$(cat "$HOME_DIR/.human-token" 2>/dev/null || true)"
 export WB_HUMAN_TOKEN
-# CLI 认这个环境变量（--token > GUANFU_HUMAN_TOKEN > 数据目录里的 .human-token）。
-# 旧名也一并带上：两套名字 CLI 都认，端到端就都走一遍。
-export GUANFU_HUMAN_TOKEN="$WB_HUMAN_TOKEN"
-export WORKBENCH_HUMAN_TOKEN="$WB_HUMAN_TOKEN"
-
-# 命令行的**本地会话**（guanfu login）单独放一个临时目录 ——
-# 不然它会写进开发者自己的家目录。
-export GUANFU_CLI_HOME="$HOME_NATIVE/cli"
-
-# CLI 要单独跑一遍：它是次要入口，但 `guanfu mcp` 的 stdio 桥接不可替代，
-# 而且敏感命令在 CLI 上也得守同一条人工凭证门槛。
-"$DOTNET" build "$ROOT/src/Guanfu.Cli/Guanfu.Cli.csproj" -v quiet --nologo
-# 要**框架依赖的 Debug 版**（不是 publish 出来的 RID 目录）——
-# find 碰上 RID 子目录会挑到旧的那份，冒烟就跑到过期二进制上去了。
-CLI_DLL="$ROOT/src/Guanfu.Cli/bin/Debug/net8.0/Guanfu.Cli.dll"
-if [ ! -f "$CLI_DLL" ]; then
-  CLI_DLL="$(find "$ROOT/src/Guanfu.Cli/bin" -name 'Guanfu.Cli.dll' -path '*/net8.0/*' ! -path '*/*/*/*' -print -quit)"
-fi
-if [[ -z "$CLI_DLL" ]]; then
-  # 链路 E、H 都要 CLI。以前是跳过它们然后以 0 退出，总账上就成了「全过」。
-  echo "找不到 Guanfu.Cli.dll —— 链路 E、H 跑不了，验收不算完成。" >&2
-  exit 1
-fi
-CLI_DLL="$(native "$CLI_DLL")"
 
 status=0
 
@@ -152,14 +129,7 @@ echo "### 链路 G：重启对账（执行中断 → 结果未知）"
 $PYTHON "$ROOT_NATIVE/tests/e2e/restart_e2e.py" --dotnet "$DOTNET_NATIVE" --root "$ROOT_NATIVE" || status=1
 
 echo
-echo "### 链路 E：CLI（guanfu）冒烟"
-$PYTHON "$ROOT_NATIVE/tests/e2e/cli_smoke.py" \
-  --url "http://127.0.0.1:$PORT" \
-  --dotnet "$DOTNET_NATIVE" \
-  --cli "$CLI_DLL" || status=1
-
-echo
 echo "### 链路 H：团队协作、项目隔离与备份恢复"
-$PYTHON "$ROOT_NATIVE/tests/e2e/team_e2e.py" --root "$ROOT_NATIVE" --dotnet "$DOTNET_NATIVE" --cli "$CLI_DLL" || status=1
+$PYTHON "$ROOT_NATIVE/tests/e2e/team_e2e.py" --root "$ROOT_NATIVE" --dotnet "$DOTNET_NATIVE" || status=1
 
 exit "$status"

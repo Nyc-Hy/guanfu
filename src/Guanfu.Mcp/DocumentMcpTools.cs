@@ -52,9 +52,9 @@ public sealed record DocTextToolResult(
 /// 让 agent 知道哪些内容已被废弃、谁在什么时候改了什么。
 /// </summary>
 [McpServerToolType]
-public sealed class DocumentMcpTools(IDocumentService docs)
+public sealed class DocumentMcpTools(IDocumentService docs, ILocalFileAccess? localFiles = null)
 {
-    /// <summary>一次批量上传的文件数上限。</summary>
+    /// <summary>一次批量上传的文件数上限（按内容传的和按本地路径传的合起来算）。</summary>
     private const int MaxBatchDocuments = 50;
 
     [McpServerTool(Name = "doc_parse")]
@@ -85,14 +85,16 @@ public sealed class DocumentMcpTools(IDocumentService docs)
 
     [McpServerTool(Name = "doc_upload")]
     [Description(
-        "上传文档到任务（存进工作区，之后可用 doc_parse / doc_get_text 等解读）。" +
-        "单个文件：给 fileName 与 content（文本）或 contentBase64（二进制 Base64）。" +
-        "多个文件：给 documents 数组，每个元素同样是 {fileName, content?, contentBase64?, kind?}，" +
+        "上传文档到任务（存进工作区，之后可用 doc_parse / doc_get_text 等解读）。三种给法：" +
+        "① 调用方与观复在同一台机器上时（单人形态）给 localPaths（本地文件的绝对路径）最省事：" +
+        "服务端直接读文件，内容不经过参数，大小也不受工具参数限制；" +
+        "② 单个文件：给 fileName 与 content（文本）或 contentBase64（二进制 Base64）；" +
+        "③ 多个文件：给 documents 数组，每个元素是 {fileName, content?, contentBase64?, kind?}。" +
         "一次最多 50 个 —— 需求文档常是「PRD + 接口文档 + 用例」一起来的。" +
-        "fileName 决定格式，扩展名要在白名单内；两者至少给一个，都给时以 contentBase64 为准。" +
+        "fileName 决定格式，扩展名要在白名单内；content 与 contentBase64 至少给一个，都给时以 contentBase64 为准。" +
         "返回 ok=true 与文档信息（Documents 是成功的清单，Failures 是失败的文件及原因）；" +
-        "全部失败时 ok=false 且 error 给出原因（如扩展名不在白名单、内容为空、Base64 非法），" +
-        "据此修正参数后重试，不要盲目重发。")]
+        "全部失败时 ok=false 且 error 给出原因（如扩展名不在白名单、内容为空、Base64 非法、" +
+        "路径不是绝对路径、远程调用不能用 localPaths），据此修正参数后重试，不要盲目重发。")]
     public async Task<DocUploadToolResult> UploadAsync(
         Guid taskId,
         string? fileName = null,
@@ -100,6 +102,8 @@ public sealed class DocumentMcpTools(IDocumentService docs)
         string? contentBase64 = null,
         string? kind = null,
         IReadOnlyList<DocUploadItem>? documents = null,
+        [Description("本地文件的绝对路径。只在调用方与观复同一台机器时可用；文件名取路径末尾。")]
+        IReadOnlyList<string>? localPaths = null,
         CancellationToken cancellationToken = default)
     {
         var items = documents is { Count: > 0 }
@@ -108,23 +112,58 @@ public sealed class DocumentMcpTools(IDocumentService docs)
                 .ToList()
             : [];
 
-        if (items.Count == 0)
+        if (items.Count == 0 && !string.IsNullOrWhiteSpace(fileName))
         {
-            if (string.IsNullOrWhiteSpace(fileName))
-            {
-                return new DocUploadToolResult(false, null, "fileName 与 documents 至少要给一个。");
-            }
-
             items.Add((fileName, content, contentBase64, kind));
         }
 
-        if (items.Count > MaxBatchDocuments)
+        var localCount = localPaths?.Count ?? 0;
+        var total = items.Count + localCount;
+
+        if (total == 0)
         {
-            return new DocUploadToolResult(false, null, $"一次最多上传 {MaxBatchDocuments} 个文件，收到 {items.Count} 个。");
+            return new DocUploadToolResult(false, null, "fileName、documents 与 localPaths 至少要给一个。");
+        }
+
+        if (total > MaxBatchDocuments)
+        {
+            return new DocUploadToolResult(false, null, $"一次最多上传 {MaxBatchDocuments} 个文件，收到 {total} 个。");
         }
 
         var uploaded = new List<DocumentDto>();
         var failures = new List<DocUploadFailure>();
+
+        // 按本地路径收：内容不经过参数。一个读不到不牵连其它的 —— 与按内容传的同一个口径。
+        foreach (var path in localPaths ?? [])
+        {
+            var name = Path.GetFileName(path);
+
+            if (localFiles is null)
+            {
+                failures.Add(new DocUploadFailure(name, "这个观复没有开启「按本地路径收文件」，把文件内容放进 content / contentBase64。"));
+                continue;
+            }
+
+            var read = await localFiles.OpenAsync(path, cancellationToken);
+
+            if (read.Stream is null)
+            {
+                failures.Add(new DocUploadFailure(name, read.Error ?? "读不到文件。"));
+                continue;
+            }
+
+            try
+            {
+                await using (read.Stream)
+                {
+                    uploaded.Add(await docs.UploadAsync(taskId, name, read.Stream, kind, cancellationToken));
+                }
+            }
+            catch (Exception ex)
+            {
+                failures.Add(new DocUploadFailure(name, ex.Message));
+            }
+        }
 
         foreach (var (name, text, base64, itemKind) in items)
         {

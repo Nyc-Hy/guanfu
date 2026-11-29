@@ -26,7 +26,7 @@
                 <a class="wb-side-link @(IsCurrent("/start") ? "active" : "")" href="/start">
                     <span class="wb-side-text">
                         <span class="wb-side-link-name">上手</span>
-                        <span class="wb-side-link-sub">六步走通第一个活</span>
+                        <span class="wb-side-link-sub">三步用起来</span>
                     </span>
                 </a>
                 <a class="wb-side-link wb-side-link-lead @(IsCurrent("/") ? "active" : "")" href="/">
@@ -154,8 +154,10 @@
                 </span>
                 <button class="wb-btn wb-btn-ghost wb-btn-sm" @onclick="LogoutAsync">退出登录</button>
             }
-            else
+            else if (HasMembers)
             {
+                @* 建过成员才有「登录」这回事。单人形态没人可登 ——
+                   摆一个登录入口，人会以为得先登录才能用。 *@
                 <a class="wb-btn wb-btn-ghost wb-btn-sm" href="/login" data-enhance-nav="false">登录</a>
             }
             <button class="wb-btn wb-btn-ghost wb-btn-sm" @onclick="ToggleThemeAsync"
@@ -190,6 +192,9 @@
 
     /// <summary>当前登录的成员（没登录就是 null）。</summary>
     private string? CurrentUser { get; set; }
+
+    /// <summary>这个观复建没建过成员 —— 决定顶栏上有没有「登录」。</summary>
+    private bool HasMembers { get; set; }
 
     private bool IsAdmin { get; set; }
 
@@ -286,6 +291,9 @@
 
             var projects = scope.ServiceProvider.GetRequiredService<IProjectService>();
             ProjectItems = await projects.ListAsync();
+
+            HasMembers = await scope.ServiceProvider.GetRequiredService<MemberIdentityResolver>()
+                .HasMembersAsync();
 
             LoadError = null;
         }

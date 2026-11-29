@@ -51,7 +51,7 @@ public class InvalidStatusTransitionException : GuanfuException
 /// 并发冲突：读到状态之后、写回去之前，别的请求已经把状态改掉了。
 ///
 /// 继承 <see cref="InvalidStatusTransitionException"/> 是刻意的 ——
-/// 调用方（MCP/CLI）已经在按「迁移被拒 + 当前允许列表」处理这一类错误，
+/// 调用方（MCP）已经在按「迁移被拒 + 当前允许列表」处理这一类错误，
 /// 冲突同样要带上**当前真实状态**和允许列表，agent 才能自我纠正。
 /// </summary>
 public class StatusConflictException : InvalidStatusTransitionException

@@ -35,7 +35,7 @@ public interface IProjectService
 
     /// <summary>
     /// 更新项目配置。空字符串表示「清空该字段」，
-    /// 这样命令行/API 不需要额外的 null 语义来表达「改成没有」。
+    /// 这样 API 不需要额外的 null 语义来表达「改成没有」。
     /// </summary>
     Task<ProjectConfigDto> UpdateConfigAsync(
         Guid id,

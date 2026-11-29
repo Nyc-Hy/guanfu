@@ -75,6 +75,14 @@ public interface ICredentialService
 
     /// <summary>列出所有凭证（不带明文）。</summary>
     Task<IReadOnlyList<CredentialDto>> ListAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 有没有还在生效的凭证（没吊销、没过期）。
+    ///
+    /// 单人形态靠它判断「这个观复发没发过钥匙」：一把都没发过，本机的 agent 就不用带凭证。
+    /// 吊销干净之后算没发过 —— 否则试用过一次凭证的人永远回不到单人形态。
+    /// </summary>
+    Task<bool> HasLiveAsync(CancellationToken cancellationToken = default);
 }
 
 public sealed class CredentialService(IAppDbContext db, IClock clock) : ICredentialService
@@ -217,6 +225,16 @@ public sealed class CredentialService(IAppDbContext db, IClock clock) : ICredent
             .ToListAsync(cancellationToken);
 
         return all.Select(c => ToDto(c)).ToList();
+    }
+
+    public async Task<bool> HasLiveAsync(CancellationToken cancellationToken = default)
+    {
+        var now = clock.UtcNow;
+
+        return await db.AccessCredentials.AsNoTracking()
+            .AnyAsync(
+                c => c.RevokedAt == null && (c.ExpiresAt == null || c.ExpiresAt > now),
+                cancellationToken);
     }
 
     /// <summary>生成凭证明文（32 字节随机 → base64url）。</summary>

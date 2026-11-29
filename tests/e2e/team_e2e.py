@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
-"""团队工作链路：远程 MCP、开发机 CLI、项管交付、备份恢复。"""
+"""团队工作链路：远程 MCP、按本地路径收文件、项管交付、备份恢复。"""
 from __future__ import annotations
 
 import argparse
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from threading import Thread
 import urllib.error
 from zipfile import ZipFile
 
@@ -33,7 +32,6 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dotnet", required=True)
     parser.add_argument("--root", required=True)
-    parser.add_argument("--cli", required=True)
     args = parser.parse_args()
 
     with TemporaryDirectory(prefix="guanfu-team-e2e-") as directory:
@@ -44,7 +42,7 @@ def main() -> int:
         checkout = root / "dev-checkout"
         checkout.mkdir()
         report = checkout / "测试报告.md"
-        report.write_text("# 测试报告\n通过", encoding="utf-8")
+        report.write_text("# 测试报告\n通过", encoding="utf-8", newline="\n")
         port = free_port()
         url = f"http://127.0.0.1:{port}"
         server = start_server(args.dotnet, args.root, str(live), port)
@@ -121,73 +119,17 @@ def main() -> int:
             claim = agent.call("guanfu_claim_task", {"taskKey": task["key"]})
             expect(claim.get("ok") is True, "单项目凭证可直接按编号认领本机开发任务")
 
-            client_env = {key: value for key, value in os.environ.items() if key not in {
-                "GUANFU_TOKEN", "GUANFU_HUMAN_TOKEN", "WORKBENCH_TOKEN", "WORKBENCH_HUMAN_TOKEN",
-                "GUANFU_URL", "WORKBENCH_URL",
-            }}
-            client_env.update(GUANFU_HOME=str(root / "dev-data"), GUANFU_CLI_HOME=str(root / "cli"))
-
-            def cli(*parameters: str, stdin: str | None = None) -> subprocess.CompletedProcess:
-                return subprocess.run(
-                    [args.dotnet, args.cli, *parameters],
-                    env=client_env, cwd=checkout, input=stdin, capture_output=True, text=True,
-                    encoding="utf-8", timeout=20)
-
-            unconfigured = cli("whoami")
-            expect(unconfigured.returncode != 0 and "尚未配置观复服务" in unconfigured.stderr,
-                   "未配置服务时 CLI 拒绝联机")
-            expect(cli("configure", "--url", url).returncode == 0, "CLI 保存默认服务地址")
-            expect(cli("login", "dev", stdin="dev-e2e-pass\n").returncode == 0, "开发者 CLI 使用成员账号登录")
-            expect("登录名 dev" in cli("whoami").stdout, "CLI 从已配置服务器恢复登录身份")
-
-            seen: list[tuple[str, bool, bool]] = []
-
-            class OtherService(BaseHTTPRequestHandler):
-                def do_GET(self):
-                    seen.append((self.path, "Cookie" in self.headers, "X-Guanfu-Human-Token" in self.headers))
-                    if self.path.startswith("/redirect/"):
-                        self.send_response(302)
-                        self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/redirect-target")
-                        self.end_headers()
-                        return
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.end_headers()
-                    self.wfile.write(b'{"member": null}')
-
-                def log_message(self, *args):
-                    pass
-
-            with ThreadingHTTPServer(("127.0.0.1", 0), OtherService) as alternate:
-                worker = Thread(target=alternate.serve_forever, daemon=True)
-                worker.start()
-                try:
-                    other_url = f"http://127.0.0.1:{alternate.server_port}"
-                    data = Path(client_env["GUANFU_HOME"])
-                    data.mkdir()
-                    (data / ".human-token").write_text("local-fixture-token")
-                    cli("whoami", "--url", other_url)
-                    expect(seen == [("/api/auth/me", False, False)],
-                           "切换服务时不发送旧 Cookie 或本机人工凭证")
-                    redirected = cli("whoami", "--url", other_url + "/redirect", "--token", "fixture-token")
-                    expect(redirected.returncode != 0 and seen[-1] == ("/redirect/api/auth/me", False, True)
-                           and not any(path == "/redirect-target" for path, _, _ in seen),
-                           "带凭证的 CLI 请求不跟随服务重定向")
-                finally:
-                    alternate.shutdown()
-                    worker.join(timeout=5)
-
-            expect("登录名 dev" in cli("whoami").stdout, "切回原服务仍保留原成员会话")
-            bridge_request = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-                "protocolVersion": "2025-06-18", "capabilities": {},
-                "clientInfo": {"name": "team-e2e", "version": "1"},
-            }}) + "\n"
-            bridge = cli("--token", token, "mcp", stdin=bridge_request)
-            expect(bridge.returncode == 0 and "serverInfo" in bridge.stdout,
-                   "开发机 stdio 桥接用自己的凭证连 HTTP 服务")
-            uploaded = cli("--token", token, "report", "artifact", task["id"],
-                           "--file", str(report), "--type", "TestReport")
-            expect(uploaded.returncode == 0 and "测试报告.md" in uploaded.stdout, "CLI 上报开发机本地报告")
+            # 观复与 agent 在同一台机器上：报告按本地路径交给观复，内容不经过工具参数。
+            # 凭证只授权了甲项目，而任务在甲项目下 —— 换成乙的任务应当被项目范围拦下。
+            uploaded = agent.call("guanfu_add_artifact", {
+                "taskId": task["id"], "title": report.name, "type": "TestReport", "localPath": str(report),
+            })
+            expect(uploaded.get("content") == "# 测试报告\n通过",
+                   f"本机 agent 按本地路径上报开发报告，内容不经过工具参数（{uploaded}）")
+            denied = agent.call("guanfu_add_artifact", {
+                "taskId": other["id"], "title": report.name, "type": "TestReport", "localPath": str(report),
+            })
+            expect(denied.get("ok") is False, "按本地路径收文件也受凭证的项目范围约束")
             for status in ["DocsReady", "Planned", "InDev", "Testing", "Review", "Done"]:
                 result = agent.call("guanfu_update_status", {"taskId": task["id"], "status": status})
                 expect(result.get("task", result).get("status") == status, f"agent 回写状态 {status}")
@@ -225,8 +167,9 @@ def main() -> int:
 
             rest_json(url, "POST", "/api/workspace/export", {"targetDirectory": str(backup)})
             expect(any((backup / "packages").rglob("*.zip")), "工作区备份包含实际的交付 ZIP")
-            imported = cli("workspace", "import", str(backup), "--home", str(restored))
-            expect(imported.returncode == 0, "开发工具可在服务启动前导入工作区备份")
+            # 导出目录本身就是一份数据目录：换机就是把它拷过去、指给观复
+            shutil.copytree(backup, restored)
+            expect((restored / "guanfu.db").exists(), "工作区导出目录可以直接当数据目录用")
         finally:
             stop(server)
 

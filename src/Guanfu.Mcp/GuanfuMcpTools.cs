@@ -30,7 +30,8 @@ public sealed class GuanfuMcpTools(
     IAgentSessionAccessor? sessionAccessor = null,
     ITaskUsageService? usage = null,
     IHandoffService? handoff = null,
-    IMyWorkService? myWork = null)
+    IMyWorkService? myWork = null,
+    ILocalFileAccess? localFiles = null)
 {
     /// <summary>
     /// 算出这次调用算在哪个项目上。
@@ -631,6 +632,8 @@ public sealed class GuanfuMcpTools(
         "上传开发过程产物（代码变更摘要、测试报告、部署单、commit 等）。" +
         "**脚本类产物用 SqlScript（SQL 脚本）或 Script（其它脚本）** —— " +
         "它们会被归档，并可随迭代版本打包交付。" +
+        "调用方与观复在同一台机器上时（单人形态），文本产物可以直接给 localPath（本地文件的绝对路径）：" +
+        "服务端读文件当内容，不必把整篇文本塞进 content。二进制文件（docx / pdf）走 doc_upload。" +
         "离线补报：occurredAt 给**实际发生时间**（ISO 8601），不给就是现在。")]
     public async Task<ArtifactDto> AddArtifactAsync(
         Guid taskId,
@@ -642,6 +645,8 @@ public sealed class GuanfuMcpTools(
         string? branch = null,
         string? author = null,
         DateTimeOffset? occurredAt = null,
+        [Description("本地文本文件的绝对路径，内容当产物正文（给了就不用再给 content）。只在调用方与观复同一台机器时可用。")]
+        string? localPath = null,
         CancellationToken cancellationToken = default)
     {
         if (!UiText.TryParseArtifactType(type, out var artifactType))
@@ -650,8 +655,42 @@ public sealed class GuanfuMcpTools(
                 $"未知产物类型: {type}。合法值: {string.Join(", ", Enum.GetNames<ArtifactType>())}");
         }
 
+        if (localPath is not null)
+        {
+            content = await ReadLocalTextAsync(localPath, cancellationToken);
+        }
+
         return await tasks.AddArtifactAsync(
             taskId, artifactType, title, content, externalPath, commitSha, branch, author, occurredAt, cancellationToken);
+    }
+
+    /// <summary>
+    /// 按本地路径读一篇文本当产物正文。
+    ///
+    /// 读不到要抛出原因（会被兜底过滤器转成 {ok:false,error}）—— 产物没有「部分成功」，
+    /// 读不到就是这一次没登记上，不能悄悄记一条空内容的产物。
+    /// </summary>
+    private async Task<string> ReadLocalTextAsync(string localPath, CancellationToken cancellationToken)
+    {
+        if (localFiles is null)
+        {
+            throw new GuanfuException(
+                "这个观复没有开启「按本地路径收文件」，把内容放进 content。");
+        }
+
+        var read = await localFiles.OpenAsync(localPath, cancellationToken);
+
+        if (read.Stream is null)
+        {
+            throw new GuanfuException(read.Error ?? "读不到文件。");
+        }
+
+        await using (read.Stream)
+        {
+            // 与 File.ReadAllTextAsync 同口径：认 BOM，没有就按 UTF-8
+            using var reader = new StreamReader(read.Stream, System.Text.Encoding.UTF8);
+            return await reader.ReadToEndAsync(cancellationToken);
+        }
     }
 
     [McpServerTool(Name = "guanfu_report_test_result")]

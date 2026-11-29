@@ -1,6 +1,6 @@
 # 观复 · 使用说明
 
-> 一键验收：`./tests/verify.sh`（编译 → 单测 → 八条端到端链路）。
+> 一键验收：`./tests/verify.sh`（编译 → 单测 → 七条端到端链路）。
 > 企业验收逐条证据见 [ENTERPRISE.md](ENTERPRISE.md)，本文只讲「怎么用」。
 
 ---
@@ -21,7 +21,7 @@
 不沦为 agent 的自说自话。**
 
 **它不提供 AI 服务**：不调模型、不跑 agent、不生成需求理解与开发计划。智能在你自己的外部 agent 进程里
-（Claude Code / Codex / 自研脚本都行），它们通过 MCP 工具或 CLI 驱动观复。
+（Claude Code / Codex / 自研脚本都行），它们通过 MCP 工具驱动观复。
 评审同理：观复给阶段、7 个维度的定义与检查清单、结项门禁；**判断由 agent 做**，再逐维度回写结论。
 
 **项目级规约（人定规矩，agent 读得到）**：项目设置 →「规约」页签填
@@ -65,17 +65,22 @@ agent 侧走 `guanfu_suggest_tasks`，跟人看的是同一份。
 项目的并行上限在「项目设置 → agent 并发」里配（0 = 不限）——
 它拦的是「并发过头」，不是权限。
 
-三个平行入口，共用同一批应用服务：
+两个入口，同一个进程，共用同一批应用服务（命令行 `guanfu` 已于 2026-11-29 移除，只剩这两个）：
 
 | 入口 | 定位 |
 |---|---|
-| Web UI | 主路径之一：人看进度、批审批、验审计 |
-| MCP 工具集（`/mcp`） | 主路径之一：agent 干活 |
-| CLI（`guanfu`） | 次要入口；但 `guanfu mcp` 的 stdio 桥接不可替代（只支持 stdio 的客户端全靠它） |
+| Web UI | 人看进度、批审批、验审计；REST API 挂在 `/api` |
+| MCP 工具集（`/mcp`，Streamable HTTP） | agent 干活；只支持走 HTTP 的客户端 |
 
 ---
 
 ## 1. 启动与访问
+
+**发布包**（不需要装 .NET）：解开，运行 `bin/guanfu-server/` 里的服务端 ——
+Windows 是 `guanfu-server.exe`，macOS / Linux 是 `./bin/guanfu-server/guanfu-server`。
+包里另有 `deploy/`（systemd 单元 / nginx 配置 / 环境变量示例）、`README.md` 与 `VERSION`。
+
+**从源码**：
 
 ```bash
 ./tests/verify.sh                          # 先验收（可选，但建议）
@@ -84,16 +89,19 @@ agent 侧走 `guanfu_suggest_tasks`，跟人看的是同一份。
 dotnet run --project src/Guanfu.Web
 ```
 
-- 默认地址 **http://127.0.0.1:5177**（UI + REST + `/mcp` 同一个进程）。
-  换端口：`dotnet run --project src/Guanfu.Web --urls http://127.0.0.1:8080`。
+- 没配监听地址（`--urls`、`ASPNETCORE_URLS` 或 `Kestrel:Endpoints`）时默认 **http://127.0.0.1:5177**
+  （UI + REST + `/mcp` 同一个进程）。换端口：加 `--urls http://127.0.0.1:8080`
+  （源码运行：`dotnet run --project src/Guanfu.Web --urls http://127.0.0.1:8080`）。
+- 启动后**自动打开浏览器**：第一次用（还没有项目）落到 `/start` 上手清单，否则落到 `/`。
+  不想自动开就加 `--no-open`；Linux 上没有 `DISPLAY` / `WAYLAND_DISPLAY` 时不会去开。
+  停：关掉那个窗口 / Ctrl+C。
+- **单人形态**：没建成员、也没有还在生效的凭证时，本机的 agent 调 `/mcp` **不用带凭证**（条件见 §11）；
+  发一把凭证或建一个成员，就回到「必须带凭证」。
 - 只监听回环。内网给别人访问时**必须**显式放行 Host（见 §2），否则 DNS rebinding 防护会拒。
 - 启动横幅会打印**人工凭证**（§3）。凭证同时落在数据目录的 `.human-token`（权限 0600）。
 - 老库不用手动迁移：启动时 `SchemaUpgrader` 从 EF 模型推导缺的表/列/索引自动补（不用 EF Migrations）。
 
-CLI 也能起服务：`guanfu serve`。
-
 ---
-
 ## 2. 数据目录与配置
 
 数据目录由 **`GUANFU_HOME`** 决定，默认 `~/.guanfu`。
@@ -110,7 +118,7 @@ CLI 也能起服务：`guanfu serve`。
 └── .human-token        # 人工凭证，0600
 ```
 
-配置项（`appsettings.json`、环境变量双下划线形式、或命令行均可）：
+配置项（`appsettings.json`、环境变量双下划线形式、或启动服务时的命令行参数均可）：
 
 | 键 | 作用 | 默认 |
 |---|---|---|
@@ -118,8 +126,7 @@ CLI 也能起服务：`guanfu serve`。
 | `Guanfu:AllowedHosts` | 允许的 Host 头清单（数组或逗号串） | 仅回环 |
 | `Guanfu:AuditArchivePath` | 审计链头的外部归档位置（文件或目录） | 不归档 |
 
-环境变量：`GUANFU_HOME`（数据目录；旧名 `WORKBENCH_HOME` 仍然认）、`GUANFU_URL`（CLI 默认服务地址）、
-`GUANFU_HUMAN_TOKEN`（CLI 人工凭证；旧名 `WORKBENCH_HUMAN_TOKEN` 仍然认）。
+环境变量：`GUANFU_HOME`（数据目录；旧名 `WORKBENCH_HOME` 仍然认）、`ASPNETCORE_URLS`（监听地址）。
 
 **归档路径必须落在数据目录之外**，落在里面启动后会被拒——那种归档等于没归档。
 归档位置本身能不能被同样的人改（只读挂载 / 另一台机器 / 另一个权限域）是**部署方的责任**。
@@ -143,7 +150,8 @@ REST 有每分钟 300 次的限流；`/api` 写方法要求 `Origin` 与 `Host` 
 
 - **本机开网页**：自动获取，不用管。
 - **远程开网页**：从启动控制台复制那串，粘贴到页面上的 token 输入框（如项目设置页）。
-- **CLI**：用 `--token <凭证>` 或 `GUANFU_HUMAN_TOKEN` 指定。部署机可用 `guanfu token` 读取本机人工凭证。
+- **脚本 / 部署机**：请求头 `X-Guanfu-Human-Token`。那串在启动横幅里打印（单人形态下标着「打包 / 导出这类操作要你点头时，粘贴它」），
+  也落在数据目录的 `.human-token`（权限 0600，重启不变），`cat` 出来就是。
 
 凭证是「证明屏幕前是人」的共享秘密，**不要提交进仓库、不要贴进聊天群**。
 
@@ -196,7 +204,8 @@ REST 有每分钟 300 次的限流；`/api` 写方法要求 `Origin` 与 `Host` 
     交接链（`handoffChain`）是这个活转过几次手、每次谁交给谁、为什么。
 13. **产出要自己登记**：观复不碰代码 —— agent 交上来的文档与产物由 agent 登记
     （`guanfu_add_artifact` / `doc_upload`）。这是「agent 说自己做了什么」，
-    界面上照实这么说，不写成「观复采集的」。
+    界面上照实这么说，不写成「观复采集的」。观复与 agent 在同一台机器上时，直接给文件的本地路径
+    （`localPath` / `localPaths`，见 §11）。
 
 人全程只做三件事：建项目建任务传文档、批审批、看审计与度量。
 
@@ -216,11 +225,11 @@ REST 有每分钟 300 次的限流；`/api` 写方法要求 `Origin` 与 `Host` 
 | `/db-calls` | SQL 执行记录 | 跑过的 SQL 与影响行数；SQL 原文与结果摘要；`?sql=` 深链带筛选词落地 |
 | `/db-connections` | 数据库连接 | 密码加密存；表级规则（免审批写 / 不许读）；试连 |
 | `/mcp-tools` | 工具开关 | 关掉的工具不出现在 `tools/list`，缓存清单硬调也会被拦 |
-| `/connect` | 接入 agent | 现成 HTTP / stdio 配置（HTTP 那份带 `<凭证>` 占位）+ 会话心跳 |
+| `/connect` | 接入 agent | 按客户端（Claude Code / Codex / Cursor / ZCode / 其它 HTTP 客户端）给的现成配置（建过成员或发过凭证的观复，配置里留凭证位）+ 会话心跳 |
 | `/credentials` | 访问凭证 | 给成员与 agent 发钥匙：签发时绑身份与可见范围，可绑「归属成员」，明文只显示一次；可吊销 |
 | `/members` | 成员 | 这个部署里有哪些人：建成员、改角色（成员 / 管理员）、停用、重置密码。要**管理员账号**或 owner 的人工凭证 |
 | `/login` | 登录 | 成员用账号 + 密码登录；登录后导航栏显示「现在是谁在操作」 |
-| `/start` | 上手清单 | 六步走通第一个活（建项目 → 建成员 → 发凭证 → 接 agent → 建版本与任务 → 打包交付）；完成情况**自动判断**（看库里有没有那些东西），不用手工打勾 |
+| `/start` | 上手清单 | 三步用起来（建项目 → 把观复接进 agent → 建第一个活）；完成情况**自动判断**（看库里有没有项目、有没有 agent 调过工具、有没有任务），不用手工打勾 |
 | `/metrics` | 度量 | 已并进总览页的「项目」页签；这个路由会跳到 `/?tab=projects`，收藏不会 404 |
 | `/search` | 搜索 | 任务 / 项目 / 文档 / **产物** / SQL 执行记录五个页签，各一张表（只出有结果的页签）；`?q=` 可直接带词落地。产物搜的是**标题与内容**（「这段 SQL 在哪个任务里」答得出来） |
 | `/workspace` | 工作区 | 导出 / 导入（库 + 文档 + 密钥 + 运行日志），换机用 |
@@ -234,7 +243,7 @@ REST 有每分钟 300 次的限流；`/api` 写方法要求 `Origin` 与 `Host` 
 
 ## 6. 任务状态机与编号
 
-状态（中文说法即界面与 CLI 都认的说法）：
+状态（中文说法即界面上的说法）：
 
 ```
 草稿 → 文档就绪 → 已计划 → 开发中 → 测试中 → 评审中 → 已完成
@@ -273,7 +282,6 @@ agent 带 `approvalId` 续跑。审批绑定工具、项目和执行指纹。指
 - agent（可以开子 agent / 专家团并行）逐维度回写：`guanfu_submit_review`，
   结论三选一：通过 / 不通过 / 不适用（`skipped=true`；「待评」是初始态，不是可回写的结论）。
   不通过必须写清 findings 与证据。任务页上也能逐维度点结论。
-  注意：CLI 的 `guanfu review submit` 目前只有 `--pass` / `--fail`，「不适用」走界面或 MCP。
 - **结项门禁**：「评审中 → 已完成」要求当前轮 7 个维度全部有结论且通过。
   「不适用」算过，但有两条约束：必须在 findings 里写明**为什么不适用**，且**每轮最多跳 2 个**
   （否则七个全标跳过就能结项，门禁形同虚设）。没开过评审的老流程不受影响。
@@ -291,7 +299,7 @@ agent 带 `approvalId` 续跑。审批绑定工具、项目和执行指纹。指
 | `over_operation` | 是否有过度操作的代码 | 有没有画蛇添足的动作 |
 
 每个维度带检查清单（定义在 `src/Guanfu.Domain/ReviewDimensions.cs`），评审包里有。
-`guanfu review export` / `guanfu_export_review` 支持 Markdown、JSON 和可离线打开的 HTML。
+`guanfu_export_review` 支持 Markdown、JSON 和可离线打开的 HTML。
 也可在任务的「评审」页签下载当轮 HTML。
 
 ### 回写全角度报告
@@ -310,13 +318,7 @@ agent 带 `approvalId` 续跑。审批绑定工具、项目和执行指纹。指
 | `testCases` | 用例、关联需求、执行状态、环境和结果证据 |
 | `databaseChange` | `required`（需 SQL）、`not_required`（无需 SQL）或 `unknown`（待确认） |
 
-本机生成结构化 JSON 后，也可用 CLI 回写同一个 MCP 工具。大补丁、日志和 SQL 可上传为任务产物，再在证据里引用。
-
-```bash
-guanfu call guanfu_record_review_evidence \
-  --arg taskId=任务ID --arg round=1 --arg expectedVersion=0 --arg evidence=@review-evidence.json
-guanfu review export 任务ID --round 1 --format html > review.html
-```
+本机生成的结构化 JSON 直接作为 `evidence` 传给这个 MCP 工具（没有命令行入口）。大补丁、日志和 SQL 可上传为任务产物，再在证据里引用。
 
 ---
 
@@ -344,7 +346,7 @@ guanfu review export 任务ID --round 1 --format html > review.html
 - **PDF 没有语义级的删除线 / 修订**，观复不假装能解析出来。
 - 工具：`doc_upload` / `doc_parse` / `doc_get_outline` / `doc_get_text` / `doc_search` / `doc_list_formats`。
 - **批量导入**：`doc_upload` 给 `documents` 数组一次传多个（界面一次选多个、
-  REST `POST /api/tasks/{id}/documents/batch`、CLI `guanfu doc upload <任务> <文件...>`）。
+  REST `POST /api/tasks/{id}/documents/batch`）；观复与 agent 在同一台机器上时也可以给 `localPaths`（见 §11）。
   **一个文件失败不牵连其它的** —— 成功的进 `uploaded`，失败的进 `failures`（带文件名与原因）。
 - 渲染 agent 产出的 Markdown 时**原始 HTML 关闭**、URL scheme 白名单
   （只放行 http / https / mailto / 相对路径）——内容来自外部输入，这是 XSS 口子。
@@ -353,12 +355,12 @@ guanfu review export 任务ID --round 1 --format html > review.html
 
 ## 10.5 团队部署：成员、登录与给 agent 发钥匙
 
-一个人用的时候不需要这一步（本机那把共享人工凭证就够）。**一台服务器给一个团队用的时候，
+一个人用的时候不需要这一步（单人形态：本机那把共享人工凭证管你自己的敏感操作，agent 连凭证都不用带，见 §11）。**一台服务器给一个团队用的时候，
 「谁在操作」必须是真的** —— 现在有三条线：
 
 | 线 | 给谁 | 能做什么 |
 |---|---|---|
-| **共享人工凭证**（数据目录里那个 token，启动横幅里打印） | 部署的人 | owner，全权。也能开 `/mcp` —— 本机单人用就是这么干的 |
+| **共享人工凭证**（数据目录里那个 token，启动横幅里打印） | 部署的人 | owner，全权。也能当 `/mcp` 的凭证用；单人形态下本机 agent 其实什么都不带（§11） |
 | **成员会话**（`/login` 账号 + 密码登录） | 每个成员 | 登录后带着自己的身份与角色；管理员能管成员 |
 | **凭证**（「访问凭证」页签签发） | 每个 agent / 每个成员 | agent 凭证：走 MCP 干活，身份以凭证为准（请求头自称不算），只看得见你指定的项目。成员凭证：裁决审批、改项目配置 |
 
@@ -447,17 +449,11 @@ AI 写的脚本能跑，但不一定合乎生产口径 —— **人改是常态*
 ZIP 带 `reports/`、`发布说明.md` 和 `manifest.json`。SQL 按 `sql/deploy/`、`sql/verify/`、`sql/rollback/` 归档。
 清单记录评审轮次、报告证据版本、测试记录、产物版本和文件 SHA-256。已生成的包可回查，更新产物后需要重新打包。
 
-CLI 先列候选，通过 `--item` 选择要发的内容，或用 `--all` 选择所有候选。所选 SQL 需要一份本地计划文件。
-计划的 `sqlSteps` 数组内每项填写 `itemId`、`phase`（`deploy` / `verify` / `rollback`）、`target`，
-可填 `artifactVersion` 来校验确认过的脚本版本。数组顺序决定同一阶段内的执行顺序。可用 `notes` 填写发布说明。
-
-```bash
-guanfu delivery candidates "v1.4.0"
-guanfu delivery pack "v1.4.0" --all --release-plan release-plan.json --output v1.4.0.zip
-```
-
-选中的产物都无需 SQL 计划时，用 `--release` 生成工具包。
-如果选中的文档原件已丢失，打包会报错；恢复原件或取消该条目的勾选后可重试。
+这些都在打包页上做（命令行 `guanfu delivery` 已于 2026-11-29 移除）：在候选池里勾选要发的内容，
+勾上「生成发版工具包」后，所选的每个 SQL 脚本要在表里填**阶段**（`deploy` / `verify` / `rollback`）、
+**阶段内顺序**与**目标数据库**（同一阶段内顺序不能重复），发布说明填在页面上的「发布说明」框里。
+选中的产物都无需 SQL 时也能生成工具包。
+如果选中的文档原件已丢失，打包会报错；恢复原件或取消该条目的勾选后可重试。如果选中的文档原件已丢失，打包会报错；恢复原件或取消该条目的勾选后可重试。
 
 ### 交付的最后一公里：分享链接
 
@@ -478,28 +474,56 @@ guanfu delivery pack "v1.4.0" --all --release-plan release-plan.json --output v1
 ## 11. 接 agent（MCP）
 
 端点：`http://127.0.0.1:5177/mcp`（Streamable HTTP）。当前暴露 **60+ 个工具**，名字一律下划线。
+**只支持走 HTTP 的客户端**（Claude Code / Codex / Cursor / ZCode / 其它）。
+只支持 stdio 的客户端不在支持范围内 —— 以前的 stdio 桥接（`guanfu mcp`）随命令行一起在 2026-11-29 移除。
+`/connect` 页按客户端给现成配置，选好客户端复制即用（单人形态下就是不带凭证的那几行）：
 
-**HTTP 客户端**（Claude Code / Codex 等较新客户端），`/connect` 页可一键复制：
+- **Claude Code**（在终端里执行；加 `--scope project` 只对当前仓库生效）：
 
-```json
-{
-  "mcpServers": {
-    "guanfu": { "type": "http", "url": "http://127.0.0.1:5177/mcp" }
+  ```bash
+  claude mcp add --transport http guanfu http://127.0.0.1:5177/mcp
+  ```
+
+- **Codex**（写进 `~/.codex/config.toml`）：
+
+  ```toml
+  [mcp_servers.guanfu]
+  url = "http://127.0.0.1:5177/mcp"
+  ```
+
+- **Cursor**（合并进项目里的 `.cursor/mcp.json`）：
+
+  ```json
+  { "mcpServers": { "guanfu": { "url": "http://127.0.0.1:5177/mcp" } } }
+  ```
+
+- **ZCode**（`~/.zcode/cli/config.json` 或项目里的 `.zcode/config.json`；字段是严格的，照抄）：
+
+  ```json
+  { "mcp": { "servers": { "guanfu": { "type": "http", "url": "http://127.0.0.1:5177/mcp" } } } }
+  ```
+
+- **其它支持 HTTP 的客户端**（通用 `mcpServers` 写法）：
+
+  ```json
+  {
+    "mcpServers": {
+      "guanfu": { "type": "http", "url": "http://127.0.0.1:5177/mcp" }
+    }
   }
-}
-```
+  ```
 
-**stdio 客户端**走桥接（`guanfu` 把 stdio 的 JSON-RPC 转发到 `/mcp`）：
+**单人形态**（没建成员、也没有还在生效的凭证）：本机的 agent 调 `/mcp` **不用带凭证**。
+四个条件缺一不可：请求**从本机直接发出来**（转发前后都是回环地址）、**不带 `Origin` 头**
+（浏览器页面发的不算 —— 挡的是「打开一个网页，它替你去叫本机的 agent 干活」）、没有成员、没有生效中的凭证。
+这时的身份是本机这个人，全权。发一把凭证或建一个成员就回到「必须带凭证」；
+吊销全部凭证（且没有成员）又回到单人形态。带了 token 就只认 token —— 配错了在单人形态下也会被拒，
+不会悄悄当成本人放进去。
 
-```json
-{
-  "mcpServers": {
-    "guanfu": { "command": "guanfu", "args": ["mcp", "--url", "http://127.0.0.1:5177"] }
-  }
-}
-```
-
-开发时不想装 `guanfu`：`dotnet run --project src/Guanfu.Cli -- mcp --url http://127.0.0.1:5177`。
+**团队形态**（建过成员或发过凭证）要带凭证 `X-Guanfu-Token`（或 `Authorization: Bearer`）：
+Claude Code 加 `--header "X-Guanfu-Token: <凭证>"`；Codex 加一行 `bearer_token_env_var = "GUANFU_TOKEN"`
+（从环境变量取，不把钥匙写进文件）；Cursor / ZCode / 通用写法在 `guanfu` 那一项里加
+`"headers": { "X-Guanfu-Token": "<凭证>" }`。`/connect` 页给的配置里已经留好这个位置。
 
 会话与归属：
 
@@ -520,78 +544,16 @@ guanfu delivery pack "v1.4.0" --all --release-plan release-plan.json --output v1
 观复不去 git 里数改了哪些文件 —— 那是它不碰的那一面。
 `guanfu_add_artifact` 只登记非代码产物。
 
----
-
-## 12. CLI（`guanfu`）速查
-
-> **本地配套**：观复是服务端的中枢，但活发生在各处 —— agent 在自己的机器上，
-> 团队的 CI 与部署脚本也在自己的机器上。它们把结果报进来的口子就是这几个命令：
-
-```bash
-# 观复现在暴露哪些工具
-guanfu tools
-
-# 从 shell 调任意 MCP 工具（与 agent 用的是同一套：同一套校验、同一套审计）
-guanfu call guanfu_update_status --arg taskId=REQ-001 --arg status=InDev
-guanfu call guanfu_set_plan --arg taskId=REQ-001 --arg understanding="..."
-guanfu call guanfu_report_test_result --arg taskId=REQ-001 --arg total=10 --arg passed=9
-
-# 把**本地文件**报进观复（MCP 的工具在服务端跑，够不到本地文件 —— 只有这条要本地读）
-guanfu report artifact REQ-001 --file dist/order.sql --type SqlScript
-guanfu report doc      REQ-001 ./发布说明.md --kind delivery
-
-# 交付打包（要人工凭证：--token 或 GUANFU_HUMAN_TOKEN）
-guanfu delivery candidates "12 月版本"     # 这个版本下能打包什么
-guanfu delivery pack "12 月版本" --share    # 打包并打印分享链接
-guanfu delivery list "12 月版本"
-
-# 接 agent 的配置片段
-guanfu agent-config --client http         # 或 --client stdio
-
-# 账号验证：命令行也能换个身份（会话存在本地，0600）
-guanfu login <用户名> [--password 密码]   # 不给密码就从标准输入读一行
-guanfu whoami                              # 现在是谁（显示名 · 登录名 · 角色）
-guanfu logout                              # 退出登录
-```
-
-> **命令行按登录的身份说话**：登录后可见范围按**那个人**算
-> （跟他在网页上看到的一致），不是 owner 视角。
-> 登录会话按服务地址隔离。曾使用旧版 CLI 登录过的成员需要重新登录。
-> `GUANFU_CLI_HOME` 可以把 CLI 配置和会话放到别处。
-
-> 编号与名字处处能认：`REQ-001`、`12 月版本` 不用去翻 GUID。
-
-其余命令：
-
-联机命令须明确配置服务地址。优先级为命令的 `--url <地址>`、环境变量 `GUANFU_URL`（兼容 `WORKBENCH_URL`）、保存的默认服务地址。
-`serve`、`token` 和本地 `workspace import` 可以离线使用。
-
-```
-guanfu configure --url http://127.0.0.1:5177    保存默认服务地址
-guanfu serve / guanfu mcp                     起服务 / stdio↔HTTP 桥接
-guanfu project list|add|show|config       项目；config 改仓库/启动命令/webhook（敏感）
-guanfu task list|create|show|claim        任务；list 支持 --status/--key/--type/--milestone/--limit/--offset
-guanfu task launch|assign                 启动 agent（敏感）/ 分派负责人、优先级、截止日、权重
-guanfu task deps|depend|undepend          任务依赖
-guanfu task events                        导出事件流水（markdown|csv|json）
-guanfu status set <任务> <状态> [--note]   状态迁移（中文或枚举名都认）
-guanfu doc upload <任务> <文件...> [--kind]   传文档（可一次传多个）
-guanfu approval list|approve|reject       审批（敏感）；batch 批量；revoke 撤销
-guanfu review start|list|submit|export    评审；submit 带 --pass|--fail --findings --evidence
-guanfu milestone list|create|delete|assign  里程碑；assign 传 0 摘出来
-guanfu metrics [<项目>]                   度量
-guanfu audit list [--tool/--project/--task/--limit]   审计
-guanfu db connections|rules|test          数据库连接 / 表级规则 / 试连
-guanfu tool list|enable|disable|reset     MCP 工具开关
-guanfu workspace export|import            换机搬迁（敏感）
-guanfu token                              打印人工凭证
-```
-
-CLI 用的是应用层同一批 DTO 与 JSON 选项，不会出现「界面有、命令行漏字段」的第二份抄写。
+**本地文件直接给路径**（以前靠命令行的 `guanfu report --file`，命令行已于 2026-11-29 移除）：
+观复与 agent 在同一台机器上时 —— 判定与单人形态同一条：调用是从运行观复的那台机器直接发出来的 ——
+`guanfu_add_artifact` 给 `localPath`（本地**文本**文件的绝对路径，内容当产物正文，不用再给 `content`）、
+`doc_upload` 给 `localPaths`（一组绝对路径，文件名取路径末尾）。相对路径会被拒；一个文件最多 30 MB；
+`doc_upload` 里某个路径读不到不影响其它的（进 `Failures`，带文件名与原因）。
+远程 agent 拿不到这条路，会得到明确的报错 —— 把内容放进 `content` / `contentBase64`。
 
 ---
 
-## 13. 审计与合规
+## 12. 审计与合规
 
 - **每次工具调用都留痕**（只读也记——企业合规问的是「谁访问了什么资源」）。
   三个数据库工具各自记录审批号、影响行数、SQL 或结果摘要，中央审计跳过这些调用，避免重复记账。
@@ -608,29 +570,35 @@ CLI 用的是应用层同一批 DTO 与 JSON 选项，不会出现「界面有�
 
 ---
 
-## 14. 运维
+## 13. 运维
 
 - **备份**：每 6 小时自动备份到数据目录的 `backups/`。
-- **换机**：`guanfu workspace export <目录>` → 拷走 → `guanfu workspace import <目录> --home <目标数据目录>`。
-  导出带库 + 文档 + 密钥 + 运行日志。归档文件不在导出里（它本来就该在别处）。
+- **换机**：导出与导入都通过**正在运行的服务**做 —— 「工作区」页，或 REST
+  `POST /api/workspace/export` / `POST /api/workspace/import`（都要人工凭证；导入的目标不能是正在运行的数据目录）。
+  导出带库 + 文档 + 密钥 + 运行日志，导出目录可以直接当数据目录用。归档文件不在导出里（它本来就该在别处）。
+  最省事的搬法：拷走数据目录（或导出目录），在新机器上把 `GUANFU_HOME` 指过去；
+  「服务还没起来就先导入」的离线命令已经没有了（命令行于 2026-11-29 移除）。
 - **重启对账**：执行途中进程被杀，再起同一个 `GUANFU_HOME` 时，那条写操作审批被标
   「已过期 + 结果未知」，审批卡上有明显标记，交人工确认。端到端链路 G 真杀进程验这条。
 - **CI**：`verify.yml` 每次 push / PR 在 ubuntu 上跑 `./tests/verify.sh`；
   `ci.yml` 在 macOS 上跑编译与单测，在 Windows 上连端到端一起跑。
-- **验收**：`./tests/verify.sh` = 编译 → 单测 → 八条端到端链路
-  （A/B/C MCP 主链路与评审拦截与编号、D 审批门禁、E CLI 与 stdio 桥接、F 会话绑定、G 重启对账、H 团队协作）。
+- **验收**：`./tests/verify.sh` = 编译 → 单测 → 七条端到端链路
+  （A/B/C MCP 主链路（含单人形态免凭证、按本地路径收文件）与评审拦截与编号、D 审批门禁、F 会话绑定、G 重启对账、H 团队协作）。
   总账里的警告数是数出来的。Windows（Git Bash）上也能直接跑，`python3` 不可用时脚本会退回 `py`。
 
 ---
 
-## 15. 常见问题
+## 14. 常见问题
 
 | 症状 | 原因与处理 |
 |---|---|
-| 敏感操作 401 | 没带人工凭证。本机网页自动带；远程粘贴 token；CLI 用 `--token` 或 `guanfu token` |
+| 敏感操作 401 | 没带人工凭证。本机网页自动带；远程粘贴 token（启动横幅里那串，或数据目录的 `.human-token`） |
 | 批了还是拒 | SQL、连接或项目改变，以及审批已消费，都会拒绝续跑。需要重新申请时使用当前操作参数 |
 | 审批卡显示「结果未知」 | 服务在执行途中重启过。人工确认那次写操作到底生效没有，再重新申请 |
-| agent 报「文件不存在」 | 用 Codex 查看开发机工作区。需要归档的文件可以用本机 CLI 上传 |
+| agent 报「文件不存在」 | 用 Codex 查看开发机工作区。需要归档的文件让 agent 交上来：同机时给 `localPath` / `localPaths`，否则把内容放进参数（§11）；也可以在任务页上传 |
+| agent 调 `/mcp` 被 401 | 这个观复建过成员或发过凭证 —— 不再是单人形态，配置里要带 `X-Guanfu-Token`（§11）。带了但配错了也会拒，单人形态下一样 |
+| agent 按本地路径传文件被拒 | 调用不是从运行观复的机器直接发出来的（远程 agent），或者给的是相对路径。改传 `content` / `contentBase64`，或换成绝对路径（§11） |
+| 只支持 stdio 的客户端接不上 | 没有 stdio 桥接了（命令行已移除）。换能直连 HTTP 的客户端：Claude Code / Codex / Cursor / ZCode |
 | agent 看不到某个工具 | `/mcp-tools` 里被关了。打开即恢复（`tools/list` 与硬调两道都拦） |
 | 状态推进被拒 | 非法迁移。报错里带当前允许列表，照着走 |
 | 结项被拒 | 当前评审轮有维度没结论或不通过。补齐 / 改完再结 |
@@ -641,7 +609,7 @@ CLI 用的是应用层同一批 DTO 与 JSON 选项，不会出现「界面有�
 
 ---
 
-## 16. 已知边界（诚实清单）
+## 15. 已知边界（诚实清单）
 
 完整逐条见 [ENTERPRISE.md](ENTERPRISE.md)。摘要：
 

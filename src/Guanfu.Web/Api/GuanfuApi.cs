@@ -313,7 +313,7 @@ public static class GuanfuApi
         api.MapPost("/tasks/{taskId:guid}/claim", async (
             Guid taskId, ClaimTaskRequest request, ITaskService tasks, CancellationToken ct) =>
         {
-            // 返回形状不变（CLI 依赖扁平的任务摘要）；
+            // 返回形状不变（脚本按扁平的任务摘要读）；
             // 协作上下文（上一个是谁、为什么交）走事件流与 MCP 的领取结果。
             var outcome = await tasks.ClaimAsync(
                 taskId, request.AgentId, request.LeaseMinutes ?? 30, ct, request.Note);
@@ -820,7 +820,7 @@ public static class GuanfuApi
         });
 
         // ---- 今天的局面 ----
-        // 命令行与脚本要看「现在该我做什么」时用同一份口径（界面上的首页也是它）。
+        // 脚本要看「现在该我做什么」时用同一份口径（界面上的首页也是它）。
         api.MapGet("/overview", async (IOverviewService overview, CancellationToken ct) =>
             Results.Ok(await overview.GetAsync(ct)));
 

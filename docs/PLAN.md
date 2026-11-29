@@ -22,7 +22,7 @@
 **审计与审批**是让人敢信这个看板的底座 —— 看板上的状态是 agent 写的。
 
 底下垫着的是：**状态中枢 + 事件账本 + 审批门禁**。
-观复**不含任何 AI 能力**：不调模型、不跑 agent、不做"需求理解"。所有智能动作发生在外部 agent 进程里，它们通过 **MCP 工具**和 **CLI** 驱动观复的状态流转。
+观复**不含任何 AI 能力**：不调模型、不跑 agent、不做"需求理解"。所有智能动作发生在外部 agent 进程里，它们通过 **MCP 工具**驱动观复的状态流转（**命令行已于 2026-11-29 移除**，见下面「2026-11-29 做了什么」）。
 
 「文档解读」是**确定性解析**（结构化还原 + 修订还原），不是 AI 理解，不破坏这条边界。
 评审同理 —— 观复给**骨架**（阶段、维度、清单、门禁、历史），判断由 agent（可开子 agent / 专家团）做，再逐维度回写结论。
@@ -102,8 +102,8 @@
 
 | 能力 | 落地 |
 |---|---|
-| **文档导入的批量入口** | 界面一次选多个文件；REST `POST /api/tasks/{id}/documents/batch`；MCP `doc_upload` 支持 `documents` 数组；CLI `guanfu doc upload <任务ID> <文件...>`。**一个文件失败不牵连其它的** —— 成功的进 `uploaded`，失败的进 `failed`（带文件名与原因） |
-| **文档类别统一猜** | 类别（PRD / 用例 / 接口文档）由文件名猜，**服务层统一算**，界面 / REST / MCP / CLI 共用一份 —— 同一份文档从哪进来都带着同一个类别 |
+| **文档导入的批量入口** | 界面一次选多个文件；REST `POST /api/tasks/{id}/documents/batch`；MCP `doc_upload` 支持 `documents` 数组；当时的 CLI `guanfu doc upload <任务ID> <文件...>`（**CLI 已于 2026-11-29 移除**，本地文件现在走 MCP 的 `localPaths`）。**一个文件失败不牵连其它的** —— 成功的进 `uploaded`，失败的进 `failed`（带文件名与原因） |
+| **文档类别统一猜** | 类别（PRD / 用例 / 接口文档）由文件名猜，**服务层统一算**，界面 / REST / MCP 共用一份（当时的 CLI 也是这一份；CLI 已于 2026-11-29 移除）—— 同一份文档从哪进来都带着同一个类别 |
 | **agent 侧的离线补报** | 回写计划 / 产物 / 测试结果 / 流水事件都能带 `occurredAt`（实际发生时间）。账本上 `OccurredAt` 是发生时间、`CreatedAt` 是「观复什么时候知道的」；界面给补报的事件挂「补报」标记并摆出两个时间。未来的时间不收，离谱的过去也拒 |
 
 ### v0.17 做了什么
@@ -208,9 +208,9 @@
 
 | 能力 | 落地 |
 |---|---|
-| **可分发的发布包** | `scripts/publish.sh` → 一个 tar.gz：两个**自包含**二进制（服务端 + 命令行/stdio 桥接）、systemd 单元、nginx 配置、环境变量示例、交付说明。**目标机器不需要装 .NET** |
-| **上线即用** | `guanfu serve` 会找同目录的服务端二进制（发布包里没有源码树也能起服务） |
-| **上手清单** | `/start`：六步走通第一个活，完成情况**自动判断**（看库里有没有项目 / 成员 / 凭证 / 迭代版本 / 任务 / 交付包），不用手工打勾 |
+| **可分发的发布包** | `scripts/publish.sh` → 一个 tar.gz：两个**自包含**二进制（服务端 + 命令行/stdio 桥接；**命令行已于 2026-11-29 移除，现在只有服务端**）、systemd 单元、nginx 配置、环境变量示例、交付说明。**目标机器不需要装 .NET** |
+| **上线即用** | 当时的入口是 `guanfu serve`（找同目录的服务端二进制）；命令行已于 2026-11-29 移除，现在直接运行 `bin/guanfu-server/guanfu-server`，起来后自动打开界面 |
+| **上手清单** | `/start`：三步用起来（建项目 → 把观复接进 agent → 建第一个活），完成情况**自动判断**（看库里有没有项目 / 有没有 agent 调过工具 / 有没有任务），不用手工打勾。2026-11-29 之前是六步（含建成员、发凭证、打包交付），随单人形态收缩 |
 | **README 与部署手册重写** | README 按现在的产品重写（不碰代码、身份与隔离、归档与交付）；`docs/DEPLOYMENT.md` 改成**能照着做**的团队部署手册（装 / 反代 / 身份 / 备份 / 升级 / 排障 / 边界） |
 
 ### v0.29 做了什么（搜产物 + 补一个搜索旁路）
@@ -254,6 +254,10 @@
 
 ### v0.34 做了什么（本地配套：不是第二套工具面）
 
+> **2026-11-29 已移除**：这一节的命令行（`guanfu call` / `guanfu tools` / `guanfu report`）连同整个 CLI 一起删除。
+> 它们本来就只是 MCP 工具面的 shell 副本，直接调 MCP 工具即可；「把本地文件交进去」那条路由
+> MCP 的 `localPath` / `localPaths` 参数取代。
+
 问「本地工具是不是都在做 MCP 已经有的东西」—— 问得对。
 原来那版 `guanfu report`（状态 / 产出 / 计划 / 测试 / 文档）**确实与 MCP 工具一比一重复**，
 只是调用者不同（脚本 vs agent）。两份工具面迟早对不上。
@@ -272,6 +276,9 @@
 
 ### v0.33 做了什么（本地配套工具，第一版）
 
+> **2026-11-29 已移除**：`guanfu report` 由 MCP 的 `localPath` / `localPaths` 取代；
+> `guanfu delivery` 在「打包交付」页做；`guanfu agent-config` 由 `/connect` 页按客户端给配置取代。
+
 观复是**服务端**的过程与记录中枢，但活发生在各处：agent 在自己的机器上，
 团队的 CI 与部署脚本也在自己的机器上。它们怎么把结果报进来？—— **本地配套工具**。
 
@@ -284,7 +291,10 @@
 顺带把命令行的人话补齐：**编号与名字处处能认** ——
 `guanfu milestone assign REQ-001 "12 月版本"` 不用去翻 GUID。
 
-### v0.35 做了什么（CLI 有账号验证了 —— 以成员身份说话）
+### v0.35 做了什么（CLI 有账号验证了 —— 以成员身份说话；**CLI 已于 2026-11-29 移除**）
+
+> **2026-11-29 已移除**：CLI 整体删除，这一节记录的 `guanfu login` / `whoami` / `logout` 与 `GUANFU_CLI_HOME` 都不在了；
+> 「CLI 是本地与人这一侧」的定位随之作废。账号验证只在网页（`/login`）与 REST 的成员会话这一条线上。
 
 问「CLI 不应该是 MCP 无法触达的衍生品吗？甚至账号验证等等？」—— 对。
 
@@ -307,6 +317,19 @@
 顺带定了 CLI 的定位（写进 AGENTS）：**CLI 是「本地与人」这一侧，
 MCP 是「agent」那一侧**；CLI 该做 MCP 够不到的事（本地文件、本地身份、
 打包交付、接入配置），工具面只有一套。
+
+### 2026-11-29 做了什么（单人形态：命令行移除，只剩 Web + MCP）
+
+| 变化 | 现在的样子 |
+|---|---|
+| **命令行整体删除** | `src/Guanfu.Cli` 没有了：`guanfu` 的全部子命令、stdio↔HTTP 桥接（`guanfu mcp`）、`GUANFU_URL` / `GUANFU_HUMAN_TOKEN` / `GUANFU_CLI_HOME` 都不在了。入口只剩两个：**Web UI**（REST 挂在 `/api`）与 **MCP**（`/mcp`，Streamable HTTP）。只支持 stdio 的客户端不在支持范围内 |
+| **本地文件** | 原来的 `guanfu report artifact --file` / `guanfu report doc` → MCP 参数：`guanfu_add_artifact` 的 `localPath`、`doc_upload` 的 `localPaths`。只在调用方与观复同一台机器（从本机直接发出）时可用；远程 agent 改传 `content` / `contentBase64` |
+| **单人形态** | 没建成员、也没有生效中凭证时，从本机直接发出、不带 `Origin` 的 `/mcp` 调用**免凭证**，身份是本机这个人（全权）。发一把凭证或建一个成员就回到「必须带凭证」 |
+| **装与启动** | 发布包只剩 `bin/guanfu-server/`（自包含）+ `deploy/` + `README.md` + `VERSION`；没配监听地址时听 `http://127.0.0.1:5177`，启动后自动打开界面（`--no-open` 不开） |
+| **接 agent** | `/connect` 页按客户端给配置：Claude Code / Codex / Cursor / ZCode / 通用 HTTP；团队形态加 `X-Guanfu-Token` |
+| **工作区搬迁** | 导出与导入都走正在运行的服务（「工作区」页 / REST `POST /api/workspace/export` / `import`，要人工凭证）；「服务没起先导入」的离线命令没有了，换机直接拷数据目录并把 `GUANFU_HOME` 指过去 |
+| **人工凭证** | 仍在启动横幅里打印（单人形态下标成「打包 / 导出要你点头时粘贴它」），也在数据目录的 `.human-token`；打印它的命令没有了 |
+| **端到端** | 七条链路：链路 E（CLI 冒烟）删除，A/B/C 补上单人形态免凭证与本地路径，H 补上本机 agent 按路径上报 |
 
 ### 接下来该往哪儿长
 
@@ -337,7 +360,7 @@ MCP 是「agent」那一侧**；CLI 该做 MCP 够不到的事（本地文件、
 | 3 | **项目库 = SQL Server** | ✅ `Microsoft.Data.SqlClient`。**读默认放行**（`db_query`），**写/改/DDL 必须人工审批**（`db_execute`） |
 | 4 | **agent 自己领任务** | ✅ `guanfu_claim_task` 带租约；租约未过期时其他 agent 领不走，过期可再领 |
 | 5 | **完整文档解读工具** | ✅ `Guanfu.Documents`：MD/DOCX/PDF/diff → 统一模型，**保留删除线与修订（补丁）语义** |
-| 6 | **Git 托管 + 开源 + 可换机** | ✅ 仓库已 git 化（MIT / README / AGENTS.md / CI）；`guanfu workspace export/import` 整目录搬迁（库+文档+密钥）；git 读写工具已在 v0.25 下线（观复不碰代码） |
+| 6 | **Git 托管 + 开源 + 可换机** | ✅ 仓库已 git 化（MIT / README / AGENTS.md / CI）；「工作区」页 / REST `POST /api/workspace/export` / `import` 整目录搬迁（库+文档+密钥；原 `guanfu workspace` 命令已于 2026-11-29 移除）；git 读写工具已在 v0.25 下线（观复不碰代码） |
 
 ---
 
@@ -351,24 +374,27 @@ Guanfu.sln
 │  ├─ Guanfu.Documents       文档解析引擎（MD/DOCX/PDF/diff → 统一模型）
 │  ├─ Guanfu.Infrastructure  EF Core/SQLite、文档存储、Git 检视、SQL Server 执行器、密钥加密
 │  ├─ Guanfu.Mcp             MCP 工具集（68 个工具）+ 注册
-│  ├─ Guanfu.Web             Blazor UI + REST API + /mcp 端点（宿主进程）、人工凭证、定时备份
-│  └─ Guanfu.Cli             guanfu 命令行 + stdio↔HTTP MCP 桥接
+│  └─ Guanfu.Web             Blazor UI + REST API + /mcp 端点（宿主进程）、人工凭证、定时备份
+│     （Guanfu.Cli —— 命令行 + stdio↔HTTP 桥接 —— 已于 2026-11-29 移除）
 └─ tests/Guanfu.Tests        943 项测试（`dotnet test` 的口径，理论用例的每一行各算一项；其中 10 项只在类 Unix 上跑）
 ```
 
-**唯一数据通路**：Web 独占 SQLite（唯一写者）。MCP 与 CLI 都是 Web 的 HTTP 客户端，不直连数据库。
+**唯一数据通路**：Web 独占 SQLite（唯一写者）。MCP 工具集跑在 Web 宿主进程里（`/mcp` 端点），没有第二个进程碰库
+（CLI 已于 2026-11-29 移除；它当时是 Web 的 HTTP 客户端）。
 理由：SQLite 多进程写会锁冲突；状态机校验 / 审计 / 审批编排必须只有一处实现；审批阻塞需要常驻服务挂起连接。
 
-> 唯一的例外是**工作区导入**：它只是搬文件、不碰数据库，所以 CLI 本地执行。
-> 导出不行 —— 库要做一致性快照（`VACUUM INTO`），得由持有数据库的服务来做。
+> **工作区搬迁**（2026-11-29 起）：导出与导入都走正在运行的服务（REST `POST /api/workspace/export` / `import`，
+> 要人工凭证）。以前「导入只是搬文件，CLI 本地离线执行」的例外随 CLI 一起没了 ——
+> 换机直接拷数据目录（或导出目录）并把 `GUANFU_HOME` 指过去。导出一直得由持有数据库的服务来做
+> —— 库要做一致性快照（`VACUUM INTO`）。
 
-**三个平行前端**（不是叠加关系）：
+**两个平行前端**（不是叠加关系。CLI 已于 2026-11-29 移除，它原来独占的几件事都在 Web 页上：
+审批在 `/approvals`、上传在任务页、开关在 `/mcp-tools`、启动 agent 在任务页、搬迁在「工作区」页、接 agent 在 `/connect`）：
 
 | 前端 | 使用者 | 独有职责 |
 |---|---|---|
 | Web UI | 人 | 看板、审批页、文档查看、度量页、工具开关页 |
 | MCP 工具集 | agent | 结构化读写；**只暴露读与干活，不暴露「改变观复结构」的动作** |
-| CLI (`guanfu`) | 人 / 脚本 / 运维 | 审批的人工决定、上传、增删、开关、启动 agent、搬迁、**stdio 桥接** |
 
 MCP 里**刻意没有**「批准审批」的工具：审批只能由人做，否则 agent 能自己批自己的写请求，
 门禁形同虚设。同理，文档上传、里程碑增删、工具开关都不通过 MCP 暴露。
@@ -620,13 +646,13 @@ MCP 端点**不带**这个门槛 —— agent 走的就是它，它不能有裁�
 | 阶段 | 状态 | 说明 |
 |---|---|---|
 | **P0 骨架** | ✅ 完成 | 解决方案、SQLite schema、状态机、CRUD、Blazor 页面 |
-| **P1 MCP + CLI** | ✅ 完成 | 25 个 MCP 工具、REST 回调、`guanfu` CLI、stdio↔HTTP 桥接 |
+| **P1 MCP + CLI** | ✅ 完成 | 25 个 MCP 工具、REST 回调、`guanfu` CLI、stdio↔HTTP 桥接（**CLI 与桥接已于 2026-11-29 移除**） |
 | **P1.5 文档解读** | ✅ 完成 | 四种格式解析、删除线与修订还原、`doc_*` 工具、文档详情页 |
 | **P2 审批审计** | ✅ 完成 | 审批模型、审批页、`db_query`/`db_execute`、审计表、过期、SSE 预留 |
 | **P3 Git + 通用工具** | ✅ 完成 | `db_schema`；`git_commit`/`git_push`、`fs_list`/`fs_read`、`shell_run` 已在 v0.25 下线（观复不碰代码） |
-| **P4 开源就绪** | ✅ 完成 | LICENSE / README / AGENTS.md / CI；`guanfu workspace export/import`（整目录搬迁，含库+文档+密钥）、「启动 agent」按钮、里程碑（实体+服务+看板筛选）、度量看板（流速/周期/通过率/阻塞/停滞） |
-| **P5 评审工作流** | ✅ 完成 | 评审实体（轮次 + 逐维度结论）、7 维度定义与检查清单、`ReviewService`、**结项门禁**、5 个评审 MCP 工具、任务编号 Key、按编号找任务、任务详情页评审面板、`guanfu review` 子命令 |
-| **P6 结构与分支** | ✅ 完成 | 任务类型（需求/缺陷/优化）、编号按类型分前缀独立计数、~~绑定分支 + 分支守卫~~（v0.25 已作废）、类型与分支的 MCP/REST/CLI 面、页面内联查看生成的文档、schema 补丁（老库补列） |
+| **P4 开源就绪** | ✅ 完成 | LICENSE / README / AGENTS.md / CI；工作区导出 / 导入（整目录搬迁，含库+文档+密钥；当时的入口是 `guanfu workspace export/import`，CLI 已于 2026-11-29 移除，现在是「工作区」页 / REST）、「启动 agent」按钮、里程碑（实体+服务+看板筛选）、度量看板（流速/周期/通过率/阻塞/停滞） |
+| **P5 评审工作流** | ✅ 完成 | 评审实体（轮次 + 逐维度结论）、7 维度定义与检查清单、`ReviewService`、**结项门禁**、5 个评审 MCP 工具、任务编号 Key、按编号找任务、任务详情页评审面板、`guanfu review` 子命令（**CLI 已于 2026-11-29 移除**） |
+| **P6 结构与分支** | ✅ 完成 | 任务类型（需求/缺陷/优化）、编号按类型分前缀独立计数、~~绑定分支 + 分支守卫~~（v0.25 已作废）、类型与分支的 MCP/REST/CLI 面（CLI 面已随 CLI 于 2026-11-29 移除）、页面内联查看生成的文档、schema 补丁（老库补列） |
 | **P7 加固与补缺** | ✅ 完成 | 全仓审计（94 个 `.cs` + 15 个 `.razor`）后的修复与补缺：审批绑定操作 + 原子消费、`db_query` 三层只读、model-driven schema 升级、路径边界（分隔符 + 软链）、人工凭证门禁、限流与健康检查、Markdown URL scheme 白名单、任务依赖 / 分派 / 里程碑层级、事件与评审导出、SQLite 定时备份、批量审批、表级规则、任务归档、Git 进程健壮性、前端异常兜底与防重复提交 |
 
 ### P3~P6 新增界面
@@ -636,7 +662,7 @@ MCP 端点**不带**这个门槛 —— agent 走的就是它，它不能有裁�
 | `/projects/{id}/settings` | 仓库路径、git 远端、agent 启动命令、命令白名单、审批通知 webhook |
 | `/`（总览·项目页签） | 项目仪表盘：顶部全局汇总（项目 / 任务 / 进行中 / 待审 / 阻塞 / 停滞），下面每个项目一块 —— 进度、六个指标格、状态分布、近 8 周流速 |
 | `/mcp-tools` | MCP 工具开关：按分类（观复组 / 文档组 / 数据库组 / 通用组）逐个开关；关掉的工具从 `tools/list` 隐藏且调用被拒 |
-| `/connect` | 接入 agent：HTTP 与 stdio 两份可直接粘贴的配置（地址按实际访问地址算）、当前暴露工具数、典型流程 |
+| `/connect` | 接入 agent：按客户端（Claude Code / Codex / Cursor / ZCode / 通用 HTTP）给可直接粘贴的配置（地址按实际访问地址算；stdio 那份已随命令行于 2026-11-29 移除）、当前暴露工具数、典型流程 |
 | 看板页 | 里程碑筛选 + 里程碑增删 + 任务编号显示 |
 | 任务详情页 | 迭代版本归属、**「启动 agent」按钮**（拉起外部 CLI，输出落数据目录的 `runs/{taskId}/`）、**评审面板**（7 维度表格 + 轮次判定 + 历史轮次 + 开始评审）、**任务属性面板**（改类型 / 绑分支 / 显示仓库当前分支与就绪状态）、**文档就地查看**（产物按 Markdown 渲染、上传文档显示大纲与正文） |
 | 看板页 | 任务卡显示类型徽章（需求蓝 / 缺陷红 / 优化绿）与绑定分支；新建任务可选类型与分支 |
@@ -657,6 +683,8 @@ MCP 端点**不带**这个门槛 —— agent 走的就是它，它不能有裁�
 
 ## 9. 实现中踩到的坑（均已补回归测试）
 
+> 表里跟命令行（CLI、stdio 桥接）有关的条目是历史记录：CLI 已于 2026-11-29 整体移除，对应代码与回归测试随之删除。
+
 | 坑 | 症状 | 修法 |
 |---|---|---|
 | SQLite 不能对 `DateTimeOffset` 列 ORDER BY | 所有按时间排序的查询抛 `NotSupportedException` | 全局 `ConfigureConventions` 转 UTC `DateTime` 存储 |
@@ -675,7 +703,7 @@ MCP 端点**不带**这个门槛 —— agent 走的就是它，它不能有裁�
 | 工具开关存成「每个工具一行」 | 以后加新工具要写迁移脚本把它打开 | 只存「被显式改过的」，没记录的一律按开启处理 |
 | CLI 自己抄了一份 DTO | 字段会漏同步（`MilestoneId` 就漏过一次），改一处要改两处 | CLI 引用 Application，直接用应用层的 DTO |
 | CLI 自己抄了一份 JSON 选项 | 读的时候能读枚举、打印的时候写成 `0` | JSON 选项集中到 `CliJson` / `GuanfuClient`，读写用同一份 |
-| 导入也走 REST | 换机时服务还没起，导不进去；目标还不能是正在跑的 home | 导入是纯文件搬运，CLI 本地执行；导出才需要服务（要一致性快照） |
+| 导入也走 REST | 换机时服务还没起，导不进去；目标还不能是正在跑的 home | 导入是纯文件搬运，CLI 本地执行；导出才需要服务（要一致性快照）。**2026-11-29 起反过来**：CLI 移除后导入也走正在运行的服务（目标不能是正在跑的数据目录），换机直接拷数据目录 |
 | MCP 的 `tools/list` 是会话级 | 没法按项目返回不同工具清单 | 开关做成**观复级**；按项目管执行范围用项目配置里的命令白名单 |
 | 人嘴里的编号少个连字符 | 「req001」查不到库里的「REQ-001」，agent 以为任务不存在 | 编号归一化（只留字母数字、转小写）后精确匹配；查不到时把项目现有编号一并返回 |
 | 编号精确匹配放在 SQL 里 | 归一化是 C# 逻辑，EF 翻译不了直接抛异常 | 编号过滤挪到内存里做（项目内任务量很小） |
@@ -695,7 +723,7 @@ MCP 端点**不带**这个门槛 —— agent 走的就是它，它不能有裁�
 | REST API 零认证 | agent 自己批自己的审批；`ASPNETCORE_URLS=0.0.0.0` 时升级为远程命令执行 | 敏感端点要人工凭证（token 0600 + 固定时间比对） |
 | Markdown 链接只防裸 HTML | `[x](javascript:alert(1))` 原样输出 → 点一下就执行脚本 | `LinkUrlPolicy` scheme 白名单，`javascript:`/`data:` 等降级成纯文本 |
 | DTO 的位置记录给 `Guid` 加默认值 | `Guid WorkspaceId = default` → SDK 生成 JSON Schema 时默认值转不回 `Guid` → **整个服务起不来**，而单测全绿 | 别给值类型加默认值（或写 `Guid?`）；`McpToolContractTests` 加一条「每个工具的 Schema 都能生成」 |
-| CLI 的 multipart 走了 JSON 通道 | `guanfu doc upload` 把 `MultipartFormDataContent` 塞进 JSON 序列化 → 服务端收到一坨 JSON，上传必坏 | 用 `PostMultipartAsync`；端到端补一条 CLI 批量上传的断言 |
+| CLI 的 multipart 走了 JSON 通道 | `guanfu doc upload` 把 `MultipartFormDataContent` 塞进 JSON 序列化 → 服务端收到一坨 JSON，上传必坏 | 用 `PostMultipartAsync`；端到端补一条 CLI 批量上传的断言（CLI 与这条断言已随 CLI 于 2026-11-29 移除） |
 | 建议的工位路径用了规范化后的仓库根 | 给 agent 的命令里是 `/private/var/...`，人填的是 `/var/...` —— agent 敲了命令跟人看到的不是一个地方 | 命令与建议都用**人填的路径**，规范化后的根只用于比较 |
 | 比对工位时直接比路径字符串 | 登记的是 `/tmp/...`，git 报的是 `/private/tmp/...` —— 同一个工位被算成两个 | 比对前**归一化**（解软链），两边都用解析过的路径比 |
 | shell 白名单是命令串前缀 | `git` 一勾就放行 `git push --force`、`npm` 放行 `npm publish` | 白名单按**词**比较，条目可写子命令（`git status`） |
@@ -704,4 +732,4 @@ MCP 端点**不带**这个门槛 —— agent 走的就是它，它不能有裁�
 | 超时不杀 git 子进程 | 子进程继续持有 `.git/index.lock`，之后所有 git 命令报错 | 超时/取消都 `Kill(entireProcessTree: true)` |
 | Blazor await 期间不重绘，`disabled` 来不及生效 | 连点两次启动两个 agent 进程 | `SubmitLatch` 闩锁 —— Blazor 事件是**排队串行**处理的，标志复位挡不住已排队的点击 |
 | 布局加 `@rendermode` | 框架直接拒绝：`Body` 是 RenderFragment，跨渲染模式不可序列化 | 在 `App.razor` 给 `<Routes @rendermode="InteractiveServer" />` 标模式 |
-| MCP 桥接把非 JSON 写进 stdout | 服务端回 400/500 的 HTML 时污染 JSON-RPC 流，客户端解析失败 | 识别非 JSON → 转成 JSON-RPC error，error 的 `id` 沿用原请求 |
+| MCP 桥接把非 JSON 写进 stdout | 服务端回 400/500 的 HTML 时污染 JSON-RPC 流，客户端解析失败 | 识别非 JSON → 转成 JSON-RPC error，error 的 `id` 沿用原请求（桥接已随命令行于 2026-11-29 移除） |

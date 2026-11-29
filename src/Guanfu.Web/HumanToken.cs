@@ -14,7 +14,7 @@ namespace Guanfu.Web;
 /// </summary>
 public static class HumanTokenPolicy
 {
-    /// <summary>请求头名。给脚本 / CLI / Web UI 的服务端调用用。</summary>
+    /// <summary>请求头名。给脚本 / Web UI 的服务端调用用。</summary>
     public const string HeaderName = "X-Guanfu-Human-Token";
 
     /// <summary>
@@ -482,7 +482,7 @@ public sealed class HumanTokenStore
 /// 成员会话的权限口径。
 ///
 /// 人工凭证是 **owner 的万能钥匙**；但观复是一个团队用的 ——
-/// 成员各有各的账号。团队成员在自己电脑上用命令行（或脚本）时，
+/// 成员各有各的账号。团队成员在自己电脑上用脚本调接口时，
 /// 他们手里的是**自己的会话**，不是 owner 的钥匙 ——
 /// 所以敏感端点不能只认人工凭证。
 ///

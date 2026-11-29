@@ -6,10 +6,7 @@ namespace Guanfu.Application.Services;
 /// <summary>
 /// 工作区搬迁的纯文件操作。
 ///
-/// 导入只搬数据库快照与工作区文件，因此可以在服务启动前执行：
-/// 换机时服务还没起，直接本地搬完再设 数据目录 就行。
-///
-/// 放在应用层是刻意的：Infrastructure 的导出实现和 CLI 的本地导入共用同一份，
+/// 放在应用层是刻意的：Infrastructure 的导出与导入（界面上的工作区搬迁）共用同一份，
 /// 别写两遍。
 /// </summary>
 public static class WorkspaceArchiveFiles

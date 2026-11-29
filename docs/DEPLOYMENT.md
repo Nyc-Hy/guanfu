@@ -43,15 +43,18 @@
 # 产物：dist/guanfu-linux-x64-<日期>.tar.gz
 ```
 
-包里两个自包含二进制（**不需要装 .NET**）：
+包里是一个自包含的服务端（**不需要装 .NET**；命令行 `guanfu` 与 stdio 桥接已于 2026-11-29 移除）：
 
 ```
-bin/guanfu-server/   服务端（界面 + REST + /mcp）
-bin/guanfu-cli/      命令行与 stdio 桥接
-bin/guanfu           命令行入口（转发给上面那个）
+bin/guanfu-server/   服务端（界面 + REST + /mcp）：guanfu-server（Windows 是 guanfu-server.exe）
 deploy/              systemd 单元 / nginx 配置 / 环境变量示例
 README.md            交付说明
+VERSION
 ```
+
+直接运行 `./bin/guanfu-server/guanfu-server` 就起服务：没配监听地址（`--urls`、`ASPNETCORE_URLS`、
+`Kestrel:Endpoints`）时听 `http://127.0.0.1:5177`。有桌面时启动后会自动打开浏览器
+（加 `--no-open` 不开；Linux 上没有 `DISPLAY` / `WAYLAND_DISPLAY` 时不会去开）。服务器上常驻用下一节的 systemd。
 
 ### 2.2 放上去
 
@@ -86,8 +89,8 @@ GUANFU_HOME=/var/lib/guanfu
 Guanfu__AllowedHosts=guanfu.corp.internal          # 反代用的域名
 ```
 
-> **人工凭证**（owner 的钥匙）在启动横幅里打印，落在 `/var/lib/guanfu/.human-token`。
-> 丢了用 `guanfu token` 找回（同一个，重启不变）。
+> **人工凭证**（owner 的钥匙）在启动横幅里打印（`journalctl -u guanfu` 里能看到），落在 `/var/lib/guanfu/.human-token`。
+> 丢了就 `sudo cat /var/lib/guanfu/.human-token`（同一个，重启不变）。
 
 ---
 
@@ -141,12 +144,16 @@ Guanfu__AuditArchivePath=/var/lib/guanfu-audit/chain-head.txt
 - 第一个成员建成**管理员**：管理员能分配任务给别人、能代批（代批要写理由）、看得到全部。
 - 普通成员**只看得到自己的东西**（分派给自己的 + 自己认领的 + 还没分派的）。
 - 创建首位成员后，浏览器访问业务页面须登录，REST 请求须带成员会话或 owner 人工凭证。
-  MCP 使用 agent 凭证。CLI 用 `guanfu configure --url https://你的观复域名` 指定服务器，再用 `guanfu login` 保存独立的成员会话。部署人员也可显式用 owner 凭证操作 REST。
+  MCP 使用 agent 凭证：请求头 `X-Guanfu-Token`（或 `Authorization: Bearer`）。客户端配置在「接入 agent」页
+  按客户端复制（Claude Code / Codex / Cursor / ZCode / 其它 HTTP 客户端），把凭证位换成那把 token；
+  只支持 stdio 的客户端不在支持范围内。部署人员也可显式用 owner 凭证操作 REST（`X-Guanfu-Human-Token`）。
+- 刚装好、还没建成员也没发凭证时是**单人形态**：只有从服务器本机直接发出、且不带 `Origin` 的 `/mcp` 调用
+  能免凭证（经反代进来的不算，所以内网里别人连不上）。建首位成员、发第一把凭证之后就是团队形态，`/mcp` 必须带凭证。
 - 交付包只有在包内所有来源任务都可见时才会出现在普通成员的清单中。旧包缺少来源记录，
   由管理员或 owner 管理。管理员签发的有效分享链接可以直接下载。
 
-部署验收用两个项目和独立的开发、项管账号。开发机先在 HTTP 和 stdio 两种接入方式下读取任务，
-确认另一项目的任务和文档受限，再用 CLI 上报本地报告。项管在自己的浏览器验收版本、打包和下载。
+部署验收用两个项目和独立的开发、项管账号。开发机用 HTTP 接入读取任务，
+确认另一项目的任务和文档受限，再上报本地报告（开发机与观复同机时可直接给本地路径 `localPath`，否则把内容放进参数）。项管在自己的浏览器验收版本、打包和下载。
 停用开发账号后检验旧会话和 agent 凭证，最后把备份导入新数据目录，重启并重新下载交付包。
 本地自动化覆盖同一流程（`tests/e2e/team_e2e.py`）。
 
@@ -156,22 +163,39 @@ Guanfu__AuditArchivePath=/var/lib/guanfu-audit/chain-head.txt
 
 | 什么 | 在哪 | 怎么备 |
 |---|---|---|
-| 库 + 文档 + 交付包 + 密钥 + 运行日志 | 数据目录 | `guanfu workspace export <目录>` |
+| 库 + 文档 + 交付包 + 密钥 + 运行日志 | 数据目录 | 「工作区」页导出，或 `POST /api/workspace/export`（都要人工凭证）；换机也可以停服务后把整个数据目录拷走 |
 | 审计链头 | `Guanfu__AuditArchivePath` | 单独备 |
 | 配置 | `/etc/guanfu/env` | 手动 |
 
 观复自己也会定时备份数据库（写在数据目录的 `backups/`），但那只是兜底 ——
 **换机前请显式 export 一次**。
 
-导出必须走服务（库要用 SQLite 的 `VACUUM INTO` 做一致性快照，边跑边复制会拿到撕裂的页）。
+导出必须走服务（库要用 SQLite 的 `VACUUM INTO` 做一致性快照，边跑边复制会拿到撕裂的页）——
+在「工作区」页点导出，或者：
+
+```bash
+# 导出目录由服务进程写入：放在数据目录之外、服务用户可写的地方
+sudo mkdir -p /var/lib/guanfu-backup && sudo chown guanfu:guanfu /var/lib/guanfu-backup
+curl -fsS -X POST http://127.0.0.1:5177/api/workspace/export \
+  -H "X-Guanfu-Human-Token: $(sudo cat /var/lib/guanfu/.human-token)" \
+  -H "Content-Type: application/json" \
+  -d '{"targetDirectory":"/var/lib/guanfu-backup/manual"}'
+```
+
+systemd 单元开了 `ProtectSystem=strict` 与 `PrivateTmp=true`：导出目录要像审计归档目录那样加进单元的
+`ReadWritePaths`（这里是 `ReadWritePaths=-/var/lib/guanfu-backup`），也别选 `/tmp` ——
+那是服务自己的私有 `/tmp`，你在服务器上看不到。
 
 ---
 
 ## 六、升级
 
 ```bash
-# 1. 备份
-guanfu workspace export /tmp/guanfu-backup-$(date +%Y%m%d) --token "$(guanfu token)"
+# 1. 备份（服务还开着时导出，要人工凭证；目录先建好并加进 ReadWritePaths，见「五、备份」）
+TOKEN="$(sudo cat /var/lib/guanfu/.human-token)"
+curl -fsS -X POST http://127.0.0.1:5177/api/workspace/export \
+  -H "X-Guanfu-Human-Token: $TOKEN" -H "Content-Type: application/json" \
+  -d "{\"targetDirectory\":\"/var/lib/guanfu-backup/$(date +%Y%m%d)\"}" -o /dev/null
 
 # 2. 停
 sudo systemctl stop guanfu
@@ -187,8 +211,9 @@ journalctl -u guanfu -f
 **库结构自动升级**：观复启动时按模型补齐缺的表与列（`SchemaUpgrader`），
 不用手动跑迁移，也不会写手写清单。
 
-回滚：把旧二进制放回去 + 从备份 import（注意：备份 import 会覆盖库，
-先确认你要回退到哪个时间点）。
+回滚：把旧二进制放回去 + 换回备份里的数据。备份（导出目录）可以直接当数据目录用：
+停服务，把 `GUANFU_HOME` 指到它（或把它拷回原数据目录的位置）再起。
+注意这等于用备份覆盖现在的库，先确认你要回退到哪个时间点。
 
 ---
 
@@ -199,6 +224,8 @@ journalctl -u guanfu -f
 | 打开页面提示要人工凭证 | 远程访问 | 走反代；本机直接开就自动认 |
 | 反代后 400 / 打不开 | Host 头不在 `AllowedHosts` | 加上域名（可带端口） |
 | agent 连不上 `/mcp` | 服务地址、反代或凭证配置有误 | 查 nginx 配置与 `X-Guanfu-Token` |
+| 只支持 stdio 的客户端接不上 | 没有 stdio 桥接了（命令行已于 2026-11-29 移除） | 换能直连 HTTP 的客户端；配置在「接入 agent」页按客户端复制 |
+| agent 说「按本地路径收文件只在本机可用」 | agent 不在运行观复的那台机器上（或经过了反代） | 远程 agent 把文件内容放进 `content` / `contentBase64`；按路径收只给同一台机器上的直连调用 |
 | 看不到别人的活 | 你是普通成员 | 这是隔离规则；管理员看得到全部 |
 | 审批批不了别人的单子 | 同上 | 管理员可代批（要写理由） |
 | 审计里没有「谁的人」 | 凭证没绑成员 | 重签一把并绑定 |
