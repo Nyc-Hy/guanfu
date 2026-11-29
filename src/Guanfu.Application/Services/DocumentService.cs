@@ -149,7 +149,7 @@ public sealed class DocumentService(
     }
 
     /// <summary>
-    /// 从文件名猜文档类别。界面、REST、CLI 共用这一份 ——
+    /// 从文件名猜文档类别。界面、REST、MCP 共用这一份 ——
     /// 分类是给人看的标签，各处自己写一套就会互相打架。
     /// </summary>
     public static string GuessKind(string fileName) => Path.GetFileName(fileName).ToLowerInvariant() switch
@@ -217,7 +217,7 @@ public sealed class DocumentService(
             SizeBytes = stored.SizeBytes,
             ContentType = GuessContentType(safeName),
             Format = format,
-            // 没指定类别就按文件名猜 —— 界面、REST、MCP、CLI 共用这一份，
+            // 没指定类别就按文件名猜 —— 界面、REST、MCP 共用这一份，
             // 不然同一份文档从哪进来就带着不同的类别
             Kind = string.IsNullOrWhiteSpace(kind) ? GuessKind(safeName) : kind.Trim(),
             UploadedAt = clock.UtcNow

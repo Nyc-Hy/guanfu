@@ -3,6 +3,8 @@
 @inject NavigationManager Nav
 @inject IMcpToolService Tools
 @inject IAgentSessionService Sessions
+@inject ICredentialService Credentials
+@inject IToolAuditService Audit
 @inject IJSRuntime JS
 
 <PageTitle>接入 agent · 观复</PageTitle>
@@ -11,8 +13,8 @@
     <div>
         <h1>接入 agent</h1>
         <p class="wb-muted">
-            观复通过 MCP 工具对外提供服务。agent 自己领任务、回写计划与测试结果，
-            写操作走审批——观复本身不提供 AI。
+            一段配置贴进你的 agent 客户端，它就能从观复领活、回写进度和产出。
+            观复自己不调模型 —— 智能在 agent 那边，这里只管把工具递过去。
         </p>
     </div>
 </div>
@@ -21,91 +23,102 @@
     <div class="wb-detail-main">
         <section class="wb-panel">
             <div class="wb-card-head">
-                <h3>HTTP 客户端（推荐）</h3>
-                <span class="wb-chip">MCP Streamable HTTP</span>
+                <h3>复制配置</h3>
+                <span class="wb-chip">@EnabledCount / @ToolCount 个工具开着</span>
             </div>
-            <p class="wb-muted">Claude Code / Codex 等较新的客户端直接连这个地址。</p>
-            <p class="wb-hint">
-                <code>&lt;凭证&gt;</code> 那格要填真的凭证 ——
-                去「访问凭证」页签给这个 agent 签一把，把明文填进去。
-                团队部署时每个 agent 一把，只看它该看的项目。
-            </p>
-            <pre class="wb-doc-code">@HttpConfig</pre>
+
+            <div class="wb-field-row">
+                <label class="wb-label" for="connect-client">客户端</label>
+                <select id="connect-client" class="wb-input" value="@SelectedClient" @onchange="OnClientChanged">
+                    @foreach (var (key, label) in McpConnectInfo.Clients)
+                    {
+                        <option value="@key">@label</option>
+                    }
+                </select>
+            </div>
+
+            <p class="wb-hint">@Snippet.Where</p>
+
+            @if (NeedsCredential)
+            {
+                <p class="wb-hint">
+                    <code>&lt;凭证&gt;</code> 那格要填真的凭证 ——
+                    去「访问凭证」页签给这个 agent 签一把，把明文填进去。
+                </p>
+            }
+            else
+            {
+                <p class="wb-hint">
+                    观复现在没有在用的凭证：本机单人用，agent 直接连，不用钥匙。
+                    贴进去之后重开一次客户端会话。
+                </p>
+            }
+
+            <pre class="wb-doc-code">@Snippet.Text</pre>
             <div class="wb-form-row">
-                <button class="wb-btn" @onclick="() => CopyAsync(HttpConfig)">复制</button>
+                <button class="wb-btn" @onclick="() => CopyAsync(Snippet.Text)">复制</button>
                 <span class="wb-muted">端点：<code>@McpEndpoint</code></span>
             </div>
         </section>
 
         @* 人复制完配置，接下来一定是问「接上了没有」——
-           这里给个心跳：最近一次 agent 有动静是什么时候。 *@
+           这里给个心跳：agent 有没有真的调过工具。 *@
         <section class="wb-panel">
             <div class="wb-card-head">
                 <h3>接上了吗</h3>
-                @if (RecentSessions.Count > 0)
+                @if (HasActivity)
                 {
-                    <span class="wb-chip wb-chip-ok">有 agent 活动</span>
+                    <span class="wb-chip wb-chip-ok">有 agent 在用</span>
                 }
             </div>
-            @if (RecentSessions.Count == 0)
+            @if (!HasActivity)
             {
                 <p class="wb-muted">
-                    还没有 agent 连上来过。把上面的配置复制到客户端，在那边问一句
-                    「观复里有哪些项目？」试试 —— 有没有连上，看这里的动静和
+                    还没有 agent 调过观复的工具。把上面的配置贴进客户端，在那边问一句
+                    「看看观复里有哪些任务」试试 —— 有没有连上，看这里和
                     <a href="/audit">工具调用记录</a>页就清楚了。
                 </p>
             }
             else
             {
-                <ul class="wb-doc-list">
-                    @foreach (var session in RecentSessions)
-                    {
-                        <li>
-                            <span class="wb-chip">@session.AgentId</span>
-                            在 @session.ProjectName@(session.TaskKey is null ? "" : $" · {session.TaskKey}")
-                            · 最后有动静 @Ago(session.LastSeenAt)
-                        </li>
-                    }
-                </ul>
+                @if (RecentSessions.Count > 0)
+                {
+                    <ul class="wb-doc-list">
+                        @foreach (var session in RecentSessions)
+                        {
+                            <li>
+                                <span class="wb-chip">@session.AgentId</span>
+                                在 @session.ProjectName@(session.TaskKey is null ? "" : $" · {session.TaskKey}")
+                                · 最后有动静 <span title="@Absolute(session.LastSeenAt)">@Ago(session.LastSeenAt)</span>
+                            </li>
+                        }
+                    </ul>
+                }
+                @if (RecentCalls.Count > 0)
+                {
+                    <p class="wb-muted">
+                        最近一次调用：@UiText.Tool(RecentCalls[0].ToolName)
+                        · <span title="@Absolute(RecentCalls[0].CreatedAt)">@Ago(RecentCalls[0].CreatedAt)</span>
+                    </p>
+                }
                 <p class="wb-hint">
-                    这里只显示最近 @RecentSessions.Count 条。完整的调用记录在
+                    这里只显示最近几条。完整的调用记录在
                     <a href="/audit">工具调用记录</a>页。
                 </p>
             }
         </section>
 
         <section class="wb-panel">
-            <div class="wb-card-head">
-                <h3>stdio 客户端</h3>
-                <span class="wb-chip">guanfu mcp 桥接</span>
-            </div>
-            <p class="wb-muted">
-                只支持 stdio 的客户端走这个桥接：<code>guanfu</code> 把 stdio 的 JSON-RPC
-                转发到观复的 <code>/mcp</code> 端点。智能仍在外部进程里，桥接只负责连通。
-            </p>
-            <pre class="wb-doc-code">@StdioConfig</pre>
-            <div class="wb-form-row">
-                <button class="wb-btn" @onclick="() => CopyAsync(StdioConfig)">复制</button>
-                <span class="wb-muted">
-                    开发时可直接用 <code>dotnet run --project src/Guanfu.Cli -- mcp</code>
-                </span>
-            </div>
-        </section>
-
-        <section class="wb-panel">
             <h3>典型流程</h3>
             <ol class="wb-doc-list">
-                <li>领一个任务（带租约，别人抢不走）</li>
+                <li>领一个任务（带租约）</li>
                 <li>一次取回全部上下文：文档、计划、产物、流水、允许的状态迁移</li>
                 <li>回写需求理解与开发计划</li>
-                <li>在开发机用 Codex 读写代码、跑测试、操作 Git</li>
+                <li>在本机读写代码、跑测试、操作 Git</li>
                 <li>回写单元测试结果</li>
+                <li>登记报告与脚本：可以直接给本地文件的路径，观复与你在同一台机器上时它会自己读</li>
                 <li>推进状态；非法迁移会带出当前允许的列表</li>
-                <li>分工评审，登记需求对照、变更、测试和复验证据，导出 HTML</li>
             </ol>
-            <p class="wb-hint">
-                数据库写入按项目表规则审批。报告和脚本可通过本机 CLI 上传。
-            </p>
             <details>
                 <summary class="wb-muted">对应的工具名（agent 按这些名字调用）</summary>
                 <ul class="wb-doc-list wb-muted">
@@ -113,27 +126,15 @@
                     <li><code>guanfu_get_context</code></li>
                     <li><code>guanfu_set_plan</code></li>
                     <li><code>guanfu_report_test_result</code></li>
+                    <li><code>guanfu_add_artifact</code>（带 <code>localPath</code>）</li>
+                    <li><code>doc_upload</code>（带 <code>localPaths</code>）</li>
                     <li><code>guanfu_update_status</code></li>
-                    <li><code>guanfu_add_artifact</code></li>
-                    <li><code>guanfu_record_review_evidence</code></li>
-                    <li><code>guanfu_export_review</code></li>
-                    <li><code>db_execute</code></li>
                 </ul>
             </details>
         </section>
     </div>
 
     <aside class="wb-detail-side">
-        <section class="wb-panel">
-            <div class="wb-card-head">
-                <h3>当前暴露</h3>
-                <span class="wb-chip">@EnabledCount / @ToolCount</span>
-            </div>
-            <p class="wb-muted">工具开启</p>
-            <a class="wb-btn" href="/mcp-tools">管理工具开关</a>
-            <p class="wb-hint">关掉的工具不出现在 tools/list 里，agent 看不到也不会去调。</p>
-        </section>
-
         <section class="wb-panel">
             <h3>分类</h3>
             <ul class="wb-timeline">
@@ -147,6 +148,7 @@
                     </li>
                 }
             </ul>
+            <p class="wb-hint">工具可以在 <a href="/mcp-tools">工具开关</a>里关掉 —— 关掉的不出现在工具清单里，agent 看不到也不会去调。</p>
         </section>
 
         @if (!string.IsNullOrWhiteSpace(Copied))
@@ -159,36 +161,61 @@
 @code {
     private IReadOnlyList<McpToolInfo> Items { get; set; } = [];
     private IReadOnlyList<AgentSessionDto> RecentSessions { get; set; } = [];
+    private IReadOnlyList<ToolAuditDto> RecentCalls { get; set; } = [];
+
+    /// <summary>选中的客户端（<see cref="McpConnectInfo.Clients"/> 里的键）。</summary>
+    private string SelectedClient { get; set; } = McpConnectInfo.Clients[0].Key;
+
+    /// <summary>这个观复有没有在用的凭证 —— 有就得在配置里留 <凭证> 的位置。</summary>
+    private bool NeedsCredential { get; set; }
+
     private string? Copied { get; set; }
 
     private int ToolCount => Items.Count;
+
     private int EnabledCount => Items.Count(t => t.Enabled);
 
     private IEnumerable<IGrouping<string, McpToolInfo>> ToolsByCategory =>
         Items.GroupBy(t => t.Category);
+
+    private bool HasActivity => RecentSessions.Count > 0 || RecentCalls.Count > 0;
 
     /// <summary>用当前访问地址拼出端点，复制出来的配置直接能用。</summary>
     private string BaseUrl => Nav.BaseUri.TrimEnd('/');
 
     private string McpEndpoint => $"{BaseUrl}/mcp";
 
-    private string HttpConfig => McpConnectInfo.HttpConfig(BaseUrl);
-
-    private string StdioConfig => McpConnectInfo.StdioConfig(BaseUrl);
+    private ConnectSnippet Snippet => McpConnectInfo.ForClient(
+        SelectedClient,
+        BaseUrl,
+        NeedsCredential ? "<凭证>" : null);
 
     protected override async Task OnInitializedAsync()
     {
         Items = await Tools.ListAsync();
 
-        // 心跳拿不到不算失败 —— 这一段只是给人看「连上没有」。
         try
         {
-            RecentSessions = await Sessions.ListRecentAsync();
+            // 与 /mcp 的门禁同一个判定：看的是「没有**还在生效**的凭证」，不是「从没发过」。
+            // 数历史清单的话，试用过又吊销的人会被页面告知要凭证、门禁却已经放行 —— 两边打架。
+            NeedsCredential = await Credentials.HasLiveAsync();
+
+            // 「接上了」看两处：绑过会话的 agent 有会话记录；没绑会话、直接带项目调工具的
+            // agent 只在工具调用记录里留痕。只看会话，会把已经在干活的 agent 说成「没连上」。
+            RecentSessions = await Sessions.ListRecentAsync(limit: 5);
+            RecentCalls = await Audit.ListAsync(limit: 5);
         }
         catch (Exception)
         {
+            // 心跳拿不到不算失败 —— 这一段只是给人看「连上没有」。
             RecentSessions = [];
+            RecentCalls = [];
         }
+    }
+
+    private void OnClientChanged(ChangeEventArgs e)
+    {
+        SelectedClient = e.Value?.ToString() ?? McpConnectInfo.Clients[0].Key;
     }
 
     /// <summary>相对时间，后面带绝对时间（悬停能看）。</summary>
@@ -213,6 +240,9 @@
 
         return $"{(int)delta.TotalDays} 天前";
     }
+
+    private static string Absolute(DateTimeOffset time) =>
+        time.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
 
     private async Task CopyAsync(string text)
     {

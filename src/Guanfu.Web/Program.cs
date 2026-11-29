@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.Options;
 using Guanfu.Application;
+using Guanfu.Application.Contracts;
 using Guanfu.Application.Services;
 using Guanfu.Infrastructure;
 using Guanfu.Mcp;
@@ -17,6 +18,16 @@ using Guanfu.Web.Components;
 using IpNetwork = Microsoft.AspNetCore.HttpOverrides.IPNetwork;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// 没人指定监听地址（--urls / ASPNETCORE_URLS / Kestrel:Endpoints 都没配）时默认只听本机：
+// 观复是给人装在自己电脑上用的，双击 guanfu-server 就该在文档写的那个地址上起来。
+// 以前这里没有默认值 —— 直接跑发布包会落到 Kestrel 的 5000 端口，
+// 文档里却处处写着 5177。显式配了就按配的来（内网反代、systemd 模板走那条路）。
+if (string.IsNullOrWhiteSpace(builder.Configuration["urls"]) &&
+    !builder.Configuration.GetSection("Kestrel").GetChildren().Any())
+{
+    builder.WebHost.UseUrls(LocalDefaults.BaseUrl);
+}
 
 // 限流参数：宽松但存在。300 次/分钟/IP —— agent 的正常用量远低于这个数，
 // 但足够挡住「脚本无限打审批裁决接口」这种噪声。
@@ -67,10 +78,13 @@ builder.Services.AddCascadingAuthenticationState();
 builder.Services.AddSingleton<CurrentMemberScope>();
 builder.Services.AddSingleton<ICurrentMemberScope>(sp => sp.GetRequiredService<CurrentMemberScope>());
 builder.Services.AddScoped<MemberIdentityResolver>();
+// 按本地路径收文件（doc_upload 的 localPaths / guanfu_add_artifact 的 localPath）：
+// 只认从本机直接发出来的调用。
+builder.Services.AddSingleton<ILocalFileAccess, LocalFileAccess>();
 builder.Services.AddScoped<CircuitHandler, MemberCircuitHandler>();
 
 // 枚举一律输出成字符串（"DocsReady" 而不是 1），
-// agent 与 CLI 读到的字段才有意义
+// agent 读到的字段才有意义
 builder.Services.ConfigureHttpJsonOptions(options =>
 {
     options.SerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
@@ -175,7 +189,7 @@ if (!app.Environment.IsDevelopment())
 
 // 跨站 / DNS rebinding 防护：/api 写方法的 Origin 必须与 Host 同源；
 // Host 头必须在允许清单里（默认回环，Guanfu:AllowedHosts 可覆盖）。
-// CLI / MCP 不带 Origin 头，用 localhost 连接不受影响。
+// MCP 客户端 / 脚本不带 Origin 头，用 localhost 连接不受影响。
 app.UseMiddleware<OriginHostGuardMiddleware>(OriginHostAllowedHosts.Read(builder.Configuration));
 
 app.UseRateLimiter();
@@ -244,7 +258,25 @@ using (var scope = app.Services.CreateScope())
         .InitializeAsync(processStartedAt);
 }
 
-// 启动横幅：人工 token 必须让人看得见 —— 敏感端点的钥匙不能只躺在文件里。
+// 两件事要等库起来才能问：是不是单人形态（没建过成员、没有还在生效的凭证），
+// 是不是第一次用（一个项目都没有）—— 横幅怎么说、浏览器开哪一页，都看它们。
+bool solo;
+bool firstRun;
+using (var scope = app.Services.CreateScope())
+{
+    solo = !await scope.ServiceProvider.GetRequiredService<MemberIdentityResolver>().HasMembersAsync()
+        && !await scope.ServiceProvider.GetRequiredService<ICredentialService>().HasLiveAsync();
+
+    firstRun = (await scope.ServiceProvider.GetRequiredService<IProjectService>().ListAsync()).Count == 0;
+}
+
+// 启动后自动打开界面：装完双击 guanfu-server 就该看到界面，不用再学「去哪访问」。
+// 三种情况不开：带了 --no-open；没有桌面（SSH / 容器 / systemd）；
+// 监听地址里没有本机能打开的（内网部署，人的浏览器不在那台机器上）。
+var openBrowser = !args.Contains("--no-open") && HasDesktop();
+
+// 启动横幅：人工凭证必须让人看得见 —— 敏感操作（打包 / 导出 / 审批 / 启动 agent …）
+// 要你点头时，界面会请你粘贴它，它不能只躺在文件里。
 // 监听地址从 IServer.Addresses 取（绑定之后的真实地址），不硬编码。
 var humanTokens = app.Services.GetRequiredService<HumanTokenAccessor>();
 
@@ -267,7 +299,9 @@ app.Lifetime.ApplicationStarted.Register(() =>
 
     foreach (var address in addresses)
     {
-        lines.Add($"  监听地址：{address}");
+        lines.Add(solo
+            ? $"  界面：{address}    （本机单人用，不用登录）"
+            : $"  监听地址：{address}");
 
         if (!IsLoopbackAddress(address))
         {
@@ -280,13 +314,31 @@ app.Lifetime.ApplicationStarted.Register(() =>
         }
     }
 
-    lines.Add($"  人工 token：{humanTokens.Token}");
+    if (solo)
+    {
+        lines.Add("  接 agent：界面里的「接入 agent」页，复制配置贴进客户端");
+    }
+
+    lines.Add(solo
+        ? $"  人工凭证：{humanTokens.Token}    （打包 / 导出这类操作要你点头时，粘贴它）"
+        : $"  人工 token：{humanTokens.Token}");
     lines.Add($"    请求头：{HumanTokenPolicy.HeaderName}: {humanTokens.Token}");
     lines.Add($"    或 Cookie：{HumanTokenPolicy.CookieName}={humanTokens.Token}");
     lines.Add("======================================================");
     lines.Add(string.Empty);
 
     Console.WriteLine(string.Join(Environment.NewLine, lines));
+
+    // 本机回环地址里挑一个（绑在所有网卡上时换成 127.0.0.1）；第一次用落到上手清单
+    var page = addresses.Select(LocalPageBase).FirstOrDefault(p => p is not null);
+
+    if (openBrowser && page is { } local)
+    {
+        var target = firstRun ? local + "/start" : local + "/";
+        Console.WriteLine($"正在打开界面：{target}（没弹出来就手动访问）");
+        Console.WriteLine();
+        OpenBrowser(target);
+    }
 });
 
 app.Run();
@@ -327,6 +379,45 @@ static bool IsLoopbackAddress(string address)
     // IPv6 的 Host 带方括号：[::1] → ::1
     var host = uri.Host.Trim('[', ']');
     return IPAddress.TryParse(host, out var ip) && HumanTokenPolicy.IsLoopback(ip);
+}
+
+// 有没有桌面可开浏览器。Linux 上看 DISPLAY / WAYLAND_DISPLAY ——
+// SSH、容器、systemd 里都没有；Windows 与 macOS 的交互会话默认有（真开不出来时下面自己兜住）。
+static bool HasDesktop() =>
+    !OperatingSystem.IsLinux()
+    || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY"))
+    || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
+
+// 监听地址 → 浏览器打得开的本机地址。绑在所有网卡上（0.0.0.0 / [::]）时换成 127.0.0.1；
+// 明确绑在某个内网地址上的不算 —— 人的浏览器不一定在那台机器上。
+static string? LocalPageBase(string address)
+{
+    if (IsLoopbackAddress(address))
+    {
+        return address.TrimEnd('/');
+    }
+
+    if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) || uri.Port <= 0)
+    {
+        return null;
+    }
+
+    return uri.Host is "0.0.0.0" or "[::]" or "+"
+        ? $"{uri.Scheme}://127.0.0.1:{uri.Port}"
+        : null;
+}
+
+// 用系统默认浏览器打开。开不出来不算启动失败 —— 地址已经打在横幅里了。
+static void OpenBrowser(string url)
+{
+    try
+    {
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+    }
+    catch (Exception)
+    {
+        // 没有默认浏览器 / 会话不让开：人照着横幅里的地址自己打开
+    }
 }
 
 /// <summary>供集成测试引用的入口标记。</summary>

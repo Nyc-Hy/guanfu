@@ -1,5 +1,6 @@
 @page "/login"
 @layout Guanfu.Web.Components.Layout.LoginLayout
+@inject MemberIdentityResolver Members
 
 <PageTitle>登录 · 观复</PageTitle>
 
@@ -7,25 +8,46 @@
     <h1>登录观复</h1>
 </div>
 
-<form id="wb-login" class="wb-panel" method="post" data-return-url="@ReturnUrl">
-    <div class="wb-field-row">
-        <label class="wb-label" for="login-user">用户名</label>
-        <input id="login-user" name="userName" autocomplete="username" required />
-    </div>
+@if (!HasMembers)
+{
+    @* 没建过账号就没东西可登：单人形态在运行观复的那台电脑上打开，本来就不用登录。
+       摆一个永远登不进去的表单，只会让人以为装错了。 *@
+    <section class="wb-panel">
+        <p>这个观复还没有账号 —— 在运行它的那台电脑上打开，不用登录。</p>
+        <div class="wb-form-row wb-mt-3">
+            <a class="wb-btn wb-btn-primary" href="/">进总览</a>
+        </div>
+    </section>
+}
+else
+{
+    <form id="wb-login" class="wb-panel" method="post" data-return-url="@ReturnUrl">
+        <div class="wb-field-row">
+            <label class="wb-label" for="login-user">用户名</label>
+            <input id="login-user" name="userName" autocomplete="username" required />
+        </div>
 
-    <div class="wb-field-row">
-        <label class="wb-label" for="login-pass">密码</label>
-        <input id="login-pass" name="password" type="password" autocomplete="current-password" required />
-    </div>
+        <div class="wb-field-row">
+            <label class="wb-label" for="login-pass">密码</label>
+            <input id="login-pass" name="password" type="password" autocomplete="current-password" required />
+        </div>
 
-    <p class="wb-error" role="alert" hidden></p>
+        <p class="wb-error" role="alert" hidden></p>
 
-    <div class="wb-form-row wb-mt-3">
-        <button type="submit" class="wb-btn wb-btn-primary">登录</button>
-    </div>
-</form>
+        <div class="wb-form-row wb-mt-3">
+            <button type="submit" class="wb-btn wb-btn-primary">登录</button>
+        </div>
+    </form>
+}
 
 @code {
     [SupplyParameterFromQuery(Name = "returnUrl")]
     private string? ReturnUrl { get; set; }
+
+    private bool HasMembers { get; set; } = true;
+
+    protected override async Task OnInitializedAsync()
+    {
+        HasMembers = await Members.HasMembersAsync();
+    }
 }

@@ -35,7 +35,8 @@ def start_server(dotnet: str, root: str, home: str, port: int) -> subprocess.Pop
     # dotnet run 会再 fork 一个子进程，杀父进程杀不掉真在干活的那个。
     dll = os.path.join(root, "src/Guanfu.Web/bin/Debug/net8.0/Guanfu.Web.dll")
     proc = subprocess.Popen(
-        [dotnet, dll, "--urls", f"http://127.0.0.1:{port}"],
+        # --no-open：服务端启动后会自己开浏览器，验收时不要弹
+        [dotnet, dll, "--urls", f"http://127.0.0.1:{port}", "--no-open"],
         env=env,
         cwd=os.path.join(root, "src/Guanfu.Web"),
         stdout=subprocess.DEVNULL,

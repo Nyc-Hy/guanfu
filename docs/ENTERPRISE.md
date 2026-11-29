@@ -10,7 +10,7 @@
 ./tests/verify.sh
 ```
 
-它会依次做三件事并给总账：编译（0 警告）→ 单元测试 → 端到端（八条链路）。
+它会依次做三件事并给总账：编译（0 警告）→ 单元测试 → 端到端（七条链路）。
 条数每次都在变 —— **以这次运行的输出为准**，别照抄文档里的旧数字。
 端到端自己起临时观复、跑完即收，不留状态。
 
@@ -29,7 +29,7 @@
 3. **留下数据库调用的记录** —— SQL 原文、目标库、目标表、影响行数、审批人。
 
 观复**不提供 AI 服务** —— 不调模型、不跑 agent、不生成需求理解与开发计划。
-智能动作发生在外部 agent 进程里，它们通过 MCP 工具与 CLI 驱动观复的状态流转。
+智能动作发生在外部 agent 进程里，它们通过 MCP 工具驱动观复的状态流转（命令行已于 2026-11-29 移除）。
 
 数据库写入按项目表规则审批。开发机上的 Codex 使用本机工作区完成代码、测试和 Git 操作。
 
@@ -97,7 +97,7 @@ Secret）、跨库（`OtherDb.dbo.T`）、`INSERT … EXEC` 一律判「认不�
 |---|---|
 | 能力 | 裁决审批、改项目配置、存数据库密码、启动 agent、工作区搬迁、**新建项目** —— 没凭证直接 401 |
 | 落地 | `src/Guanfu.Web/HumanTokenMiddleware.cs` + `HumanTokenPolicy.IsSensitiveEndpoint`（端点级规则表）<br>token 落在数据目录的 `.human-token`（0600），启动横幅打印 |
-| 自动化证据 | 端到端 **E2**（CLI 不带凭证改项目配置 → 退出码 2 + `HTTP 401`）<br>单测 `HumanTokenTests`（47）、`EndpointClassificationTests`（6） |
+| 自动化证据 | 端到端 **D12**（不带人工凭证打包交付 → `HTTP 401`；团队形态下未登录访问业务接口 → 401）。原先这里引的 E2（CLI 不带凭证改项目配置）属于已删除的链路 E<br>单测 `HumanTokenTests`（47）、`EndpointClassificationTests`（6） |
 
 `EndpointClassificationTests` 会枚举所有 `/api` 写端点，断言该要人工凭证的要、读端点别误伤 ——
 **新增敏感端点漏一条规则 = 开一扇门**，所以这条由测试钉住。
@@ -120,7 +120,7 @@ Secret）、跨库（`OtherDb.dbo.T`）、`INSERT … EXEC` 一律判「认不�
 |---|---|
 | 能力 | **每次工具调用**逐条留痕（谁调的、哪个项目、哪个任务、用的哪条审批、结果如何）；写操作与数据库访问另记 SQL 原文与结果摘要；审计表只追加不修改；链头可归档到观复的数据目录**之外** |
 | 落地 | `src/Guanfu.Application/Services/ToolAuditService.cs`（append-only + 哈希链）<br>`src/Guanfu.Infrastructure/AuditChainArchiver.cs`（链头外部归档与对账）<br>写工具无论成功、失败、被策略拦下（`denied`）都记 |
-| 自动化证据 | 端到端 **D10**（`pending` / `success` / `denied` 三种结果都留痕，approvalId 与 callerId 都记上）<br>单测 `AuditChainTests`（链断点定位）、`AuditChainArchiveTests`（8：归档、删过查得出、改过查得出、路径在观复里面要拒）<br>CLI：`guanfu audit list --tool/--project/--task` |
+| 自动化证据 | 端到端 **D10**（`pending` / `success` / `denied` 三种结果都留痕，approvalId 与 callerId 都记上）<br>单测 `AuditChainTests`（链断点定位）、`AuditChainArchiveTests`（8：归档、删过查得出、改过查得出、路径在观复里面要拒）<br>查账：`/audit` 页按工具 / 项目 / 任务筛，或 `GET /api/audit?toolName=&projectId=&taskId=&limit=`（命令行的 `guanfu audit list` 已于 2026-11-29 移除） |
 
 ### H. 事件账本：机器可读，不是自由文本
 
@@ -128,7 +128,7 @@ Secret）、跨库（`OtherDb.dbo.T`）、`INSERT … EXEC` 一律判「认不�
 |---|---|
 | 能力 | 每条事件带固定 `EventType` + 结构化 JSON `Payload`；消费方按 EventType 判定，不去猜 `Note` |
 | 落地 | `src/Guanfu.Domain/Entities.cs`（`StatusEvent`）、`TaskEventTypes`（固定标识表） |
-| 自动化证据 | 单测 `EventLedgerContractTests`（2）<br>端到端 A：`guanfu task events --format markdown/csv/json` |
+| 自动化证据 | 单测 `EventLedgerContractTests`（2）<br>导出入口：MCP `guanfu_export_events`、REST `GET /api/tasks/{id}/export/events`。原先这里引的 `guanfu task events` 属于已移除的命令行（2026-11-29）；七条链路里没有专门验导出格式的断言 |
 
 ### H3. 团队部署：谁在操作必须是真的
 
@@ -137,6 +137,12 @@ Secret）、跨库（`OtherDb.dbo.T`）、`INSERT … EXEC` 一律判「认不�
 | 能力 | **凭证**在签发时就把身份绑上（成员名 / agent id）+ 可见范围；运行时带的只是那把钥匙。明文只显示一次，库里只存哈希。**`/mcp` 端点校验凭证**，任务、文档、产物及数据库工具按项目范围授权 |
 | 落地 | `src/Guanfu.Domain/Entities.cs`（`AccessCredential`）<br>`src/Guanfu.Application/Services/CredentialService.cs`（签发 / 校验 / 吊销）<br>`src/Guanfu.Web/CredentialMiddleware.cs`（`/mcp` 门禁）<br>`src/Guanfu.Web/Components/Pages/Credentials.razor`（「访问凭证」页签）<br>可见范围在 `ProjectScopeResolver.ResolveOrNullAsync` 统一卡 —— 所有带项目的工具都从那儿过 |
 | 自动化证据 | 单测 `CredentialServiceTests`（8：明文只给一次、错的换不到身份、吊销即失效、过期即失效、可见范围）<br>端到端 A：带错的凭证连不上 `/mcp` |
+
+**例外 —— 单人形态（2026-11-29）**：没建成员、也没有生效中凭证的部署，从本机直接发出（转发前后都是回环地址）
+且**不带 `Origin` 头**的 `/mcp` 请求免凭证，身份是本机这个人（全权）。四个条件缺一不可；
+发一把凭证或建一个成员就回到「必须带凭证」。请求带了 token 就只认 token（配错了照样 401）。
+落地在 `src/Guanfu.Web/CredentialMiddleware.cs`；端到端 A 开头验这条（不带钥匙能列工具、带错钥匙被拒），
+单测 `CredentialMiddlewareTests`。
 
 **还差的**：凭证是自己签发的，没有接 SSO / OIDC —— 「谁签发了这把钥匙」仍然靠人自己写备注。
 真要上企业，把签发那一步接到公司的身份系统上；观复这边只管「签发时绑谁」。
@@ -148,6 +154,14 @@ Secret）、跨库（`OtherDb.dbo.T`）、`INSERT … EXEC` 一律判「认不�
 | 能力 | agent 在观复够不着的时候把活干完了（网络不通 / 观复在维护 / 上一轮会话干的），报上来时给**实际发生时间**。账本上两个时间分开记：`OccurredAt`（什么时候发生）与 `CreatedAt`（观复什么时候知道的）；界面给补报的事件挂「补报」标记并摆出两个时间。**未来的时间不收**（还没发生的事不能补报），离谱的过去也拒 |
 | 落地 | `src/Guanfu.Domain/Entities.cs`（`StatusEvent.OccurredAt`）<br>`src/Guanfu.Application/Services/TaskService.cs`（`ResolveOccurredAt` / `OccurredAtIfBackdated`）<br>MCP `guanfu_set_plan` / `guanfu_add_artifact` / `guanfu_report_test_result` / `guanfu_post_event` 的 `occurredAt` 参数 |
 | 自动化证据 | 单测 `OfflineBackfillTests`（9：发生时间进事件与载荷、不补报时不挂标记、未来的时间被拒、离谱的过去被拒、产物与测试结果同样带发生时间）<br>端到端 A：补报带 `occurredAt` → 事件返回发生时间；给 2099 年的时间 → 被拒并说明原因 |
+
+### H4. 本地文件按路径收：命令行上报的替代（2026-11-29）
+
+| 项 | 内容 |
+|---|---|
+| 能力 | 调用方与观复在同一台机器上时，`guanfu_add_artifact` 收 `localPath`（本地文本文件的绝对路径，内容当产物正文）、`doc_upload` 收 `localPaths`（一组绝对路径，文件名取路径末尾）—— 内容不经过工具参数。相对路径拒收；单文件上限 30 MB；`doc_upload` 一个路径失败不牵连其它（进 `Failures`）。远程调用方拿不到这条路，得到明确报错，改传 `content` / `contentBase64` |
+| 落地 | `src/Guanfu.Mcp/ILocalFileAccess.cs`、`src/Guanfu.Web/LocalFileAccess.cs`（「本机直连」判定与单人形态免凭证共用一条：`HumanTokenAccessor.IsDirectLoopbackRequest`）<br>`src/Guanfu.Mcp/GuanfuMcpTools.cs`、`src/Guanfu.Mcp/DocumentMcpTools.cs` |
+| 自动化证据 | 端到端 **A**（单人形态下不带钥匙：`localPaths` 传文档、相对路径被拒并说清要绝对路径、`localPath` 登记产物）<br>端到端 **H**（带凭证的本机 agent 按路径上报报告；换成凭证未授权的项目被项目范围拦下）<br>单测 `LocalFileTests` |
 
 ### I. 流程控制：状态机 + 评审门禁
 
@@ -185,13 +199,18 @@ Secret）、跨库（`OtherDb.dbo.T`）、`INSERT … EXEC` 一律判「认不�
 | 落地 | `src/Guanfu.Mcp/`（`WriteToolResult`、`DbQueryToolResult`、`ExportToolResult` 等）<br>`McpToolContractTests` 逐个工具检查返回类型不是裸 `object` / 裸字符串 / 裸 bool |
 | 自动化证据 | 单测 `McpToolContractTests`（5）、`McpToolErrorTests`（7）、`McpToolTests`（9） |
 
-### M. 客户端兼容：stdio 桥接
+### M. 客户端兼容：stdio 桥接（2026-11-29 已移除）
+
+> **已移除（2026-11-29，单人形态）**：命令行（`src/Guanfu.Cli`）连同 stdio 桥接 `guanfu mcp` 整体删除。
+> 替代：MCP 只走 HTTP（Streamable HTTP），支持 Claude Code / Codex / Cursor / ZCode 与通用 HTTP 客户端，
+> `/connect` 页按客户端给配置；只支持 stdio 的客户端不在支持范围内。
+> 原来靠命令行「把本地文件交进去」的那条路，由 MCP 的 `localPath` / `localPaths` 取代（见 H4）。
 
 | 项 | 内容 |
 |---|---|
-| 能力 | 只支持 stdio 的 MCP 客户端通过 `guanfu mcp` 接进来；桥接的 stdout 只能是 JSON-RPC，日志一行都不许混进去 |
-| 落地 | `src/Guanfu.Cli/McpBridge.cs`（协议逻辑抽成纯函数 `McpBridgeProtocol` 才好单测）<br>并发模型：stdin 读取循环不阻塞在 HTTP 上；通知单独信道；请求并发处理；stdout 单一消费者串行输出 |
-| 自动化证据 | 端到端 **E3**（喂 initialize 与 tools/list，回包 id 对得上、58 个工具、工具名全用下划线）<br>单测 `McpBridgeProtocolTests`（11） |
+| 能力 | ~~只支持 stdio 的 MCP 客户端通过 `guanfu mcp` 接进来；桥接的 stdout 只能是 JSON-RPC，日志一行都不许混进去~~ **已移除** —— 没有 stdio 桥接了，只支持 HTTP 客户端 |
+| 落地 | ~~`src/Guanfu.Cli/McpBridge.cs`（协议逻辑抽成纯函数 `McpBridgeProtocol` 才好单测）<br>并发模型：stdin 读取循环不阻塞在 HTTP 上；通知单独信道；请求并发处理；stdout 单一消费者串行输出~~ **已随 `src/Guanfu.Cli` 删除** |
+| 自动化证据 | ~~端到端 **E3**（喂 initialize 与 tools/list，回包 id 对得上、58 个工具、工具名全用下划线）<br>单测 `McpBridgeProtocolTests`（11）~~ 链路 E 与该单测一并删除。现有证据：端到端 **A** 的单人形态（不带钥匙列工具、带错钥匙被拒）、端到端 **H** 的带凭证接入；工具名全用下划线由单测 `McpToolContractTests` 守着 |
 
 工具名一律用下划线（`guanfu_get_context`），不用点号 —— 部分 MCP 客户端不接受点号。
 
@@ -199,19 +218,19 @@ Secret）、跨库（`OtherDb.dbo.T`）、`INSERT … EXEC` 一律判「认不�
 
 | 项 | 内容 |
 |---|---|
-| 能力 | 加字段/表/索引不用改升级器（模型变了下次启动自动跟上）；换机用 `guanfu workspace export` / `import`（导出带库+文档+密钥+运行日志）；待审审批不会因为进程重启丢掉 |
+| 能力 | 加字段/表/索引不用改升级器（模型变了下次启动自动跟上）；换机在「工作区」页导出 / 导入，或 REST `POST /api/workspace/export` / `import`（都走正在运行的服务，要人工凭证；导出带库+文档+密钥+运行日志，导出目录可以直接当数据目录用。原 `guanfu workspace` 命令已于 2026-11-29 移除）；待审审批不会因为进程重启丢掉 |
 | 落地 | `src/Guanfu.Infrastructure/SchemaUpgrader.cs`（完全从 EF 模型推导，不维护手写清单）<br>`WorkspaceArchiver` |
-| 自动化证据 | 端到端 **E2.3**（导出目录里确有 `guanfu.db` + `manifest.json` + `secret.key`）<br>单测 `SchemaUpgraderTests`（21）、`WorkspaceArchiverTests`（14）、`WorkspaceArchiveFilesTests`（8） |
+| 自动化证据 | 端到端 **H**（`POST /api/workspace/export` → 备份里带交付 ZIP → 导出目录直接当数据目录起服务 → 原分享链接仍能下载同一个 ZIP、库可写；原先引的 E2.3 属于已删除的链路 E）<br>单测 `SchemaUpgraderTests`（21）、`WorkspaceArchiverTests`（14）、`WorkspaceArchiveFilesTests`（8） |
 
 ### O. 架构可控：单一数据通路
 
 | 项 | 内容 |
 |---|---|
-| 能力 | `Guanfu.Web` 独占 SQLite，是唯一写者；MCP 与 CLI 都是 Web 的 HTTP 客户端 |
-| 落地 | `src/Guanfu.Mcp/`、`src/Guanfu.Cli/GuanfuClient.cs`（只有 HTTP，没有 DbContext） |
-| 自动化证据 | 端到端 **A/D/E** 三条链路跑的都是同一个服务，CLI 与 MCP 读写的是同一个库 |
+| 能力 | `Guanfu.Web` 独占 SQLite，是唯一写者；MCP 工具集跑在 Web 宿主进程里（`/mcp` 端点），没有第二个进程碰库 |
+| 落地 | `src/Guanfu.Mcp/`（`/mcp` 端点挂在 Web 宿主里）。原先并列的 `src/Guanfu.Cli/GuanfuClient.cs`（只有 HTTP 的客户端）已于 2026-11-29 随命令行移除 |
+| 自动化证据 | 端到端 **A/D/F/H** 跑的都是同一个服务，MCP 与 REST 读写的是同一个库 |
 
-这条不是靠测试钉的，是靠**结构**：MCP 与 CLI 两个工程里没有数据库依赖。
+这条不是靠测试钉的，是靠**结构**：库只由 Web 宿主打开；客户端一侧只剩 HTTP（原来还有一个 CLI 工程，已移除）。
 
 ---
 
@@ -236,7 +255,7 @@ Secret）、跨库（`OtherDb.dbo.T`）、`INSERT … EXEC` 一律判「认不�
 ### 2. 开发产物怎么查
 
 任务详情的「产出」页签记录已上传的报告、文档或脚本。开发端可用 `guanfu_add_artifact`
-上报内容，或用本机 CLI 读取文件后上传。项管可在迭代版本中勾选并生成交付包。端到端链路 H 验证上传、验收、打包和恢复后下载。
+上报内容；与观复在同一台机器上时直接给本地路径 `localPath`（文档走 `doc_upload` 的 `localPaths`），不必把整篇内容塞进参数。项管可在迭代版本中勾选并生成交付包。端到端链路 H 验证上传、验收、打包和恢复后下载。
 
 ### 3. 数据库调用怎么查
 
@@ -257,18 +276,18 @@ Secret）、跨库（`OtherDb.dbo.T`）、`INSERT … EXEC` 一律判「认不�
 
 ---
 
-## 四、端到端八条链路是什么
+## 四、端到端七条链路是什么
 
 `./tests/e2e/run.sh` 自起临时观复（临时数据目录），跑完即收：
 
 | 链路 | 内容 |
 |---|---|
-| A/B/C | MCP 从任务认领到评审结项、结项门禁、任务编号 |
+| A/B/C | MCP 从任务认领到评审结项、单人形态免凭证与按本地路径收文件、结项门禁、任务编号 |
 | D | 数据库写入审批、审计、团队身份及交付门禁 |
-| E | CLI 常用命令和 stdio 桥接 |
+| ~~E~~ | ~~CLI 常用命令和 stdio 桥接~~ **2026-11-29 已移除**（`cli_smoke.py` 随命令行删除） |
 | F | 项目会话、任务认领、用量、交接及审计归属 |
 | G | 数据库连接中断后重启，审批标记为结果未知 |
-| H | 团队协作、跨项目权限、交付与备份恢复 |
+| H | 团队协作、跨项目权限、本地路径上报、交付与备份恢复 |
 
 ---
 
@@ -337,9 +356,8 @@ Secret）、跨库（`OtherDb.dbo.T`）、`INSERT … EXEC` 一律判「认不�
 # 单看审批门禁那条链路
 python3 tests/e2e/approval_e2e.py --url http://127.0.0.1:5199
 
-# 单看 CLI 冒烟
-python3 tests/e2e/cli_smoke.py --url http://127.0.0.1:5199 \
-    --dotnet ./.dotnet/dotnet --cli src/Guanfu.Cli/bin/Debug/net8.0/Guanfu.Cli.dll
+# 单看 MCP 主链路（A/B/C，含单人形态与本地路径）
+python3 tests/e2e/mcp_e2e.py --url http://127.0.0.1:5199
 ```
 
 想看审批门禁在界面上怎么表现：起服务后开 `/approvals`，

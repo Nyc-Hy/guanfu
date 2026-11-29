@@ -52,7 +52,8 @@ public static class McpServiceCollectionExtensions
                     "要点：① 状态迁移过状态机，非法迁移会带回「当前允许的迁移列表」，照着它改；" +
                     "② 任务编号（REQ-001）就是给人看的 id，不要用 GUID；" +
                     "③ 数据库写入按配置的审批规则执行；" +
-                    "④ 用 guanfu_add_artifact 登记报告、脚本等产物；CLI 的 guanfu report 可读取开发机上的文件再上传；" +
+                    "④ 用 guanfu_add_artifact 登记报告、脚本等产物；观复与你跑在同一台机器时，" +
+                    "给它 localPath（或给 doc_upload 的 localPaths）就能直接读本地文件；" +
                     "⑤ 需求理解的判断是你做的，观复只存不生成。";
 
                 // 关掉的工具不出现在 tools/list —— agent 就看不到它，不会去调

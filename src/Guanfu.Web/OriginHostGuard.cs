@@ -8,7 +8,7 @@ namespace Guanfu.Web;
 /// 两道检查：
 /// 1. Origin：/api 的写方法（POST/PUT/DELETE/PATCH）带了 Origin 头，
 ///    但 Origin 的 host:port 与请求 Host 不一致 → 跨站请求，拒。
-///    浏览器同源请求的 Origin 一定等于 Host；CLI / MCP / 脚本不带 Origin，放行。
+///    浏览器同源请求的 Origin 一定等于 Host；MCP 客户端 / 脚本不带 Origin，放行。
 ///    手工 ReadFormAsync 的上传（/api/tasks/{id}/documents）也是 /api 写，同样覆盖。
 /// 2. Host：Host 头不在允许清单（默认回环）→ 拒。
 ///    DNS rebinding 的页面跑在攻击者域名下，浏览器发出的 Host 就是那个域名 ——
@@ -148,7 +148,7 @@ public sealed class OriginHostGuardMiddleware
         var request = context.Request;
         var hostHeader = request.Host.HasValue ? request.Host.Value : null;
 
-        // Host 校验对所有请求生效（含 /mcp 与页面）：CLI 用 localhost 连接不受影响
+        // Host 校验对所有请求生效（含 /mcp 与页面）：脚本用 localhost 连接不受影响
         if (!OriginHostPolicy.IsAllowedHost(hostHeader, _allowedHosts))
         {
             await RejectAsync(context, "Host 头不在允许清单里。内网部署请配置 Guanfu:AllowedHosts。");

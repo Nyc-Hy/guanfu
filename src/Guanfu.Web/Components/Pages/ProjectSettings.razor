@@ -666,7 +666,7 @@ else
         try
         {
             // 命令白名单传 null = 不改：约束它的跑命令工具已经下线，界面上不再编辑它，
-            // 但老库里存着的值原样留着（接口和 CLI 还读得到）。
+            // 但老库里存着的值原样留着（接口还读得到）。
             Config = await Projects.UpdateConfigAsync(
                 ProjectId,
                 Name,

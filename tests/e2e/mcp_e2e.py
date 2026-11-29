@@ -43,8 +43,10 @@ FAILURES: list[str] = []
 class Mcp:
     """极简 MCP over Streamable HTTP 客户端（无 session id 的无状态模式）。"""
 
-    def __init__(self, base_url: str, headers: dict | None = None):
+    def __init__(self, base_url: str, headers: dict | None = None, with_human_token: bool = True):
         self.base = base_url.rstrip("/") + "/mcp"
+        # False = 一把钥匙都不带的 agent（单人形态下就该能直接调工具）
+        self.with_human_token = with_human_token
         self._id = 0
         # 额外请求头。链路 F 用它模拟「桥接把 agent 的工作目录告诉观复」。
         self.headers = headers or {}
@@ -66,9 +68,10 @@ class Mcp:
         }
         headers.update(self.headers)
 
-        # /mcp 的门禁要凭证（团队部署时这把钥匙决定「谁在操作、能看到什么」）。
-        # 本机单人用时那把共享人工凭证就够。
-        token = os.environ.get("WB_HUMAN_TOKEN", "")
+        # /mcp 的门禁：团队部署时要凭证（那把钥匙决定「谁在操作、能看到什么」）。
+        # 单人形态下本机 agent 不带钥匙也放得进去 —— 这里照旧带上人工凭证，
+        # 让链路走的是「带钥匙」那条路；不带的那个场景在 main 开头单独验。
+        token = os.environ.get("WB_HUMAN_TOKEN", "") if self.with_human_token else ""
         if token:
             headers.setdefault("X-Guanfu-Token", token)
 
@@ -198,8 +201,55 @@ def main() -> int:
     mcp = Mcp(args.url)
     mcp.initialize()
 
+    # ── 单人形态：装上就能用 ──────────────────────────────────────────
+    # 全新的观复没建成员、没发过凭证：本机的 agent 一把钥匙都不带也该能干活。
+    # 必须排在别的链路前面 —— 只要发过一把凭证，观复就回到「要钥匙」的形态。
+    section("单人形态：不带钥匙的 agent")
+    bare = Mcp(args.url, with_human_token=False)
+    bare.initialize()
+    listed = bare._rpc("tools/list", {})
+    expect(
+        "result" in listed and len(listed["result"].get("tools", [])) > 0,
+        "没建成员、没发凭证的观复：本机 agent 不带凭证就能列工具",
+    )
+    # 请求头只能是 latin-1：钥匙用 ASCII，错没错看的是值对不对
+    wrong_key = Mcp(args.url, headers={"X-Guanfu-Token": "wrong-key"})
+    try:
+        wrong_key.initialize()
+        expect(False, "带了不对的钥匙照样拒（不能悄悄当成本人放进去）")
+    except urllib.error.HTTPError as error:
+        expect(error.code == 401, "带了不对的钥匙照样拒（不能悄悄当成本人放进去）")
+
     suffix = str(int(time.time()))[-6:]
     project_id, milestone_id = new_project(rest, suffix)
+
+    print("\n-- 按本地路径收文件（观复与 agent 在同一台机器上） --")
+    local_dir = tempfile.mkdtemp(prefix="wb-e2e-local-")
+    local_report = os.path.join(local_dir, "本地测试报告.md")
+    with open(local_report, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write("# 本地测试报告\n\n全部通过")
+    # 单开一个项目：编号按项目计数，占了主项目的 REQ-001 会挡住后面链路自己建的任务
+    local_project = rest_json(rest, "POST", "/api/projects", {"name": f"e2e 本地路径 {suffix}"})["id"]
+    local_task = rest_json(rest, "POST", f"/api/projects/{local_project}/tasks", {"title": "本机报告"})["id"]
+    uploaded = bare.call("doc_upload", {"taskId": local_task, "localPaths": [local_report]})
+    documents = uploaded.get("documents") or []
+    expect(
+        uploaded.get("ok") and [d.get("fileName") for d in documents] == ["本地测试报告.md"],
+        f"文档按本地路径交给观复，内容不经过工具参数（{uploaded}）",
+    )
+    relative = bare.call("doc_upload", {"taskId": local_task, "localPaths": ["相对路径.md"]})
+    expect(
+        not relative.get("ok") and "绝对路径" in (relative.get("error") or ""),
+        f"相对路径要拒，并说清要绝对路径（{relative}）",
+    )
+    artifact = bare.call("guanfu_add_artifact", {
+        "taskId": local_task, "title": local_report, "type": "TestReport", "localPath": local_report,
+    })
+    expect(
+        artifact.get("content") == "# 本地测试报告\n\n全部通过",
+        f"产物按本地路径读正文，内容不经过工具参数（{str(artifact)[:160]}）",
+    )
+    shutil.rmtree(local_dir, ignore_errors=True)
 
     def move_to_review(task_id: str):
         for status in ["DocsReady", "Planned", "InDev", "Testing", "Review"]:

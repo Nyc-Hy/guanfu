@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 打出可交付的观复：一个 tar.gz，组长解开就能装、能跑。
+# 打出可交付的观复：一个 tar.gz，解开就能跑。
 #
 #   ./scripts/publish.sh                      # 按当前机器的平台打
 #   ./scripts/publish.sh linux-x64            # 指定平台（交叉发布）
@@ -10,9 +10,6 @@
 # 产物结构：
 #   dist/guanfu-<平台>-<日期>/
 #     bin/guanfu-server/   服务端（自包含，不需要装 .NET）
-#     bin/guanfu-cli/      命令行与 stdio 桥接（自包含）
-#     bin/guanfu           包装脚本（转发给 guanfu-cli/guanfu）
-#     bin/guanfu.cmd       同上，给 Windows 的 cmd 用
 #     deploy/              systemd 单元 / 反向代理 / 环境变量示例
 #     README.md            交付说明：装、跑、备份、升级
 #     VERSION
@@ -60,33 +57,6 @@ echo "==> 发布服务端（${RID}，自包含）"
   --self-contained true \
   -o "$OUT/bin/guanfu-server"
 
-echo "==> 发布命令行（${RID}，自包含）"
-"$DOTNET" publish src/Guanfu.Cli/Guanfu.Cli.csproj \
-  -c Release \
-  -r "$RID" \
-  --self-contained true \
-  -o "$OUT/bin/guanfu-cli"
-
-cat > "$OUT/bin/guanfu" <<'EOF'
-#!/usr/bin/env sh
-# 观复的命令行入口（转发给同目录下的 guanfu-cli）。
-exec "$(dirname "$0")/guanfu-cli/guanfu" "$@"
-EOF
-chmod +x "$OUT/bin/guanfu"
-
-# 给 Windows 的 cmd 用的入口。cmd 不认没有扩展名的脚本，
-# 而且批处理文件得是 CRLF 换行，所以不跟着本脚本的换行走。
-# 注释只用 ASCII：cmd 按系统代码页读批处理，写中文会变成乱码。
-printf '@echo off\r\nrem Guanfu command-line entry (forwards to guanfu-cli\\guanfu.exe)\r\n"%%~dp0guanfu-cli\\guanfu.exe" %%*\r\n' > "$OUT/bin/guanfu.cmd"
-
-# 命令行的可执行文件改成好认的名字（原来叫 Guanfu.Cli）
-if [ -f "$OUT/bin/guanfu-cli/Guanfu.Cli" ]; then
-  mv "$OUT/bin/guanfu-cli/Guanfu.Cli" "$OUT/bin/guanfu-cli/guanfu"
-fi
-if [ -f "$OUT/bin/guanfu-cli/Guanfu.Cli.exe" ]; then
-  mv "$OUT/bin/guanfu-cli/Guanfu.Cli.exe" "$OUT/bin/guanfu-cli/guanfu.exe"
-fi
-
 # 服务端的可执行文件改成好认的名字（原来叫 Guanfu.Web）
 if [ -f "$OUT/bin/guanfu-server/Guanfu.Web" ]; then
   mv "$OUT/bin/guanfu-server/Guanfu.Web" "$OUT/bin/guanfu-server/guanfu-server"
@@ -120,9 +90,11 @@ echo
 echo "解开就能跑："
 echo "    tar -xzf $(basename "$OUT.tar.gz")"
 echo "    cd $NAME"
-echo "    ./bin/guanfu serve           # 服务端（UI + REST + /mcp）"
 if [ "$IS_WINDOWS" = 1 ]; then
-  echo "    （在 cmd 里是 bin\\guanfu.cmd serve；服务只监听 127.0.0.1:5177）"
+  echo "    bin\\guanfu-server\\guanfu-server.exe     # 双击或在终端里跑；起来后自动打开界面"
+else
+  echo "    ./bin/guanfu-server/guanfu-server     # 起来后自动打开界面（加 --no-open 不开）"
 fi
+echo "    （服务只监听 127.0.0.1:5177；关掉那个窗口就停）"
 echo
 echo "详细说明在包里的 README.md。"

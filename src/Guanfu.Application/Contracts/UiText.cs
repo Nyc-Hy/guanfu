@@ -57,8 +57,8 @@ public static class UiText
     /// <summary>
     /// 认状态：既能认枚举名（`DocsReady`），也能认中文说法（`文档就绪`）。
     ///
-    /// 人敲命令用中文，agent 用枚举名 —— 两种都得能落地，不然「界面上说中文、
-    /// 命令行只认英文」就变成了两套话。
+    /// 人说中文，agent 用枚举名 —— 两种都得能落地，不然「界面上说中文、
+    /// 接口只认英文」就变成了两套话。
     /// </summary>
     public static bool TryParseStatus(string? text, out TaskStatus status)
     {
@@ -375,7 +375,7 @@ public static class UiText
 /// <summary>
 /// 文档类别。
 ///
-/// 类别是给人看的标签，界面、REST、CLI 共用这一份 ——
+/// 类别是给人看的标签，界面、REST、MCP 共用这一份 ——
 ///
 /// 各处自己写一套就会互相打架（同一个文件在两处显示不同的类别）。
 /// </summary>
