@@ -9,8 +9,21 @@ namespace Guanfu.Tests;
 ///
 /// 这条链路是整套东西的地基 —— 没有它，审计里的项目/任务归属就只能靠 agent 自觉填。
 /// </summary>
-public sealed class SessionBindingTests
+public sealed class SessionBindingTests : IDisposable
 {
+    // 每个用例都会建一两个临时仓库目录：跑完统一清掉，别让临时目录越积越多
+    private readonly List<string> _dirs = [];
+
+    public void Dispose()
+    {
+        foreach (var dir in _dirs)
+        {
+            TestDirectory.Delete(dir);
+        }
+
+        GC.SuppressFinalize(this);
+    }
+
     [Fact]
     public async Task 仓库落在项目绑定范围内就能绑上()
     {
@@ -206,10 +219,10 @@ public sealed class SessionBindingTests
         Assert.Equal(bound.Session.Id, listed[0].Id);
     }
 
-    private static string NewTempDir()
+    private string NewTempDir()
     {
-        var path = Path.Combine(Path.GetTempPath(), "wb-session-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(path);
+        var path = TestDirectory.Create("wb-session-");
+        _dirs.Add(path);
         return path;
     }
 
