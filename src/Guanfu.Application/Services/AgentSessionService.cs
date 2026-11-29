@@ -64,8 +64,13 @@ public interface IAgentSessionService
         Guid taskId,
         CancellationToken cancellationToken = default);
 
-    /// <summary>更新会话的「最后一次有动静」时间。</summary>
-    Task TouchAsync(Guid sessionId, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// 心跳：把「最后一次有动静」往前挪。一分钟内已经跳过的不重复写
+    /// （agent 高频调用时会把这张表写爆）。
+    /// 刚读出来的 DTO 里就带着上次心跳的时间，所以一分钟内连库都不用查 ——
+    /// 每次工具调用都要走这一步，省下来的是每条调用一次查询。
+    /// </summary>
+    Task TouchAsync(AgentSessionDto session, CancellationToken cancellationToken = default);
 
     /// <summary>列出干过这个任务的会话（谁在什么时候接的活）。</summary>
     /// <summary>
@@ -224,11 +229,8 @@ public sealed class AgentSessionService(IAppDbContext db, IClock clock) : IAgent
 
     public async Task<AgentSessionDto?> GetAsync(Guid sessionId, CancellationToken cancellationToken = default)
     {
-        var session = await db.AgentSessions
-            .AsNoTracking()
-            .FirstOrDefaultAsync(s => s.Id == sessionId, cancellationToken);
-
-        return session is null ? null : await BuildDtoAsync(session, cancellationToken);
+        var row = await ReadSessionAsync(s => s.Id == sessionId, cancellationToken);
+        return row is null ? null : ToDto(row);
     }
 
     public async Task<AgentSessionDto?> FindByMcpSessionIdAsync(
@@ -240,12 +242,65 @@ public sealed class AgentSessionService(IAppDbContext db, IClock clock) : IAgent
             return null;
         }
 
-        var session = await db.AgentSessions
-            .AsNoTracking()
-            .FirstOrDefaultAsync(s => s.McpSessionId == mcpSessionId, cancellationToken);
-
-        return session is null ? null : await BuildDtoAsync(session, cancellationToken);
+        var row = await ReadSessionAsync(s => s.McpSessionId == mcpSessionId, cancellationToken);
+        return row is null ? null : ToDto(row);
     }
+
+    /// <summary>读会话时一条查询要带回来的东西：会话本身、项目名、任务的编号。</summary>
+    private sealed record SessionRow(
+        Guid Id,
+        Guid ProjectId,
+        string? ProjectName,
+        Guid? TaskId,
+        string? TaskKey,
+        string AgentId,
+        string RepoPath,
+        string? DefaultBranch,
+        DateTimeOffset StartedAt,
+        DateTimeOffset LastSeenAt);
+
+    /// <summary>
+    /// 一条查询把会话读全。
+    ///
+    /// 以前是三条（会话、项目、任务编号各一条），而每次工具调用里这一步要走三四遍
+    /// （用量闸门、凭证范围、工具体、审计）—— 光是「现在是谁在调」就是十几条查询。
+    /// </summary>
+    private async Task<SessionRow?> ReadSessionAsync(
+        System.Linq.Expressions.Expression<Func<AgentSession, bool>> predicate,
+        CancellationToken cancellationToken)
+    {
+        return await db.AgentSessions
+            .AsNoTracking()
+            .Where(predicate)
+            .Select(s => new SessionRow(
+                s.Id,
+                s.ProjectId,
+                db.Projects.Where(p => p.Id == s.ProjectId).Select(p => p.Name).FirstOrDefault(),
+                s.TaskId,
+                // 任务必须属于同一个项目：挂错了项目的任务不算
+                s.TaskId == null
+                    ? null
+                    : db.Tasks.Where(t => t.Id == s.TaskId && t.ProjectId == s.ProjectId)
+                        .Select(t => t.Key).FirstOrDefault(),
+                s.AgentId,
+                s.RepoPath,
+                db.Projects.Where(p => p.Id == s.ProjectId).Select(p => p.DefaultBranch).FirstOrDefault(),
+                s.StartedAt,
+                s.LastSeenAt))
+            .FirstOrDefaultAsync(cancellationToken);
+    }
+
+    private static AgentSessionDto ToDto(SessionRow row) => new(
+        row.Id,
+        row.ProjectId,
+        row.ProjectName ?? string.Empty,
+        row.TaskId,
+        row.TaskKey,
+        row.AgentId,
+        row.RepoPath,
+        row.DefaultBranch,
+        row.StartedAt,
+        row.LastSeenAt);
 
     public async Task<AgentSessionDto?> AttachTaskAsync(
         Guid sessionId,
@@ -272,24 +327,30 @@ public sealed class AgentSessionService(IAppDbContext db, IClock clock) : IAgent
         return await BuildDtoAsync(session, cancellationToken);
     }
 
-    public async Task TouchAsync(Guid sessionId, CancellationToken cancellationToken = default)
+    public async Task TouchAsync(AgentSessionDto session, CancellationToken cancellationToken = default)
     {
-        var session = await db.AgentSessions
-            .FirstOrDefaultAsync(s => s.Id == sessionId, cancellationToken);
-
-        if (session is null)
-        {
-            return;
-        }
-
         // 心跳别每次调用都写库 —— agent 高频调用时会把这张表写爆。
-        // 一分钟内的重复调用直接跳过。
+        // 一分钟内的重复调用直接跳过：DTO 里带着上次心跳的时间，这一步不用查库。
         if (clock.UtcNow - session.LastSeenAt < HeartbeatInterval)
         {
             return;
         }
 
-        session.LastSeenAt = clock.UtcNow;
+        var tracked = await db.AgentSessions
+            .FirstOrDefaultAsync(s => s.Id == session.Id, cancellationToken);
+
+        if (tracked is null)
+        {
+            return;
+        }
+
+        // 并发的几次调用里可能已经有人写过心跳了：按库里的最新值再对一次
+        if (clock.UtcNow - tracked.LastSeenAt < HeartbeatInterval)
+        {
+            return;
+        }
+
+        tracked.LastSeenAt = clock.UtcNow;
         await db.SaveChangesAsync(cancellationToken);
     }
 

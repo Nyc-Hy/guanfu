@@ -164,6 +164,12 @@ public sealed class ProjectScopeResolver(
         AgentSessionDto? session,
         CancellationToken cancellationToken)
     {
+        // 会话里已经带着项目名：同一次调用里刚读出来的，不用再查一遍项目
+        if (session is not null && session.ProjectId == projectId && !string.IsNullOrEmpty(session.ProjectName))
+        {
+            return new ProjectScope(projectId, session.ProjectName, session.Id, session.TaskId, session.AgentId, session.RepoPath);
+        }
+
         var project = await db.Projects
             .AsNoTracking()
             .FirstOrDefaultAsync(p => p.Id == projectId, cancellationToken);

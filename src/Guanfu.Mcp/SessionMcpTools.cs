@@ -140,7 +140,7 @@ public sealed class AgentSessionAccessor(
             if (session is not null)
             {
                 EnsureSessionAllowed(session);
-                await sessions.TouchAsync(sessionId, cancellationToken);
+                await sessions.TouchAsync(session, cancellationToken);
                 return session;
             }
         }
@@ -151,7 +151,7 @@ public sealed class AgentSessionAccessor(
             if (session is not null)
             {
                 EnsureSessionAllowed(session);
-                await sessions.TouchAsync(session.Id, cancellationToken);
+                await sessions.TouchAsync(session, cancellationToken);
                 return session;
             }
         }
