@@ -94,11 +94,15 @@
             var credentials = await scope.ServiceProvider.GetRequiredService<ICredentialService>().ListAsync();
             var tasks = await scope.ServiceProvider.GetRequiredService<ITaskService>().ListAsync();
 
+            // 每个项目各开一个 scope：一个 scope 里只有一个 DbContext，
+            // 并发用它会撞成 "A second operation was started"（规矩 21）。
             var milestones = projects.Count == 0
                 ? []
-                : await Task.WhenAll(projects.Select(p =>
-                    scope.ServiceProvider.GetRequiredService<IMilestoneService>()
-                        .ListAsync(p.Id)));
+                : await Task.WhenAll(projects.Select(async p =>
+                {
+                    using var inner = ScopeFactory.CreateScope();
+                    return await inner.ServiceProvider.GetRequiredService<IMilestoneService>().ListAsync(p.Id);
+                }));
 
             var hasMilestone = milestones.Any(m => m.Count > 0);
             var hasPackage = await HasDeliveryPackageAsync(projects, milestones);
