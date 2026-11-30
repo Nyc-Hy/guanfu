@@ -22,9 +22,9 @@ public sealed record BindSessionToolResult(
 /// 从 HTTP 头里认出「当前这次调用属于哪个会话」。
 ///
 /// 三个来源，优先级从高到低：
-///   1. <c>X-Guanfu-Session</c> —— 明确的会话 id（桥接绑定后回填）；
+///   1. <c>X-Guanfu-Session</c> —— 明确的会话 id（`guanfu_bind_session` 返回之后由调用方回填）；
 ///   2. <c>Mcp-Session-Id</c> —— MCP 协议会话。同一个协议会话复用同一条会话；
-///   3. <c>X-Guanfu-Repo</c> —— 桥接注入的工作目录。第一次看到它就建会话，
+///   3. <c>X-Guanfu-Repo</c> —— 调用方在请求头里带的工作目录。第一次看到它就建会话，
 ///      之后靠第 2 条复用。
 ///
 /// 三条都拿不到就当「没绑定」：这时工具仍然可以显式传 projectId，

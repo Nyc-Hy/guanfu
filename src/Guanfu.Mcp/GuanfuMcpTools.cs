@@ -140,7 +140,7 @@ public sealed class GuanfuMcpTools(
     }
 
     [McpServerTool(Name = "guanfu_list_projects")]
-    [Description("列出观复里所有项目，含进度、任务统计、停滞标记与 git 分支")]
+    [Description("列出观复里所有项目，含进度、任务统计、停滞标记与项目配置的默认分支")]
     public async Task<IReadOnlyList<ProjectSummaryDto>> ListProjectsAsync(CancellationToken cancellationToken)
     {
         var credential = sessionAccessor?.CurrentCredential;

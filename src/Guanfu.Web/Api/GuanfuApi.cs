@@ -130,7 +130,7 @@ public static class GuanfuApi
             return Results.Created($"/api/tasks/{task.Id}", task);
         });
 
-        // 改类型 / 绑分支。编号不变 —— 编号已经被引用了，不能说变就变。
+        // 改类型。编号不变 —— 编号已经被引用了，不能说变就变。
         api.MapPatch("/tasks/{taskId:guid}", async (
             Guid taskId, UpdateTaskRequest request, ITaskService tasks, CancellationToken ct) =>
         {
@@ -580,12 +580,15 @@ public static class GuanfuApi
             Guid projectId, IProjectService projects, CancellationToken ct) =>
             Results.Ok(await projects.GetConfigAsync(projectId, ct)));
 
+        // 命令白名单（shell_run 的历史字段）不再从这里收：约束它的工具已下线，
+        // 老库里的值仍能从 GET 读出来。传 null = 不动它。
         api.MapPut("/projects/{projectId:guid}/config", async (
             Guid projectId, UpdateProjectConfigRequest request, IProjectService projects, CancellationToken ct) =>
             Results.Ok(await projects.UpdateConfigAsync(
                 projectId,
                 request.Name, request.Description, request.RepoPath, request.RepoRemote, request.DefaultBranch,
-                request.AllowedCommands, request.AgentCommand,
+                null,
+                request.AgentCommand,
                 request.NotificationWebhookUrl, request.NotificationFormat, ct,
                 request.MaxConcurrentAgents, request.MaxToolCallsPerTask)));
 
@@ -1293,7 +1296,7 @@ public sealed record UpdateProjectConfigRequest(
     string? RepoPath,
     string? RepoRemote,
     string? DefaultBranch,
-    IReadOnlyList<string>? AllowedCommands,
+    // AllowedCommands（shell_run 的命令白名单）已于 2026-11-30 从这里去掉：工具下线了，REST 不再收它
     string? AgentCommand,
     string? NotificationWebhookUrl,
     string? NotificationFormat,

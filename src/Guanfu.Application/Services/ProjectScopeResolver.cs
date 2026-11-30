@@ -11,8 +11,7 @@ public sealed record ProjectScope(
     string ProjectName,
     Guid? SessionId,
     Guid? TaskId,
-    string? AgentId,
-    string? RepoPath = null);
+    string? AgentId);
 
 /// <summary>
 /// 当前请求的会话。由宿主提供 —— 应用层不认 HTTP，
@@ -167,7 +166,7 @@ public sealed class ProjectScopeResolver(
         // 会话里已经带着项目名：同一次调用里刚读出来的，不用再查一遍项目
         if (session is not null && session.ProjectId == projectId && !string.IsNullOrEmpty(session.ProjectName))
         {
-            return new ProjectScope(projectId, session.ProjectName, session.Id, session.TaskId, session.AgentId, session.RepoPath);
+            return new ProjectScope(projectId, session.ProjectName, session.Id, session.TaskId, session.AgentId);
         }
 
         var project = await db.Projects
@@ -186,7 +185,6 @@ public sealed class ProjectScopeResolver(
             session?.TaskId,
             // 没有会话时也带上 agent 身份（请求头里的）——
             // 认领、放手、评审分工都要记到这个 agent 头上。
-            session?.AgentId ?? sessions?.CurrentAgentId,
-            session?.RepoPath);
+            session?.AgentId ?? sessions?.CurrentAgentId);
     }
 }

@@ -173,7 +173,7 @@ public sealed class AgentSessionService(IAppDbContext db, IClock clock) : IAgent
 
         if (session is null)
         {
-            // 没有协议会话 id 时（直接走 HTTP 的 agent、或者桥接还没拿到 id），
+            // 没有协议会话 id 时（直接走 HTTP 的 agent、或者客户端还没回填），
             // 复用「同一个 agent 在同一个仓库里刚开过的那条会话」——
             // 不然每次工具调用都新开一条，审计里会碎成一堆。
             var since = clock.UtcNow - RecentSessionWindow;
@@ -376,8 +376,9 @@ public sealed class AgentSessionService(IAppDbContext db, IClock clock) : IAgent
             .Where(p => p.RepoRoot != null)
             .ToListAsync(cancellationToken);
 
-        // 仓库路径**只是信息**：它能帮 agent 省一步（不用自己挑项目），
-        // 但它不再决定「谁能看什么」—— 那由会话显式绑定的项目说了算。
+        // 仓库路径不当权限边界 —— 它决定不了「谁能看什么」（那由凭证的项目范围与会话
+        // 显式绑定的项目说了算）。它只用来按目录反查项目：会话绑定要求目录落在
+        // 某个项目配好的仓库范围内（AGENTS.md 规矩 17、25、61），所以这里按包含关系筛。
         return bound
             .Where(p => PathBoundary.IsSameOrInside(p.RepoRoot!, canonicalPath))
             .OrderByDescending(p => p.RepoRoot!.Length)

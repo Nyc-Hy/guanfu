@@ -97,7 +97,6 @@ public sealed class OverviewService(IAppDbContext db, IClock clock,
             .ToListAsync(cancellationToken);
 
         var projectNames = projects.ToDictionary(p => p.Id, p => p.Name);
-        var repoPaths = projects.ToDictionary(p => p.Id, p => p.RepoPath);
 
         var pendingApprovals = await db.Approvals
             .AsNoTracking()

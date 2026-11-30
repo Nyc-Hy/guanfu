@@ -44,6 +44,7 @@ public interface IProjectService
         string? repoPath = null,
         string? repoRemote = null,
         string? defaultBranch = null,
+        /// <summary>shell_run 的命令白名单，历史字段：REST 已不再收，留着只为老库里的值还能读回来。</summary>
         IReadOnlyList<string>? allowedCommands = null,
         string? agentCommand = null,
         string? notificationWebhookUrl = null,
@@ -358,6 +359,7 @@ public sealed class ProjectService(
         string? repoPath = null,
         string? repoRemote = null,
         string? defaultBranch = null,
+        /// <summary>shell_run 的命令白名单，历史字段：REST 已不再收，留着只为老库里的值还能读回来。</summary>
         IReadOnlyList<string>? allowedCommands = null,
         string? agentCommand = null,
         string? notificationWebhookUrl = null,
