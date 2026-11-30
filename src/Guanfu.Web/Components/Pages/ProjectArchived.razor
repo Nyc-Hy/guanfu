@@ -2,6 +2,7 @@
 @rendermode InteractiveServer
 @using Microsoft.AspNetCore.Http
 @inject HumanTokenAccessor Tokens
+@inject IJSRuntime JS
 @inject IServiceScopeFactory ScopeFactory
 @inject SidebarRefresh Sidebar
 
@@ -96,6 +97,44 @@ else if (LoadError is null)
         // 服务端渲染阶段能看到请求本身（Cookie / Header）：带着凭证就不用再亮门禁面板
         Authorized = ApprovalUiGuard.CanDecide(RequestContext?.Request, Tokens.Token);
         await ReloadAsync();
+    }
+
+    /// <summary>
+    /// 本机打开时让浏览器自己取一次人工凭证 —— 这一页唯一能做的动作（恢复）要凭证，
+    /// 而人多半是从侧栏点进来的（客户端导航，电路里拿不到请求本身）：不先取，
+    /// 第一次点「恢复」就只会红一行「需要人工凭证」，得点第二次。
+    /// 取不到（远程访问）也不摆面板：等真要点那一下时再说（规矩 67）。
+    /// 必须由浏览器发起：服务端自己调会把「请求来自本机」洗白。与项目页同一个做法。
+    /// </summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || Authorized)
+        {
+            return;
+        }
+
+        string? payload = null;
+
+        try
+        {
+            payload = await JS.InvokeAsync<string>("eval", ApprovalUiGuard.FetchTokenScript);
+        }
+        catch (JSException)
+        {
+            // 取不到就等用户粘贴，不影响页面其它功能
+        }
+        catch (InvalidOperationException)
+        {
+            // 预渲染阶段没有 JS 运行时
+        }
+
+        var token = ApprovalUiGuard.ExtractToken(payload);
+
+        if (token is not null && ApprovalUiGuard.CanDecide(token, Tokens.Token))
+        {
+            Authorized = true;
+            StateHasChanged();
+        }
     }
 
     private async Task ReloadAsync()
