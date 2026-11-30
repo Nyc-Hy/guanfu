@@ -291,6 +291,39 @@ def main() -> int:
     expect(not missing.get("ok") and missing.get("availableKeys") is not None,
            "查不到编号时应返回现有编号清单")
 
+    print("\n-- 改标题和描述（建完之后也能改）--")
+    renamed = mcp.call(
+        "guanfu_update_task",
+        {
+            "projectId": project_id,
+            "taskKey": "REQ-001",
+            "title": "e2e 任务（改过名）",
+            "description": "e2e 描述：按编号改的",
+        },
+    )
+    expect(renamed.get("id") == task_id and renamed.get("title") == "e2e 任务（改过名）",
+           "按编号改标题应成功，返回的还是同一个任务")
+    expect(renamed.get("description") == "e2e 描述：按编号改的", "改完的描述应随任务返回")
+    expect(renamed.get("key") == "REQ-001", "改标题不改编号")
+
+    context_with_description = mcp.call("guanfu_get_context", {"taskId": task_id})
+    expect((context_with_description.get("task") or {}).get("description") == "e2e 描述：按编号改的",
+           "上下文包里的任务应带着描述（以前描述只进不出）")
+
+    empty_title = mcp.call("guanfu_update_task", {"projectId": project_id, "taskKey": "REQ-001", "title": "   "})
+    expect(not empty_title.get("ok") and "标题" in str(empty_title.get("error")),
+           "标题改成空的应被拒并说明原因")
+
+    nothing = mcp.call("guanfu_update_task", {"projectId": project_id, "taskKey": "REQ-001"})
+    expect(not nothing.get("ok"), "标题和描述都不传应报错")
+
+    events_after_rename = mcp.call("guanfu_list_events", {"taskId": task_id, "limit": 5})
+    event_types = [e.get("eventType") for e in events_after_rename] if isinstance(events_after_rename, list) else []
+    expect("task.details_changed" in event_types, "改标题应在流水里留一笔")
+
+    patched = rest_json(rest, "PATCH", f"/api/tasks/{task_id}", {"title": "e2e 任务（REST 改的）"})
+    expect(patched.get("title") == "e2e 任务（REST 改的）", "REST 的 PATCH /tasks/{id} 也能改标题")
+
     print("\n-- claim / 上下文 / 计划 --")
     claim = mcp.call("guanfu_claim_task", {"taskId": task_id, "agentId": "e2e-agent", "leaseMinutes": 60})
     expect(claim.get("ok"), "claim 应成功")

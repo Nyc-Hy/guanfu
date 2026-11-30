@@ -28,6 +28,7 @@ public sealed class EventLedgerContractTests
         var task = await host.Tasks.CreateAsync(project.Id, "写登录接口");
 
         await host.Tasks.SetTypeAsync(task.Id, TaskType.Bug);
+        await host.Tasks.UpdateDetailsAsync(task.Id, "写登录接口（改）", "描述也改了", "agent-1", TaskEventSource.Agent);
         await host.Tasks.ClaimAsync(task.Id, "agent-1");
         await host.Tasks.SetPlanAsync(task.Id, "背景", "理解", "拆解", "验收", "风险", "agent-1");
         await host.Tasks.AddArtifactAsync(task.Id, ArtifactType.CodeChange, "补丁", "diff --git");
@@ -69,6 +70,7 @@ public sealed class EventLedgerContractTests
         Assert.Contains(TaskEventTypes.Released, types);
         Assert.Contains(TaskEventTypes.ReviewRoundOpened, types);
         Assert.Contains(TaskEventTypes.ReviewDimensionResult, types);
+        Assert.Contains(TaskEventTypes.DetailsChanged, types);
     }
 
     [Fact]

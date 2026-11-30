@@ -387,6 +387,9 @@ public static class TaskEventTypes
     public const string TypeChanged = "task.type_changed";
     public const string BranchBound = "task.branch_bound";
 
+    /// <summary>标题或描述被改了（任务建完之后也能改）。</summary>
+    public const string DetailsChanged = "task.details_changed";
+
     /// <summary>产物被改了一版（人改 AI 写出来的东西）。</summary>
     public const string ArtifactUpdated = "artifact.updated";
 

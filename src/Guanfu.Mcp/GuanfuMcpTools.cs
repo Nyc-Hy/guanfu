@@ -263,6 +263,35 @@ public sealed class GuanfuMcpTools(
         CancellationToken cancellationToken = default)
         => await tasks.SetArchivedAsync(taskId, archived, cancellationToken);
 
+    [McpServerTool(Name = "guanfu_update_task")]
+    [Description(
+        "改一个任务的标题和 / 或描述（建完之后也能改）。taskId 和 taskKey 至少给一个；" +
+        "taskKey 是编号（如 REQ-001），只在绑定了会话或传了 projectId 时可用。" +
+        "title / description 传了的才改：标题不能是空的；description 传空字符串表示清空。" +
+        "改了会在流水里留一笔，内容没变则什么都不记。")]
+    public async Task<TaskSummaryDto> UpdateTaskAsync(
+        Guid? taskId = null,
+        string? taskKey = null,
+        string? title = null,
+        string? description = null,
+        Guid? projectId = null,
+        [Description("谁改的。不传就按凭证 / 会话 / 请求头自动记；带 agent 凭证时以凭证为准")]
+        string? actor = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (title is null && description is null)
+        {
+            throw new GuanfuException("title 和 description 至少要给一个。");
+        }
+
+        var id = await ResolveTaskIdAsync(taskId, taskKey, cancellationToken, projectId);
+
+        return await tasks.UpdateDetailsAsync(
+            id, title, description,
+            await ResolveActorAsync(actor, cancellationToken),
+            TaskEventSource.Agent, cancellationToken);
+    }
+
     [McpServerTool(Name = "guanfu_get_task")]
     [Description("获取单个任务的详情")]
     public async Task<TaskSummaryDto?> GetTaskAsync(Guid taskId, CancellationToken cancellationToken)

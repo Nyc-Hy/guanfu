@@ -433,6 +433,9 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--wb-accent); }
 
 .wb-page-head .wb-muted { max-width: 76ch; }
 
+/* 任务页标题下面的描述：纯文本、保留换行，宽度跟上面那行对齐 */
+.wb-page-head .wb-task-desc { max-width: 76ch; margin: var(--wb-gap-1) 0 0; white-space: pre-wrap; word-break: break-word; }
+
 /* 页头右侧的操作按钮：别被左边那段长描述挤成竖排 */
 .wb-page-head > .wb-form-row,
 .wb-page-head > .wb-btn { flex: 0 0 auto; white-space: nowrap; }

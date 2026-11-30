@@ -130,7 +130,7 @@ public static class GuanfuApi
             return Results.Created($"/api/tasks/{task.Id}", task);
         });
 
-        // 改类型。编号不变 —— 编号已经被引用了，不能说变就变。
+        // 改类型 / 标题 / 描述。编号不变 —— 编号已经被引用了，不能说变就变。
         api.MapPatch("/tasks/{taskId:guid}", async (
             Guid taskId, UpdateTaskRequest request, ITaskService tasks, CancellationToken ct) =>
         {
@@ -148,6 +148,15 @@ public static class GuanfuApi
             if (!string.IsNullOrWhiteSpace(request.Type) && TaskTypes.TryParse(request.Type, out var type))
             {
                 updated = await tasks.SetTypeAsync(taskId, type, ct);
+            }
+
+            if (request.Title is not null || request.Description is not null)
+            {
+                var source = Enum.TryParse<TaskEventSource>(request.Source, ignoreCase: true, out var parsedSource)
+                    ? parsedSource
+                    : TaskEventSource.Human;
+
+                updated = await tasks.UpdateDetailsAsync(taskId, request.Title, request.Description, request.Actor, source, ct);
             }
 
             return Results.Ok(updated);
@@ -1206,7 +1215,19 @@ public sealed record CreateTaskRequest(
     string? Type = null, string? Key = null);
 
 /// <summary>改任务。Type 传了才改。</summary>
-public sealed record UpdateTaskRequest(string? Type = null);
+/// <summary>
+/// 改任务。三样都是可选的，传了的才改：类型（编号不变）、标题（不能是空的）、描述（空字符串 = 清空）。
+/// Actor / Source 记在流水上，不给就记成人工操作。
+/// </summary>
+public sealed record UpdateTaskRequest(
+    string? Type = null,
+    string? Title = null,
+    string? Description = null,
+    string? Actor = null,
+    string? Source = null);
+
+/// <summary>归档 / 取消归档项目。Archived 不给就当归档。</summary>
+public sealed record ArchiveProjectRequest(bool Archived = true);
 public sealed record ChangeStatusRequest(string Status, string? Note, string? Actor, string? Source);
 /// <summary>领任务。</summary>
 /// <summary>签发一把凭证。</summary>

@@ -50,6 +50,19 @@ public interface ITaskService
     /// <summary>改任务类型（需求/缺陷/优化）。编号保持不变 —— 编号已经被引用了，不能说变就变。</summary>
     Task<TaskSummaryDto> SetTypeAsync(Guid id, TaskType type, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// 改任务的标题 / 描述（建完之后也能改）。两个都可选，传了的才改：
+    /// 标题不能被改成空的；描述传空表示清空。改了在流水里留一笔「改了什么」。
+    /// <paramref name="actor"/> 记在流水上，留空时按当前调用方补（见 <c>ResolveActor</c>）。
+    /// </summary>
+    Task<TaskSummaryDto> UpdateDetailsAsync(
+        Guid id,
+        string? title = null,
+        string? description = null,
+        string? actor = null,
+        TaskEventSource source = TaskEventSource.Human,
+        CancellationToken cancellationToken = default);
+
 
     /// <summary>
     /// 推进状态。<paramref name="actor"/> 记在流水上 ——
@@ -576,6 +589,106 @@ public sealed class TaskService(
 
             await db.SaveChangesAsync(cancellationToken);
         }
+
+        return await SummaryWithPendingAsync(task, cancellationToken);
+    }
+
+    /// <summary>标题最多 500 个字符、描述最多 8000 个 —— 与 EF 映射里的上限一致（SQLite 不替我们拦）。</summary>
+    private const int TitleMaxLength = 500;
+    private const int DescriptionMaxLength = 8000;
+
+    public async Task<TaskSummaryDto> UpdateDetailsAsync(
+        Guid id,
+        string? title = null,
+        string? description = null,
+        string? actor = null,
+        TaskEventSource source = TaskEventSource.Human,
+        CancellationToken cancellationToken = default)
+    {
+        if (title is null && description is null)
+        {
+            throw new GuanfuException("标题和描述至少要改一个。");
+        }
+
+        // 标题不能被改成空的；描述传空 = 清空（与项目配置「空字符串表示清空该字段」同一个口径）
+        var newTitle = title?.Trim();
+        if (newTitle is { Length: 0 })
+        {
+            throw new GuanfuException("任务标题不能为空。");
+        }
+
+        if (newTitle?.Length > TitleMaxLength)
+        {
+            throw new GuanfuException($"任务标题太长了（最多 {TitleMaxLength} 个字符）。");
+        }
+
+        var newDescription = description is null
+            ? null
+            : string.IsNullOrWhiteSpace(description) ? null : description.Trim();
+
+        if (newDescription?.Length > DescriptionMaxLength)
+        {
+            throw new GuanfuException($"任务描述太长了（最多 {DescriptionMaxLength} 个字符）。");
+        }
+
+        var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == id, cancellationToken)
+                   ?? throw new NotFoundException("任务", id);
+
+        var titleChanged = newTitle is not null && newTitle != task.Title;
+        var descriptionChanged = description is not null && newDescription != task.Description;
+
+        if (!titleChanged && !descriptionChanged)
+        {
+            // 内容没变就别留一笔 —— 流水里全是「改了一模一样的」没人看得下去（产物修订同一个道理）
+            return await SummaryWithPendingAsync(task, cancellationToken);
+        }
+
+        var oldTitle = task.Title;
+        if (titleChanged)
+        {
+            task.Title = newTitle!;
+        }
+
+        if (descriptionChanged)
+        {
+            task.Description = newDescription;
+        }
+
+        task.UpdatedAt = clock.UtcNow;
+        task.LastActivityAt = clock.UtcNow;
+
+        var notes = new List<string>(2);
+        if (titleChanged)
+        {
+            notes.Add($"标题「{oldTitle}」改成「{task.Title}」");
+        }
+
+        if (descriptionChanged)
+        {
+            notes.Add(task.Description is null ? "描述清空了" : "描述改了");
+        }
+
+        db.StatusEvents.Add(new StatusEvent
+        {
+            TaskId = task.Id,
+            // 这不是状态迁移 —— from/to 留空，消费方才能统一判定
+            FromStatus = null,
+            ToStatus = null,
+            Source = source,
+            Actor = ResolveActor(actor),
+            Note = string.Join("；", notes),
+            EventType = TaskEventTypes.DetailsChanged,
+            Payload = GuanfuJson.Serialize(new
+            {
+                titleChanged,
+                titleFrom = titleChanged ? oldTitle : null,
+                titleTo = titleChanged ? task.Title : null,
+                descriptionChanged
+            }),
+            CreatedAt = clock.UtcNow
+        });
+
+        await db.SaveChangesAsync(cancellationToken);
 
         return await SummaryWithPendingAsync(task, cancellationToken);
     }
@@ -1965,7 +2078,8 @@ public sealed class TaskService(
             task.Priority,
             task.DueAt,
             task.Weight,
-            pendingDependencies);
+            pendingDependencies,
+            task.Description);
     }
 
     internal static StatusEventDto ToEventDto(StatusEvent e) => new(
