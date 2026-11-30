@@ -55,7 +55,7 @@ def main() -> int:
     other = rest_json(rest, "POST", "/api/projects", {"name": f"别的项目 {suffix}"})
     other_id = other["id"]
 
-    # 带工作目录的客户端 —— 这就是桥接做的事：告诉观复「我在这个目录干活」
+    # 带工作目录的客户端 —— 告诉观复「我在这个目录干活」（以前由命令行桥接代劳，现在客户端自己带）
     bound = Mcp(args.url, headers={"X-Guanfu-Repo": repo, "X-Guanfu-Agent": "e2e-agent"})
     bound.initialize()
 

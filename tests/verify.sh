@@ -85,15 +85,25 @@ E2E_CODE=$?
 # 崩溃时的原因也在 ❌ 行里 —— 只挑「失败」两个字会把真正的报错滤掉
 grep -E '^###|全部通过|❌' "$E2E_LOG" || true
 PASSED="$(grep -c '✓' "$E2E_LOG" || true)"
+# 「跑完」那一行只有七条链路都跑过了 run.sh 才会打。光看退出码不够：
+# macOS 自带的 bash 3.2 下，脚本因 unbound variable 这类展开错误中断时退出码是 0，
+# 连 EXIT trap 里都存不住；而且一条断言都没跑成也同样是「没跑完」，不是「一条都没挂」。
+FINISHED="$(grep -c '^### 端到端跑完' "$E2E_LOG" || true)"
 # 失败数：✗ 是一条没过的断言；「❌ 失败 N 项」只是各链路的小结，不重复数；
 # 其余 ❌ 行是脚本自己崩了，单独算。
 ASSERTION_FAILS="$(grep -c '✗' "$E2E_LOG" || true)"
 CRASHES="$(grep -E '❌' "$E2E_LOG" | grep -vc '❌ 失败 [0-9]+ 项' || true)"
 FAILED_CASES=$(( ${ASSERTION_FAILS:-0} + ${CRASHES:-0} ))
-if [[ $E2E_CODE -eq 0 ]]; then
+# 光看退出码不够：run.sh 中途崩掉的那次也可能是 0（bash 3.2 下因展开错误中断时就是这样，
+# EXIT trap 里也存不住），而且一条断言都没跑本来就是「没跑完」，不是「一条都没挂」。
+if [[ $E2E_CODE -eq 0 && "${FINISHED:-0}" -ge 1 && "${PASSED:-0}" -gt 0 ]]; then
   record "端到端" "yes" "${PASSED} 条断言全过"
 else
   grep -E '✗|❌' "$E2E_LOG" | head -30
+  # 没跑到「跑完」那一行的时候，❌ 行里多半什么都没有 —— 把日志末尾摆出来，崩在哪才看得到。
+  if [[ "${FINISHED:-0}" -eq 0 ]]; then
+    tail -15 "$E2E_LOG"
+  fi
   # 「0 条断言没过」是个骗人的说法：链路崩了（脚本起不来、服务没起来）也是没跑完。
   # 那种情况要说清楚是**没跑完**，不是「一条都没挂」。
   if [[ "${FAILED_CASES:-0}" -eq 0 ]]; then
