@@ -22,7 +22,10 @@ public sealed record ProjectSummaryDto(
     /// 规范化后的仓库根（绑定键）。为空表示项目还没绑仓库 ——
     /// agent 在这个仓库里干活就落不到本项目上。
     /// </summary>
-    string? RepoRoot = null);
+    string? RepoRoot = null,
+    /// <summary>归档了：从侧栏、总览、项目列表里收起来了，但什么都没删，随时能恢复。</summary>
+    bool IsArchived = false,
+    DateTimeOffset? ArchivedAt = null);
 
 public sealed record TaskSummaryDto(
     Guid Id,
@@ -83,7 +86,9 @@ public sealed record ProjectConfigDto(
     /// <summary>同时最多几个 agent 能领活（0 = 不限）。</summary>
     int MaxConcurrentAgents = 0,
     /// <summary>每个任务最多能调多少次工具（0 = 不限）。</summary>
-    int MaxToolCallsPerTask = 0);
+    int MaxToolCallsPerTask = 0,
+    /// <summary>归档了：从侧栏、总览、项目列表里收起来了，但什么都没删。</summary>
+    bool IsArchived = false);
 
 public sealed record StatusEventDto(
     Guid Id,

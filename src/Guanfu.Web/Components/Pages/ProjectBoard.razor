@@ -34,13 +34,25 @@ else
             {
                 <a class="wb-back" href="/projects/@ProjectId">← @(Project.Name + " 的所有迭代")</a>
                 <h1>未排期</h1>
-                <p class="wb-muted">还没归到任何迭代的任务。打开任务，在「属性」页签里给它选一个迭代。</p>
+                <p class="wb-muted">还没归到任何迭代的任务。右边「归到迭代」里选一个就行；要一次全归进去，用上面那个「把这里的都归到」。</p>
             }
             else
             {
                 <a class="wb-back" href="/?tab=projects">← 项目</a>
-                <h1>@Project.Name</h1>
+                <h1>
+                    @Project.Name
+                    @if (Project.IsArchived)
+                    {
+                        <span class="wb-tag">已归档</span>
+                    }
+                </h1>
                 <p class="wb-muted">@Percent(Project.Progress) · @Project.DoneTasks/@Project.TotalTasks 完成</p>
+                @if (Project.IsArchived)
+                {
+                    <p class="wb-muted">
+                        这个项目已归档：侧栏、总览和项目列表里不再出现，agent 也不能再往里面建任务。到「设置」页签里可以恢复。
+                    </p>
+                }
             }
         </div>
         <div class="wb-form-row">
@@ -626,7 +638,7 @@ else
     private string PageHeading => ScopedMilestone is { } titleMilestone ? titleMilestone.Name : UnscheduledOnly ? "未排期" : Project?.Name ?? "项目";
 
     /// <summary>「新建任务」只跟着列任务的那两个页签走。</summary>
-    private bool ShowCreateButton => ActiveTab is "milestones" or "tasks";
+    private bool ShowCreateButton => (ActiveTab is "milestones" or "tasks") && Project?.IsArchived != true;
 
     /// <summary>筛选条上的迭代下拉框：值就是 URL 上的范围。</summary>
     private string ScopeValue => MilestoneScope ?? string.Empty;

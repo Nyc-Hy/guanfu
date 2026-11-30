@@ -19,8 +19,17 @@ public interface IProjectService
         /// </summary>
         string? repoPath = null);
     Task<IReadOnlyList<ProjectSummaryDto>> ListAsync(
-        CancellationToken cancellationToken = default, IReadOnlyList<Guid>? projectIds = null);
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<Guid>? projectIds = null,
+        /// <summary>归档的项目默认不列；要列（「已归档的项目」那一页）就传 true。</summary>
+        bool includeArchived = false);
     Task<ProjectSummaryDto?> GetAsync(Guid id, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 归档 / 取消归档项目。归档不是删除：项目从侧栏、总览、项目列表里收起来，
+    /// 里面的任务也默认不列出来，流水、产物、评审全都留着。
+    /// </summary>
+    Task<ProjectSummaryDto> SetArchivedAsync(Guid id, bool archived, CancellationToken cancellationToken = default);
     Task<ProjectSummaryDto> UpdateAsync(
         Guid id,
         string? name = null,
@@ -220,12 +229,20 @@ public sealed class ProjectService(
     }
 
     public async Task<IReadOnlyList<ProjectSummaryDto>> ListAsync(
-        CancellationToken cancellationToken = default, IReadOnlyList<Guid>? projectIds = null)
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<Guid>? projectIds = null,
+        bool includeArchived = false)
     {
         var query = db.Projects.AsQueryable();
         if (projectIds is not null)
         {
             query = query.Where(p => projectIds.Contains(p.Id));
+        }
+
+        if (!includeArchived)
+        {
+            // 归档的项目默认不出现 —— 侧栏、总览、各个页面上的项目下拉走的都是这里
+            query = query.Where(p => !p.IsArchived);
         }
 
         var projects = await query
@@ -240,6 +257,25 @@ public sealed class ProjectService(
         return projects
             .Select(project => BuildSummary(project, rowsByProject[project.Id].ToList()))
             .ToList();
+    }
+
+    public async Task<ProjectSummaryDto> SetArchivedAsync(
+        Guid id,
+        bool archived,
+        CancellationToken cancellationToken = default)
+    {
+        var project = await db.Projects.FirstOrDefaultAsync(p => p.Id == id, cancellationToken)
+                      ?? throw new NotFoundException("项目", id);
+
+        if (project.IsArchived != archived)
+        {
+            project.IsArchived = archived;
+            project.ArchivedAt = archived ? clock.UtcNow : null;
+            project.UpdatedAt = clock.UtcNow;
+            await db.SaveChangesAsync(cancellationToken);
+        }
+
+        return BuildSummary(project, await LoadSummaryRowsAsync([id], null, cancellationToken));
     }
 
     public async Task<ProjectSummaryDto?> GetAsync(Guid id, CancellationToken cancellationToken = default)
@@ -496,7 +532,8 @@ public sealed class ProjectService(
         project.RepoRoot,
         repoWarning,
         project.MaxConcurrentAgents,
-        project.MaxToolCallsPerTask);
+        project.MaxToolCallsPerTask,
+        project.IsArchived);
 
     /// <summary>算项目卡片。任务是只取了统计列的窄行（<see cref="ISummaryTask"/>）。</summary>
     private ProjectSummaryDto BuildSummary<T>(Project project, IReadOnlyList<T> tasks)
@@ -533,6 +570,8 @@ public sealed class ProjectService(
             project.DefaultBranch,
             project.RepoRemote,
             project.WorkspaceId,
-            project.RepoRoot);
+            project.RepoRoot,
+            project.IsArchived,
+            project.ArchivedAt);
     }
 }

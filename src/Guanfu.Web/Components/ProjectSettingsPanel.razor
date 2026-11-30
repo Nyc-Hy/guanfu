@@ -1,11 +1,29 @@
 @* 项目设置的「基本信息」与「高级」。它没有自己的路由 —— 摆在项目页的「设置」页签里。
    两块存的是同一份项目配置，所以共用页尾的一个保存按钮。 *@
 @inject IServiceScopeFactory ScopeFactory
+@inject NavigationManager Nav
+@inject SidebarRefresh Sidebar
 
 @if (Config is null)
 {
     <ErrorNotice Error="LoadError" />
     <div class="wb-empty">@(LoadError is null ? "加载中…" : "项目配置加载失败。")</div>
+}
+else if (Config.IsArchived)
+{
+    @* 归档了的项目：只留恢复这一个动作 —— 人已经不看了，不该再在这里改配置 *@
+    <section class="wb-panel">
+        <h3>已归档</h3>
+        <p class="wb-muted">
+            这个项目已经收起来了：侧栏、总览和项目列表里不再出现，里面的任务也默认不列出来，
+            agent 也不能再往里面建任务。流水、产物、评审全都还在，什么都没删。
+        </p>
+        <div class="wb-form-row">
+            <button class="wb-btn wb-btn-primary" disabled="@Archiving" @onclick="UnarchiveAsync">@(Archiving ? "处理中…" : "恢复这个项目")</button>
+            <a class="wb-btn" href="/projects/archived">看其它已归档的项目</a>
+        </div>
+    </section>
+    <ErrorNotice Error="ActionError" />
 }
 else
 {
@@ -92,6 +110,27 @@ else
         }
     </section>
 
+    @* 归档放在最下面、默认收起：它是「收走」的动作，不该跟「保存」挨在一起被误点 *@
+    <section class="wb-panel">
+        <div class="wb-card-head">
+            <h3>归档</h3>
+            <span class="wb-muted">误建的、做完不再碰的项目</span>
+            <button class="wb-btn wb-btn-ghost wb-btn-sm" @onclick="() => ShowArchive = !ShowArchive">
+                @(ShowArchive ? "收起" : "展开")
+            </button>
+        </div>
+        @if (ShowArchive)
+        {
+            <p class="wb-muted">
+                归档不是删除：项目从侧栏、总览和项目列表里收起来，里面的任务也默认不列出来；
+                流水、产物、评审全都留着，随时能在「已归档的项目」里恢复。agent 不能再往里面建任务。
+            </p>
+            <div class="wb-form-row">
+                <button class="wb-btn wb-btn-danger" disabled="@Archiving" @onclick="ArchiveAsync">@(Archiving ? "处理中…" : "归档这个项目")</button>
+            </div>
+        }
+    </section>
+
     <div class="wb-form-row wb-my-3">
         <button class="wb-btn wb-btn-primary" disabled="@Saving" @onclick="SaveAsync">@(Saving ? "保存中…" : "保存")</button>
     </div>
@@ -117,6 +156,12 @@ else
 
     /// <summary>「高级」那块展开着没有。默认收起。</summary>
     private bool ShowAdvanced { get; set; }
+
+    /// <summary>「归档」那块展开着没有。默认收起。</summary>
+    private bool ShowArchive { get; set; }
+
+    /// <summary>正在归档 / 恢复。</summary>
+    private bool Archiving { get; set; }
 
     private string Name { get; set; } = string.Empty;
     private string Description { get; set; } = string.Empty;
@@ -229,6 +274,68 @@ else
         finally
         {
             Saving = false;
+        }
+    }
+
+    /// <summary>归档项目：收起来但不删。归档完回项目列表 —— 这一页马上就不在人的眼前了。</summary>
+    private async Task ArchiveAsync()
+    {
+        if (Archiving || !RequireHuman("归档项目"))
+        {
+            return;
+        }
+
+        Archiving = true;
+        ActionError = null;
+        StateHasChanged();
+
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            await scope.ServiceProvider.GetRequiredService<IProjectService>().SetArchivedAsync(ProjectId, true);
+
+            // 侧栏的项目列表立刻跟上
+            Sidebar.Notify();
+            Nav.NavigateTo("/?tab=projects");
+        }
+        catch (Exception ex)
+        {
+            ActionError = PageError.From(ex, "归档项目");
+        }
+        finally
+        {
+            Archiving = false;
+        }
+    }
+
+    /// <summary>恢复一个归档了的项目：侧栏和列表里重新出现。</summary>
+    private async Task UnarchiveAsync()
+    {
+        if (Archiving || !RequireHuman("恢复项目"))
+        {
+            return;
+        }
+
+        Archiving = true;
+        ActionError = null;
+        StateHasChanged();
+
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            await scope.ServiceProvider.GetRequiredService<IProjectService>().SetArchivedAsync(ProjectId, false);
+
+            Sidebar.Notify();
+            await ReloadAsync();
+            ActionError = PageError.Notice("已恢复：侧栏和项目列表里又能看到它了。");
+        }
+        catch (Exception ex)
+        {
+            ActionError = PageError.From(ex, "恢复项目");
+        }
+        finally
+        {
+            Archiving = false;
         }
     }
 }

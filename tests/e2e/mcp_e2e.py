@@ -766,6 +766,55 @@ def main() -> int:
     bugs = mcp.call("guanfu_list_tasks", {"projectId": project_id, "type": "bug"})
     expect(all(t.get("type") == "Bug" for t in (bugs or [])), "按类型过滤应只出缺陷")
 
+    # ── 项目归档：收起来但不是删除 ─────────────────────────────────────
+    section("项目归档：收起来但不是删除")
+
+    junk = rest_json(rest, "POST", "/api/projects", {"name": f"e2e 待归档的项目 {suffix}"})
+    junk_task = mcp.call("guanfu_create_task", {"projectId": junk["id"], "title": "e2e 归档项目里的活"})
+    expect(junk_task.get("projectId") == junk["id"], "归档前：能往项目里建任务")
+
+    # 归档要人工凭证：不带凭证的调用应当 401（agent 没有这个工具，REST 这条路也不留给它）
+    archive_url = rest.rstrip("/") + f"/api/projects/{junk['id']}/archive"
+    bare_request = urllib.request.Request(
+        archive_url,
+        data=json.dumps({"archived": True}).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(bare_request, timeout=30) as response:
+            bare_status = response.status
+    except urllib.error.HTTPError as error:
+        bare_status = error.code
+    expect(bare_status == 401, "归档项目不带人工凭证应被拒（401）")
+
+    rest_json(rest, "POST", f"/api/projects/{junk['id']}/archive", {"archived": True})
+
+    listed = rest_json(rest, "GET", "/api/projects")
+    expect(all(p.get("id") != junk["id"] for p in listed), "归档后：项目列表里不再出现")
+    with_archived = rest_json(rest, "GET", "/api/projects?includeArchived=true")
+    expect(any(p.get("id") == junk["id"] and p.get("isArchived") for p in with_archived),
+           "归档后：显式要归档的才带出来，并标着已归档")
+    mcp_projects = mcp.call("guanfu_list_projects", {})
+    expect(all(p.get("id") != junk["id"] for p in (mcp_projects or [])), "归档后：agent 列项目也看不到它")
+    junk_tasks = mcp.call("guanfu_list_tasks", {"projectId": junk["id"]})
+    expect(not junk_tasks, "归档后：里面的任务默认不列出来")
+
+    into_archived = mcp.call("guanfu_create_task", {"projectId": junk["id"], "title": "e2e 悄悄建进来的活"})
+    expect(not into_archived.get("ok") and "已归档" in str(into_archived.get("error")),
+           "归档后：agent 不能再往里面建任务，并说明原因")
+
+    rest_json(rest, "POST", f"/api/projects/{junk['id']}/archive", {"archived": False})
+    restored = rest_json(rest, "GET", f"/api/projects/{junk['id']}")
+    expect(restored.get("isArchived") is False, "恢复后：项目又是正常状态")
+    still_there = mcp.call("guanfu_get_task", {"taskId": junk_task["id"]})
+    expect(still_there.get("id") == junk_task["id"], "归档再恢复：里面的任务原样还在")
+    listed_again = rest_json(rest, "GET", "/api/projects")
+    expect(any(p.get("id") == junk["id"] for p in listed_again), "恢复后：项目列表里又出现")
+
+    # 收尾：这个项目用不着了，再归档一次，别让它留在后面的链路里
+    rest_json(rest, "POST", f"/api/projects/{junk['id']}/archive", {"archived": True})
+
     section("结果")
     if FAILURES:
         print(f"❌ 失败 {len(FAILURES)} 项:")

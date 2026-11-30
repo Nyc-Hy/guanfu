@@ -91,17 +91,26 @@ public sealed class OverviewService(IAppDbContext db, IClock clock,
 
     public async Task<OverviewDto> GetAsync(CancellationToken cancellationToken = default)
     {
+        // 归档的项目从总览上整个收起来：它自己、它的活、它的待批、它的流水都不该再冒出来
         var projects = await db.Projects
             .AsNoTracking()
+            .Where(p => !p.IsArchived)
             .OrderBy(p => p.CreatedAt)
             .ToListAsync(cancellationToken);
 
         var projectNames = projects.ToDictionary(p => p.Id, p => p.Name);
 
+        var archivedProjectIds = await db.Projects
+            .AsNoTracking()
+            .Where(p => p.IsArchived)
+            .Select(p => p.Id)
+            .ToListAsync(cancellationToken);
+
         var pendingApprovals = await db.Approvals
             .AsNoTracking()
             .VisibleTo(currentMember?.Current)
-            .Where(a => a.Status == ApprovalStatus.Pending)
+            .Where(a => a.Status == ApprovalStatus.Pending &&
+                        (a.ProjectId == null || !archivedProjectIds.Contains(a.ProjectId.Value)))
             .OrderByDescending(a => a.CreatedAt)
             .Take(10)
             .ToListAsync(cancellationToken);
@@ -125,6 +134,7 @@ public sealed class OverviewService(IAppDbContext db, IClock clock,
             .AsNoTracking()
             .VisibleTo(scope)
             .Where(t => !t.IsArchived &&
+                        !archivedProjectIds.Contains(t.ProjectId) &&
                         t.Status != TaskStatus.Done &&
                         t.Status != TaskStatus.Blocked &&
                         t.Status != TaskStatus.Cancelled)
@@ -152,6 +162,7 @@ public sealed class OverviewService(IAppDbContext db, IClock clock,
             var myRows = await db.Tasks
                 .AsNoTracking()
                 .Where(t => !t.IsArchived &&
+                            !archivedProjectIds.Contains(t.ProjectId) &&
                             t.Status != TaskStatus.Done &&
                             t.Status != TaskStatus.Cancelled &&
                             (t.AssigneeMemberId == scope.MemberId ||
@@ -187,8 +198,9 @@ public sealed class OverviewService(IAppDbContext db, IClock clock,
 
         var recentCalls = await db.DbCallRecords
             .AsNoTracking()
-            .Where(c => visibleTaskIds == null ||
-                        (c.TaskId != null && visibleTaskIds.Contains(c.TaskId.Value)))
+            .Where(c => !archivedProjectIds.Contains(c.ProjectId) &&
+                        (visibleTaskIds == null ||
+                         (c.TaskId != null && visibleTaskIds.Contains(c.TaskId.Value))))
             .OrderByDescending(c => c.CreatedAt)
             .Take(12)
             .ToListAsync(cancellationToken);
@@ -243,7 +255,8 @@ public sealed class OverviewService(IAppDbContext db, IClock clock,
 
         var events = recentEvents
             .Where(e => visibleTaskIds is null || visibleTaskIds.Contains(e.TaskId))
-            .Where(e => eventTaskById.ContainsKey(e.TaskId))
+            .Where(e => eventTaskById.TryGetValue(e.TaskId, out var eventTask) &&
+                        !archivedProjectIds.Contains(eventTask.ProjectId))
             .Take(20)
             .Select(e =>
             {
@@ -268,7 +281,8 @@ public sealed class OverviewService(IAppDbContext db, IClock clock,
         var since = clock.UtcNow - SessionIdleAfter;
         var sessions = await db.AgentSessions
             .AsNoTracking()
-            .Where(s => s.EndedAt == null && s.LastSeenAt >= since)
+            .Where(s => s.EndedAt == null && s.LastSeenAt >= since &&
+                        !archivedProjectIds.Contains(s.ProjectId))
             .OrderByDescending(s => s.LastSeenAt)
             .Take(12)
             .ToListAsync(cancellationToken);
@@ -324,7 +338,9 @@ public sealed class OverviewService(IAppDbContext db, IClock clock,
                 project.DefaultBranch,
                 project.RepoRemote,
                 project.WorkspaceId,
-                project.RepoRoot));
+                project.RepoRoot,
+                project.IsArchived,
+                project.ArchivedAt));
         }
 
         return new OverviewDto(

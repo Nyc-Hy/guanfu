@@ -272,10 +272,19 @@ public sealed class TaskService(
             throw new GuanfuException("任务标题不能为空。");
         }
 
-        var projectExists = await db.Projects.AnyAsync(p => p.Id == projectId, cancellationToken);
-        if (!projectExists)
+        var projectState = await db.Projects.AsNoTracking()
+            .Where(p => p.Id == projectId)
+            .Select(p => new { p.IsArchived, p.Name })
+            .FirstOrDefaultAsync(cancellationToken);
+        if (projectState is null)
         {
             throw new NotFoundException("项目", projectId);
+        }
+
+        if (projectState.IsArchived)
+        {
+            // 归档的项目人已经不看了：活建进去等于悄悄建在一个没人看见的地方
+            throw new GuanfuException($"项目「{projectState.Name}」已归档 —— 先取消归档，再往里面建任务。");
         }
 
         await using var transaction = milestoneId is null ? null : await db.BeginWriteTransactionAsync(cancellationToken);
@@ -399,8 +408,9 @@ public sealed class TaskService(
 
         if (!includeArchived)
         {
-            // 归档的任务默认不出现
-            query = query.Where(t => !t.IsArchived);
+            // 归档的任务默认不出现；项目归档了，里面的任务也跟着不出现
+            query = query.Where(t => !t.IsArchived &&
+                                     !db.Projects.Any(p => p.Id == t.ProjectId && p.IsArchived));
         }
 
         if (projectId is not null)

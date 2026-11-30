@@ -84,6 +84,14 @@
                 }
                 @* 建项目有自己的页面：建完直接进项目页，第一步就是起一个迭代 *@
                 <a class="wb-side-link wb-side-link-new" href="/projects/new">＋ 新建项目</a>
+                @* 归档了的项目从上面的列表里消失；有归档过的才给入口，免得平白多一项 *@
+                @if (ArchivedCount > 0)
+                {
+                    <a class="wb-side-link @(IsCurrent("/projects/archived") ? "active" : "")" href="/projects/archived">
+                        <span class="wb-side-link-name">已归档的项目</span>
+                        <span class="wb-count">@ArchivedCount</span>
+                    </a>
+                }
             </div>
 
             <div class="wb-side-group">
@@ -182,6 +190,9 @@
 
     private int PendingCount { get; set; }
     private IReadOnlyList<ProjectSummaryDto> ProjectItems { get; set; } = [];
+
+    /// <summary>归档了的项目数。大于 0 时侧栏才摆「已归档的项目」那个入口。</summary>
+    private int ArchivedCount { get; set; }
     private string Theme { get; set; } = "dark";
     private PageError? LoadError { get; set; }
     private CancellationTokenSource? _timerCts;
@@ -318,7 +329,10 @@
             PendingCount = await approvals.CountPendingAsync();
 
             var projects = scope.ServiceProvider.GetRequiredService<IProjectService>();
-            ProjectItems = await projects.ListAsync();
+            // 归档了的不摆在侧栏，只数一个数 —— 「已归档的项目」那个入口靠它决定出不出现
+            var all = await projects.ListAsync(includeArchived: true);
+            ProjectItems = all.Where(p => !p.IsArchived).ToList();
+            ArchivedCount = all.Count - ProjectItems.Count;
 
             HasMembers = await scope.ServiceProvider.GetRequiredService<MemberIdentityResolver>()
                 .HasMembersAsync();

@@ -82,6 +82,7 @@ public class EndpointClassificationTests
         "POST /api/approvals/{approvalId:guid}/revoke",
         "POST /api/approvals/batch-decide",
         "POST /api/projects",
+        "POST /api/projects/{projectId:guid}/archive",
         "PUT /api/projects/{projectId:guid}/config",
         "PUT /api/projects/{projectId:guid}/spec",
         "POST /api/milestones/{milestoneId:guid}/accept",
