@@ -1,9 +1,6 @@
 ﻿@page "/"
 @rendermode InteractiveServer
 @inject IServiceScopeFactory ScopeFactory
-@inject IMetricsService MetricsService
-@inject IProjectService ProjectService
-@inject IProjectSpecService SpecService
 @inject HumanTokenAccessor Tokens
 @inject NavigationManager Nav
 @implements IAsyncDisposable
@@ -13,10 +10,7 @@
 <div class="wb-page-head">
     <div>
         <h1>总览</h1>
-        <p class="wb-muted">
-            <strong>给 agent 用的项目管理工具</strong>：任务、里程碑、依赖、状态机在这里，
-            干活的是 agent；审计与审批是让人敢信这个看板的底座。
-        </p>
+        <p class="wb-muted">@UiText.Positioning</p>
     </div>
     <div class="wb-form-row">
         <span class="wb-muted">每 15 秒自动刷新</span>
@@ -52,9 +46,9 @@ else
             <span class="wb-chip">所有项目通用</span>
         </div>
         <p class="wb-hint">
-            公司 / 团队的规矩写在这里，<strong>每个项目都继承</strong>。
-            项目级与里程碑级的规约在它之上叠加（越具体的越优先，完成定义是三层相加）。
-            不然每个项目抄一遍 —— 抄一遍就会抄漏、改一处就忘了另一处。
+            所有项目通用的规矩写在这里，<strong>每个项目都继承</strong>。
+            项目和迭代自己的规约在它之上叠加 ——
+            不然每个项目抄一遍：抄一遍就会抄漏，改一处就忘了另一处。
         </p>
 
         @if (WorkspaceId == Guid.Empty)
@@ -63,23 +57,24 @@ else
         }
         else
         {
-            <div class="wb-form-row">
-                <label class="wb-label">完成定义（DoD）</label>
+            <div class="wb-field-row">
+                <label class="wb-label">完成定义</label>
                 <textarea class="wb-input wb-textarea" rows="6"
                           placeholder="一行一条，例如&#10;有单测覆盖新增逻辑&#10;文档里的用法同步更新&#10;接口错误码与文档一致"
                           @bind="WorkspaceDoD" @bind:event="oninput" @bind:after="MarkSpecDirty"></textarea>
             </div>
-            <div class="wb-form-row">
-                <label class="wb-label">提交信息约定</label>
+            <p class="wb-hint">一行一条 —— agent 逐条对着做，评审时逐条对着判。</p>
+            <div class="wb-field-row">
+                <label class="wb-label">提交约定</label>
                 <input class="wb-input" placeholder="例如：feat(登录): 补上会话续期；带 REQ-001 编号"
                        @bind="WorkspaceCommitConvention" @bind:event="oninput" @bind:after="MarkSpecDirty" />
             </div>
-            <div class="wb-form-row">
+            <div class="wb-field-row">
                 <label class="wb-label">测试命令</label>
                 <input class="wb-input" placeholder="例如：dotnet test Guanfu.sln"
                        @bind="WorkspaceTestCommand" @bind:event="oninput" @bind:after="MarkSpecDirty" />
             </div>
-            <div class="wb-form-row">
+            <div class="wb-field-row">
                 <label class="wb-label">红线与禁忌</label>
                 <textarea class="wb-input wb-textarea" rows="3"
                           placeholder="不许碰的东西、要人工确认的动作 —— 一行一条"
@@ -96,12 +91,10 @@ else
             </p>
             @if (!CanWrite)
             {
-                <p class="wb-muted">
-                    改标准规约需要人工凭证（工作区里的规矩是所有人共用的，不能由 agent 改）。
-                </p>
+                <p class="wb-muted">改标准规约需要人工凭证 —— 规矩是人的决定，不能由 agent 改。</p>
             }
             <ErrorNotice Error="@CreateError" />
-            <div class="wb-form-row">
+            <div class="wb-form-row wb-mt-3">
                 <button class="wb-btn wb-btn-primary" disabled="@(SavingSpec || !CanWrite)"
                         @onclick="SaveWorkspaceSpecAsync">保存标准规约</button>
                 @if (WorkspaceSpecUpdatedAt is not null)
@@ -111,10 +104,7 @@ else
                     </span>
                 }
             </div>
-            <p class="wb-hint">
-                改标准规约要人工凭证 —— 规矩是人的决定。
-                继承它的项目：@string.Join("、", WorkspaceProjects)
-            </p>
+            <p class="wb-hint">继承它的项目：@string.Join("、", WorkspaceProjects)</p>
         }
     </section>
     }
@@ -122,28 +112,30 @@ else
     {
         @if (Data is null || Data.Projects.Count == 0)
         {
-            @* 一个项目都没有的时候，三块空面板全是噪声 —— 直接给上手路标 *@
+            @* 一个项目都没有的时候，三块空面板全是噪声 —— 直接给上手路标（跟上手页是同一套四步） *@
             <div class="wb-panel wb-onboard">
-                <h3>三步开始用</h3>
+                <h3>四步开始用</h3>
                 <ol class="wb-doc-list">
                     <li>
-                        <strong>建个项目，填上 agent 干活的目录</strong><br />
-                        侧边栏「项目」组里点「＋ 新建项目」，填名字和仓库路径（绝对路径，如
-                        <code>/Users/you/code/your-repo</code>）。观复不碰代码 ——
-                        它只是靠这个认出「agent 在这个目录里干的活属于哪个项目」。
+                        <strong>建个项目</strong><br />
+                        侧栏「项目」组里点「＋ 新建项目」。填上仓库路径的话，
+                        agent 在那个目录里干活会自动归到这个项目 —— 观复只拿它认项目，不碰代码。
+                    </li>
+                    <li>
+                        <strong>起一个迭代版本</strong><br />
+                        比如「12 月版本」。任务建在迭代下面，交付也按迭代打包。
+                    </li>
+                    <li>
+                        <strong>建第一个活</strong><br />
+                        在迭代里点「新建任务」，写清要什么，剩下的交给 agent。
                     </li>
                     <li>
                         <strong>把 agent 接进来</strong><br />
-                        <a href="/connect">接入 agent</a> 页上有现成的配置，复制到 Claude Code / Codex 里就能用。
-                        团队里给 agent 发钥匙、给同事建账号，都在
-                        <a href="/credentials">访问凭证</a> 与 <a href="/members">成员</a> 两页。
-                    </li>
-                    <li>
-                        <strong>agent 领任务干活，要写操作时来审批</strong><br />
-                        agent 自己领任务、回写计划、改代码；改数据库、提交代码、推送、执行命令这几类
-                        要你点头，审批会出现在 <a href="/approvals">待批操作</a> 页。
+                        <a href="/connect">接入 agent</a> 页上有现成的配置，复制到 Claude Code / Codex 里就能用；
+                        然后在客户端里说「从观复领 REQ-001 开干」。
                     </li>
                 </ol>
+                <p class="wb-hint">哪一步做完了会自动判断，<a href="/start">上手页</a>里一步一步带着做。</p>
             </div>
         }
         else
@@ -199,13 +191,14 @@ else
                     <div class="wb-table-scroll">
                         <table class="wb-table">
                             <thead>
-                            <tr><th>任务</th><th>项目</th><th>状态</th><th>负责人</th><th>最后动静</th></tr>
+                            <tr><th class="wb-col-key">编号</th><th>任务</th><th>项目</th><th>状态</th><th>负责人</th><th>最后动静</th></tr>
                             </thead>
                             <tbody>
                             @foreach (var t in Data.MyTasks)
                             {
                                 <tr>
-                                    <td><a class="wb-link-title" href="/tasks/@t.Id">@UiText.TaskRef(t.Key, t.Title)</a></td>
+                                    <td class="wb-col-key">@(string.IsNullOrWhiteSpace(t.Key) ? "—" : t.Key)</td>
+                                    <td><a class="wb-link-title" href="/tasks/@t.Id">@t.Title</a></td>
                                     <td class="wb-muted">@t.ProjectName</td>
                                     <td><span class="wb-chip @UiText.StatusClass(t.Status)">@UiText.Status(t.Status)</span></td>
                                     <td class="wb-muted">@(string.IsNullOrWhiteSpace(t.Assignee) ? "还没人领" : t.Assignee)</td>
@@ -249,13 +242,14 @@ else
                         <div class="wb-table-scroll">
                             <table class="wb-table">
                                 <thead>
-                                <tr><th>任务</th><th>项目</th><th>状态</th>@if (Team) { <th>负责人</th><th>在谁手上</th> }<th>最后动静</th></tr>
+                                <tr><th class="wb-col-key">编号</th><th>任务</th><th>项目</th><th>状态</th>@if (Team) { <th>负责人</th><th>在谁手上</th> }<th>最后动静</th></tr>
                                 </thead>
                                 <tbody>
                                 @foreach (var t in Data.ActiveTasks)
                                 {
                                     <tr>
-                                        <td><a class="wb-link-title" href="/tasks/@t.Id">@UiText.TaskRef(t.Key, t.Title)</a></td>
+                                        <td class="wb-col-key">@(string.IsNullOrWhiteSpace(t.Key) ? "—" : t.Key)</td>
+                                        <td><a class="wb-link-title" href="/tasks/@t.Id">@t.Title</a></td>
                                         <td class="wb-muted">@t.ProjectName</td>
                                         <td><span class="wb-chip @UiText.StatusClass(t.Status)">@UiText.Status(t.Status)</span></td>
                                         @if (Team) { <td class="wb-muted">@(string.IsNullOrWhiteSpace(t.Assignee) ? "—" : t.Assignee)</td> }
@@ -334,34 +328,11 @@ else
     }
     else
     {
-        @* 建项目的表单从侧边栏「＋ 新建项目」进来（?new=1）。
-           仪表盘本身只展示数据 —— 管理入口归侧边栏。 *@
-        @if (ShowCreate)
-        {
-            <div class="wb-panel wb-my-3">
-                <div class="wb-card-head">
-                    <h3>新建项目</h3>
-                    <button class="wb-btn" @onclick="CancelCreate">取消</button>
-                </div>
-                <div class="wb-form-row">
-                    <input class="wb-input" placeholder="项目名称" @bind="NewName" @bind:event="oninput" />
-                    <input class="wb-input" placeholder="描述（可选）" @bind="NewDescription" @bind:event="oninput" />
-                </div>
-                <div class="wb-form-row">
-                    <input class="wb-input" placeholder="本地仓库路径（绝对路径，如 /Users/you/code/your-repo）"
-                           @bind="NewRepoPath" @bind:event="oninput" />
-                </div>
-                <p class="wb-muted">
-                    填了仓库路径，agent 在这个目录里干活就会自动落到本项目 —— 不用再自己传项目 ID。
-                </p>
-                <button class="wb-btn wb-btn-primary" disabled="@(string.IsNullOrWhiteSpace(NewName) || Creating)" @onclick="CreateAsync">创建</button>
-                <ErrorNotice Error="@CreateError" />
-            </div>
-        }
-
+        @* 建项目的表单搬去了 /projects/new（建完直接进项目页）。
+           老链接「?tab=projects&new=1」还会被送过去，见 OnAfterRenderAsync。 *@
         @if (Data is null || Data.Projects.Count == 0)
         {
-            <div class="wb-empty">还没有项目。侧边栏「项目」组里可以新建一个。</div>
+            <div class="wb-empty">还没有项目。<a href="/projects/new">新建一个</a></div>
         }
         else
         {
@@ -403,7 +374,8 @@ else
                             <a class="wb-task-title" href="/projects/@project.Id">@project.Name</a>
                             @if (string.IsNullOrWhiteSpace(project.RepoRoot))
                             {
-                                <span class="wb-tag wb-tag-warn">没绑仓库</span>
+                                @* 仓库路径只是项目的一条信息，不是必填 —— 用中性的标，别做成警告 *@
+                                <span class="wb-tag">没填仓库路径</span>
                             }
                             @if (metrics is { } flags)
                             {
@@ -515,8 +487,8 @@ else
     public string? Tab { get; set; }
 
     /// <summary>
-    /// 「?new=1」打开新建项目的表单。入口在侧边栏，总览页本身只展示数据。
-    /// 表单状态跟着 URL 走 —— 取消就是去掉这个参数，不用另存一份开关。
+    /// 老的「?new=1」入口（以前在总览页里开一张建项目的表单）。
+    /// 表单搬去了 /projects/new —— 见到这个参数就把人送过去，收藏过的链接不会 404。
     /// </summary>
     [SupplyParameterFromQuery(Name = "new")]
     public string? NewFlag { get; set; }
@@ -528,10 +500,6 @@ else
 
     /// <summary>建过成员（团队形态）才摆「负责人」「在谁手上」。</summary>
     private bool Team { get; set; } = true;
-    private bool Creating { get; set; }
-    private string NewName { get; set; } = string.Empty;
-    private string NewDescription { get; set; } = string.Empty;
-    private string NewRepoPath { get; set; } = string.Empty;
     private PageError? LoadError { get; set; }
     private PageError? CreateError { get; set; }
 
@@ -542,14 +510,11 @@ else
     private int SumBlocked => Metrics.Sum(m => m.BlockedTasks);
     private int SumStale => Metrics.Sum(m => m.StaleTasks);
 
-    private bool ShowCreate => NewFlag == "1";
-
-    /// <summary>带 ?new=1 时落在「项目」页签 —— 直奔表单。</summary>
     private string ActiveTab => Tab switch
     {
         "projects" => "projects",
         "spec" => "spec",
-        _ => NewFlag == "1" ? "projects" : "now"
+        _ => "now"
     };
 
     // ---- 工作区标准规约（所有项目通用）----
@@ -595,6 +560,13 @@ else
 
     protected override Task OnAfterRenderAsync(bool firstRender)
     {
+        // 老的建项目入口：送到新页面去。放在渲染之后 —— 参数设置阶段不跳转，预渲染那次也不跳。
+        if (NewFlag == "1")
+        {
+            Nav.NavigateTo("/projects/new", replace: true);
+            return Task.CompletedTask;
+        }
+
         // 只在交互阶段起定时器：预渲染出来的实例用完就扔。
         if (firstRender)
         {
@@ -603,6 +575,20 @@ else
         }
 
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// 切到「规约」页签时把工作区规约读出来。
+    ///
+    /// 以前它只在整页加载和 15 秒自动刷新时读：页内切过去会先看到一句错的
+    /// 「还没有项目，先建个项目才有工作区」，点了刷新或等到下一次自动刷新才出来。
+    /// </summary>
+    protected override async Task OnParametersSetAsync()
+    {
+        if (ActiveTab == "spec" && !_specDirty && Data is not null)
+        {
+            await LoadWorkspaceSpecAsync();
+        }
     }
 
     private void GoTab(string tab) => Nav.NavigateTo($"/?tab={tab}");
@@ -615,13 +601,6 @@ else
 
     private ProjectMetricsDto? MetricsFor(Guid projectId) =>
         Metrics.FirstOrDefault(m => m.ProjectId == projectId);
-
-    /// <summary>关掉表单 —— 去掉 URL 上的 new=1 就没了。</summary>
-    private void CancelCreate()
-    {
-        CreateError = null;
-        Nav.NavigateTo("/?tab=projects", replace: true);
-    }
 
     /// <summary>
     /// 自动刷新。每 tick 独立 scope —— 定时器与页面上的写操作共用电路级
@@ -652,12 +631,15 @@ else
         }
     }
 
-    /// <summary>读工作区标准规约（所有项目通用的底线）。</summary>
+    /// <summary>读工作区标准规约（所有项目通用的底线）。自己开一个 scope：它会被切页签、点刷新、定时器三处调用，别跟它们共用电路级 DbContext（规矩 21）。</summary>
     private async Task LoadWorkspaceSpecAsync()
     {
         try
         {
-            var projects = await ProjectService.ListAsync();
+            using var scope = ScopeFactory.CreateScope();
+
+            // 一个 scope、顺序 await：同一个 DbContext 不能并发用
+            var projects = await scope.ServiceProvider.GetRequiredService<IProjectService>().ListAsync();
             var workspaceId = projects.Select(p => p.WorkspaceId).FirstOrDefault(w => w != Guid.Empty);
 
             if (workspaceId == Guid.Empty)
@@ -668,7 +650,7 @@ else
             WorkspaceId = workspaceId;
             WorkspaceProjects = projects.Where(p => p.WorkspaceId == workspaceId).Select(p => p.Name).ToList();
 
-            var spec = await SpecService.GetForWorkspaceAsync(workspaceId);
+            var spec = await scope.ServiceProvider.GetRequiredService<IProjectSpecService>().GetForWorkspaceAsync(workspaceId);
 
             WorkspaceDoD = string.Join(Environment.NewLine, spec.DefinitionOfDone);
             WorkspaceCommitConvention = spec.CommitConvention ?? string.Empty;
@@ -715,7 +697,9 @@ else
                 Guardrails: WorkspaceGuardrails,
                 MaxConcurrentAgents: WorkspaceMaxAgents);
 
-            var saved = await SpecService.UpdateForWorkspaceAsync(WorkspaceId, input, "human");
+            using var scope = ScopeFactory.CreateScope();
+            var saved = await scope.ServiceProvider.GetRequiredService<IProjectSpecService>()
+                .UpdateForWorkspaceAsync(WorkspaceId, input, "human");
 
             WorkspaceSpecUpdatedAt = saved.UpdatedAt;
             _specDirty = false;
@@ -825,45 +809,6 @@ else
         var who = string.IsNullOrWhiteSpace(evt.Actor) ? null : evt.Actor;
 
         return who is null ? what : $"{who}：{what}";
-    }
-
-    private async Task CreateAsync()
-    {
-        if (Creating)
-        {
-            return;
-        }
-
-        Creating = true;
-        StateHasChanged();
-
-        try
-        {
-            using var scope = ScopeFactory.CreateScope();
-            var projects = scope.ServiceProvider.GetRequiredService<IProjectService>();
-
-            await projects.CreateAsync(
-                NewName,
-                string.IsNullOrWhiteSpace(NewDescription) ? null : NewDescription,
-                repoPath: string.IsNullOrWhiteSpace(NewRepoPath) ? null : NewRepoPath);
-
-            NewName = string.Empty;
-            NewDescription = string.Empty;
-            NewRepoPath = string.Empty;
-            CreateError = null;
-            await ReloadAsync();
-
-            // 建好了就把表单收起来 —— 留着 URL 上的 new=1 会让人以为还没建完。
-            Nav.NavigateTo("/?tab=projects", replace: true);
-        }
-        catch (Exception ex)
-        {
-            CreateError = PageError.From(ex, "新建项目");
-        }
-        finally
-        {
-            Creating = false;
-        }
     }
 
     private static string Relative(DateTimeOffset time)    {

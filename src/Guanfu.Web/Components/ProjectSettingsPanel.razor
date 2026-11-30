@@ -1,0 +1,234 @@
+@* 项目设置的「基本信息」与「高级」。它没有自己的路由 —— 摆在项目页的「设置」页签里。
+   两块存的是同一份项目配置，所以共用页尾的一个保存按钮。 *@
+@inject IServiceScopeFactory ScopeFactory
+
+@if (Config is null)
+{
+    <ErrorNotice Error="LoadError" />
+    <div class="wb-empty">@(LoadError is null ? "加载中…" : "项目配置加载失败。")</div>
+}
+else
+{
+    <section class="wb-panel">
+        <h3>基本信息</h3>
+        <div class="wb-field-row">
+            <label class="wb-label">名称</label>
+            <input class="wb-input" @bind="Name" @bind:event="oninput" />
+        </div>
+        <div class="wb-field-row">
+            <label class="wb-label">描述</label>
+            <input class="wb-input" @bind="Description" @bind:event="oninput" />
+        </div>
+        <div class="wb-field-row">
+            <label class="wb-label">仓库路径</label>
+            <input class="wb-input" placeholder="/Users/you/code/your-repo" @bind="RepoPath" @bind:event="oninput" />
+        </div>
+        <p class="wb-hint">
+            可选。填了之后，agent 在这个目录里干活会自动认出是本项目；
+            留空也能用，只是 agent 每次得自己说明是哪个项目。观复只拿它认项目，不看你的代码改动。
+        </p>
+        @* 同一个仓库被两个项目绑上时，agent 按目录认项目会分不出来 ——
+           这条提醒要在绑定的那一刻就摆出来，别等 agent 撞墙才发现。 *@
+        @if (!string.IsNullOrWhiteSpace(Config.RepoWarning))
+        {
+            <p class="wb-alert wb-alert-warn">@Config.RepoWarning</p>
+        }
+    </section>
+
+    @* 「高级」平时用不到，默认收起 —— 不然它把页尾的保存按钮挤到首屏之外，
+       改个名字的人得翻到底才找得到保存在哪。 *@
+    <section class="wb-panel">
+        <div class="wb-card-head">
+            <h3>高级</h3>
+            <span class="wb-muted">由观复启动 agent 的命令、并发上限、审批通知 —— 平时用不到</span>
+            <button class="wb-btn wb-btn-ghost wb-btn-sm" @onclick="() => ShowAdvanced = !ShowAdvanced">
+                @(ShowAdvanced ? "收起" : "展开")
+            </button>
+        </div>
+        @if (ShowAdvanced)
+        {
+            <div class="wb-field-row">
+                <label class="wb-label">启动命令</label>
+                @* 占位文字里有引号：属性用单引号包，Razor 才不会把 &quot; 当成字面量显示出来 *@
+                <input class="wb-input" placeholder='claude -p "实现 {title}"' @bind="AgentCommand" @bind:event="oninput" />
+            </div>
+            <p class="wb-hint">
+                平时在自己的 agent 客户端里从观复领活就够用；这里配好之后，
+                任务页的「启动 agent」才会替你执行这条外部命令。
+                观复<strong>不提供 AI 服务</strong>，只是执行你写好的命令。
+                可用占位符：<code>{taskId}</code> <code>{title}</code> <code>{project}</code> <code>{repoPath}</code> <code>{description}</code>。
+            </p>
+            <div class="wb-field-row">
+                <label class="wb-label">同时领活</label>
+                <input class="wb-input" type="number" min="0" placeholder="0 = 不限"
+                       @bind="MaxConcurrentAgentsText" @bind:event="oninput" />
+            </div>
+            <p class="wb-hint">同时领活的 agent 上限：超过就领不到，等一个做完再来。</p>
+            <div class="wb-field-row">
+                <label class="wb-label">工具调用</label>
+                <input class="wb-input" type="number" min="0" placeholder="0 = 不限"
+                       @bind="MaxToolCallsPerTaskText" @bind:event="oninput" />
+            </div>
+            <p class="wb-hint">
+                每个任务最多能调多少次工具 —— 防一个 agent 跑飞、把观复当自己的工具箱刷。
+                两个上限都是节流阀：拦的是并发过头，不是越权。填 0 表示不限。
+            </p>
+            <div class="wb-field-row">
+                <label class="wb-label">Webhook</label>
+                <input class="wb-input" placeholder="https://oapi.dingtalk.com/robot/send?access_token=..."
+                       @bind="NotificationWebhookUrl" @bind:event="oninput" />
+            </div>
+            <div class="wb-field-row">
+                <label class="wb-label">通知格式</label>
+                <select class="wb-input" @bind="NotificationFormat">
+                    <option value="generic">通用 JSON</option>
+                    <option value="dingtalk">钉钉</option>
+                    <option value="feishu">飞书</option>
+                </select>
+            </div>
+            <p class="wb-hint">
+                有人请求审批时推一条消息过去，人不在电脑前时审批不会静静躺到过期。一个人在本机用一般不需要。
+            </p>
+        }
+    </section>
+
+    <div class="wb-form-row wb-my-3">
+        <button class="wb-btn wb-btn-primary" disabled="@Saving" @onclick="SaveAsync">@(Saving ? "保存中…" : "保存")</button>
+    </div>
+    <ErrorNotice Error="ActionError" />
+}
+
+@code {
+    [Parameter] public Guid ProjectId { get; set; }
+
+    /// <summary>
+    /// 要人工凭证的动作：没凭证时由摆它的页面亮出门禁面板，这里返回 false、动作不做。
+    /// 改配置是敏感操作 —— REST 那道门管不到直调服务的界面。
+    /// </summary>
+    [Parameter] public Func<string, bool> RequireHuman { get; set; } = _ => false;
+
+    /// <summary>已经加载过的项目。同一个实例被重复设置参数时不重载（免得冲掉手上的草稿）。</summary>
+    private Guid? _loadedProjectId;
+
+    private ProjectConfigDto? Config { get; set; }
+    private PageError? LoadError { get; set; }
+    private PageError? ActionError { get; set; }
+    private bool Saving { get; set; }
+
+    /// <summary>「高级」那块展开着没有。默认收起。</summary>
+    private bool ShowAdvanced { get; set; }
+
+    private string Name { get; set; } = string.Empty;
+    private string Description { get; set; } = string.Empty;
+    private string RepoPath { get; set; } = string.Empty;
+    private string AgentCommand { get; set; } = string.Empty;
+    private string NotificationWebhookUrl { get; set; } = string.Empty;
+    private string NotificationFormat { get; set; } = "generic";
+    private string MaxConcurrentAgentsText { get; set; } = "0";
+    private string MaxToolCallsPerTaskText { get; set; } = "0";
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loadedProjectId != ProjectId)
+        {
+            _loadedProjectId = ProjectId;
+            await ReloadAsync();
+        }
+    }
+
+    private async Task ReloadAsync()
+    {
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            Config = await scope.ServiceProvider.GetRequiredService<IProjectService>().GetConfigAsync(ProjectId);
+
+            Name = Config.Name;
+            Description = Config.Description ?? string.Empty;
+            RepoPath = Config.RepoPath ?? string.Empty;
+            AgentCommand = Config.AgentCommand ?? string.Empty;
+            NotificationWebhookUrl = Config.NotificationWebhookUrl ?? string.Empty;
+            NotificationFormat = Config.NotificationFormat ?? "generic";
+            MaxConcurrentAgentsText = Config.MaxConcurrentAgents.ToString();
+            MaxToolCallsPerTaskText = Config.MaxToolCallsPerTask.ToString();
+            LoadError = null;
+        }
+        catch (Exception ex)
+        {
+            // 别让异常从初始化方法冒出去 —— 冒出去就是整页白屏
+            Config = null;
+            LoadError = PageError.From(ex, "加载项目配置");
+        }
+    }
+
+    /// <summary>
+    /// 并行上限的输入值。填不出来的（空、不是数字）当作 0 = 不限 ——
+    /// 宁可宽松点，也不要因为一个手滑的值把人挡在门外。
+    /// </summary>
+    private int ParseMaxConcurrentAgents() =>
+        int.TryParse(MaxConcurrentAgentsText?.Trim(), out var value) && value > 0
+            ? value
+            : 0;
+
+    /// <summary>每任务工具调用上限（0 = 不限）。</summary>
+    private int ParseMaxToolCallsPerTask() =>
+        int.TryParse(MaxToolCallsPerTaskText?.Trim(), out var value) && value > 0
+            ? value
+            : 0;
+
+    private async Task SaveAsync()
+    {
+        // 连点两次：第二个事件到达时第一个可能还没跑完
+        if (Saving || Config is not { } current)
+        {
+            return;
+        }
+
+        if (!RequireHuman("保存项目设置"))
+        {
+            return;
+        }
+
+        Saving = true;
+        ActionError = null;
+
+        // 立刻把按钮置灰：Blazor 在 await 期间不重绘
+        StateHasChanged();
+
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+
+            // 以下几项界面上不编辑，原样带回去 = 不改：
+            // 命令白名单（约束它的跑命令工具已下线）、远端与默认分支（观复不碰代码之后只是两条信息）。
+            // 老库里存着的值留着，接口还读得到。
+            Config = await scope.ServiceProvider.GetRequiredService<IProjectService>().UpdateConfigAsync(
+                ProjectId,
+                Name,
+                Description,
+                RepoPath,
+                current.RepoRemote,
+                current.DefaultBranch,
+                null,
+                AgentCommand,
+                NotificationWebhookUrl,
+                NotificationFormat,
+                default,
+                ParseMaxConcurrentAgents(),
+                ParseMaxToolCallsPerTask());
+
+            MaxConcurrentAgentsText = Config.MaxConcurrentAgents.ToString();
+            MaxToolCallsPerTaskText = Config.MaxToolCallsPerTask.ToString();
+            ActionError = PageError.Notice("已保存。");
+        }
+        catch (Exception ex)
+        {
+            // 业务异常原文展示（PageError.From 区分业务 / 未知），不再甩裸 ex.Message
+            ActionError = PageError.From(ex, "保存项目设置");
+        }
+        finally
+        {
+            Saving = false;
+        }
+    }
+}

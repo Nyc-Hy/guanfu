@@ -23,7 +23,8 @@ public class Project
     public string Name { get; set; } = string.Empty;
     public string? Description { get; set; }
 
-    // ---- Git 托管（决策 6）----
+    // ---- 仓库信息（决策 6）。v0.25 起只是项目的一条信息：不再当权限边界，
+    // 但会话绑定仍要求 agent 的目录落在它范围内 ----
     public string? RepoPath { get; set; }
     public string? RepoRemote { get; set; }
     public string? DefaultBranch { get; set; } = "main";
@@ -42,7 +43,7 @@ public class Project
 
     /// <summary>
     /// 历史字段：命令白名单（JSON 数组）。约束它的跑命令工具已经下线，
-    /// 现在没有任何地方按它拦截；留着是为了老库里的值能原样读写。
+    /// 现在没有任何地方按它拦截，REST 也不再收它；留着是为了老库里的值能原样读出来。
     /// </summary>
     public string? AllowedCommandsJson { get; set; }
 
@@ -701,7 +702,7 @@ public class DeliveryPackage
     public DateTimeOffset? ShareRevokedAt { get; set; }
 }
 
-/// <summary>审批请求。写操作、git 写操作等必须先过这里。</summary>
+/// <summary>审批请求。写操作（现在是 `db_execute`）必须先过这里。</summary>
 public class Approval
 {
     public Guid Id { get; set; } = Guid.NewGuid();
@@ -711,7 +712,7 @@ public class Approval
     public Project? Project { get; set; }
 
     public string ToolName { get; set; } = string.Empty;
-    /// <summary>审批类别：db.write / git.write / ...</summary>
+    /// <summary>审批类别：现在只有 db.write；老库里可能还有 git.write / shell.write（对应的工具已下线）。</summary>
     public string Kind { get; set; } = string.Empty;
 
     /// <summary>请求参数 JSON（含 SQL 原文）。</summary>
@@ -719,7 +720,7 @@ public class Approval
 
     /// <summary>
     /// 请求参数的指纹（SHA-256）。审批必须绑在**具体操作**上 ——
-    /// 只记「批过一条 shell_run」的话，这条批准换个命令、换个工具还能再用一次，
+    /// 只记「批过一条 db_execute」的话，这条批准换一条 SQL 还能再用一次，
     /// 等于审批形同虚设。续跑时要比对指纹，不一致就拒。
     /// </summary>
     public string? PayloadHash { get; set; }
@@ -776,7 +777,7 @@ public class Approval
     /// 执行结果未知（服务重启导致执行中断）。
     ///
     /// 这条审批在被中断时，那次写操作**可能已经生效**了 ——
-    /// 比如 git commit 已经写进仓库，只是执行方没来得及回写状态。
+    /// 比如那条 SQL 已经提交了事务，只是执行方没来得及回写状态。
     /// 标记出来，人在审批页上一眼能看见「这条的结果要人工确认」，
     /// 别让它跟「执行失败」混为一谈：失败的可以重试，未知的要先查。
     /// </summary>
@@ -855,7 +856,7 @@ public class ToolCallAudit
 /// 两边对不上，审计里的项目/任务归属就只能靠 agent 自觉填。
 ///
 /// 会话把两边接上：这次干活在哪个仓库、属于哪个项目、认领了哪个任务。
-/// 桥接启动时按工作目录自动绑定，agent 之后所有工具调用都自动归属到这里，
+/// agent 调 `guanfu_bind_session`（或请求头里带着工作目录）时绑上，之后所有工具调用都自动归属到这里，
 /// 不用每次自己背项目 GUID。
 /// </summary>
 public class AgentSession

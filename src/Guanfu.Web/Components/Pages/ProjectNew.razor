@@ -1,0 +1,99 @@
+@page "/projects/new"
+@rendermode InteractiveServer
+@inject IServiceScopeFactory ScopeFactory
+@inject NavigationManager Nav
+@inject SidebarRefresh Sidebar
+
+<PageTitle>新建项目 · 观复</PageTitle>
+
+<div class="wb-page-head">
+    <div>
+        <a class="wb-back" href="/?tab=projects">← 项目</a>
+        <h1>新建项目</h1>
+        <p class="wb-muted">
+            一个项目对应一摊活（一个产品、一个仓库）。建好之后先起一个迭代版本，再往里加任务。
+        </p>
+    </div>
+</div>
+
+<section class="wb-panel">
+    <div class="wb-field-row">
+        <label class="wb-label">名称</label>
+        <input class="wb-input" placeholder="项目叫什么，如「示例商城」"
+               @bind="Name" @bind:event="oninput" @onkeydown="OnNameKey" />
+    </div>
+    <div class="wb-field-row">
+        <label class="wb-label">描述</label>
+        <input class="wb-input" placeholder="可选：一句话说明这个项目是做什么的"
+               @bind="Description" @bind:event="oninput" />
+    </div>
+    <div class="wb-field-row">
+        <label class="wb-label">仓库路径</label>
+        <input class="wb-input" placeholder="可选：/Users/you/code/your-repo"
+               @bind="RepoPath" @bind:event="oninput" />
+    </div>
+    <p class="wb-hint">
+        填了之后，agent 在这个目录里干活会自动归到本项目，不用每次自己说明是哪个项目。
+        观复只拿它认项目，不看你的代码改动。
+    </p>
+    <ErrorNotice Error="Error" />
+    <div class="wb-form-row wb-mt-3">
+        <button class="wb-btn wb-btn-primary" disabled="@(string.IsNullOrWhiteSpace(Name) || Creating)"
+                @onclick="CreateAsync">@(Creating ? "创建中…" : "创建")</button>
+        <a class="wb-btn" href="/?tab=projects">取消</a>
+    </div>
+</section>
+
+@code {
+    private string Name { get; set; } = string.Empty;
+    private string Description { get; set; } = string.Empty;
+    private string RepoPath { get; set; } = string.Empty;
+    private bool Creating { get; set; }
+    private PageError? Error { get; set; }
+
+    private void OnNameKey(KeyboardEventArgs args)
+    {
+        if (args.Key == "Enter" && !string.IsNullOrWhiteSpace(Name))
+        {
+            _ = CreateAsync();
+        }
+    }
+
+    private async Task CreateAsync()
+    {
+        // 连点两次：第二个事件到达时第一个可能还没跑完
+        if (Creating)
+        {
+            return;
+        }
+
+        Creating = true;
+        Error = null;
+
+        // 立刻把按钮置灰：Blazor 在 await 期间不重绘
+        StateHasChanged();
+
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var created = await scope.ServiceProvider.GetRequiredService<IProjectService>().CreateAsync(
+                Name.Trim(),
+                string.IsNullOrWhiteSpace(Description) ? null : Description,
+                repoPath: string.IsNullOrWhiteSpace(RepoPath) ? null : RepoPath);
+
+            // 侧栏的项目列表立刻跟上 —— 不等 30 秒的定时器
+            Sidebar.Notify();
+
+            // 建完直接进项目页：那里的第一步就是起一个迭代
+            Nav.NavigateTo($"/projects/{created.Id}");
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, "新建项目");
+        }
+        finally
+        {
+            Creating = false;
+        }
+    }
+}

@@ -57,7 +57,10 @@ pick_python() {
   fi
 
   local candidate
-  for candidate in python3 python; do
+  # 带版本号的名字也认：Homebrew 装的新版 Python 只以 python3.14 这类名字出现，
+  # 系统自带的 python3 又常常低于 3.10 —— 只认 python3 / python 的话在 Mac 上一个都找不到。
+  # 出了更新的版本就往后面补一个。
+  for candidate in python3 python python3.14 python3.13 python3.12 python3.11 python3.10; do
     if command -v "$candidate" >/dev/null 2>&1 &&
        "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1; then
       echo "$candidate"
@@ -83,7 +86,7 @@ fi
 "$DOTNET" build "$ROOT/src/Guanfu.Web/Guanfu.Web.csproj" -v quiet --nologo
 WEB_DLL="$ROOT/src/Guanfu.Web/bin/Debug/net8.0/Guanfu.Web.dll"
 
-echo "起服务: http://127.0.0.1:$PORT  （Python: $PYTHON）"
+echo "起服务: http://127.0.0.1:$PORT  （Python: ${PYTHON}）"
 # 在工程目录下起：配置文件和静态资源都按内容根目录找
 pushd "$ROOT/src/Guanfu.Web" >/dev/null
 # --no-open：服务端启动后会自己开浏览器（给人装在自己电脑上用的），验收时不要弹
@@ -131,5 +134,11 @@ $PYTHON "$ROOT_NATIVE/tests/e2e/restart_e2e.py" --dotnet "$DOTNET_NATIVE" --root
 echo
 echo "### 链路 H：团队协作、项目隔离与备份恢复"
 $PYTHON "$ROOT_NATIVE/tests/e2e/team_e2e.py" --root "$ROOT_NATIVE" --dotnet "$DOTNET_NATIVE" || status=1
+
+# 这一行只有七条链路都跑过了才会打出来。verify.sh 认它，不只认退出码：
+# macOS 自带的 bash 3.2 下，脚本因 unbound variable 这类展开错误中断时退出码会是 0，
+# 连 EXIT trap 里都存不住（trap 一进门看到的就已经是 0）。
+echo
+echo "### 端到端跑完（A/B/C、D、F、G、H 都跑过了）"
 
 exit "$status"

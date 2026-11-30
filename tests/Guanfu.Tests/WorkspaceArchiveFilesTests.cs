@@ -8,7 +8,7 @@ using Guanfu.Infrastructure;
 namespace Guanfu.Tests;
 
 /// <summary>
-/// 工作区搬迁的文件操作（导入不碰数据库，所以放在应用层，CLI 能直接用）。
+/// 工作区搬迁的文件操作（导入不碰数据库，所以放在应用层，谁调都行）。
 /// </summary>
 public class WorkspaceArchiveFilesTests : IDisposable
 {

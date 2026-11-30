@@ -419,7 +419,7 @@ public sealed record ReviewDimensionDto(
     IReadOnlyList<string> Checklist);
 
 /// <summary>
-/// 给 agent 的评审包：维度定义 + 任务上下文 + 变更文件。
+/// 给 agent 的评审包：维度定义 + 任务上下文 + 生效的完成定义。
 /// agent（或它开的子 agent）照着包里的清单逐维度评审，再逐维度回写结论。
 /// </summary>
 public sealed record ReviewPackDto(

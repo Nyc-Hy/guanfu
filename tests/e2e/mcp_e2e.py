@@ -163,7 +163,8 @@ def make_temp_repo(branch: str) -> str | None:
 
 
 def rest_json(rest: str, method: str, path: str, body: dict | None = None):
-    """建项目 / 建里程碑这类「改变观复结构」的动作只走 REST —— MCP 刻意不暴露它们。"""
+    """e2e 里「替人做的动作」走 REST：建带仓库路径的项目（MCP 的 guanfu_create_project
+    刻意不接 repoPath）、改配置、验收、裁决 —— 这些要么要人工凭证，要么 MCP 刻意不暴露。"""
     data = json.dumps(body).encode() if body is not None else None
     headers = {"Content-Type": "application/json"}
 

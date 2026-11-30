@@ -11,6 +11,13 @@ namespace Guanfu.Application.Contracts;
 /// </summary>
 public static class UiText
 {
+    /// <summary>
+    /// 一句话说清观复是什么 —— 各页的页头都用这一句，别各写各的
+    /// （以前总览和上手页一人一句，像两个产品）。
+    /// </summary>
+    public const string Positioning =
+        "一个人带 agent 干活：活是 agent 干的，做到哪一步、产出了什么，记在这儿，不用回头翻对话去问。";
+
     /// <summary>任务状态。</summary>
     public static string Status(TaskStatus status) => status switch
     {

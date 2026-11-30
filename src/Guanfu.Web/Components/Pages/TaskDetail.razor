@@ -1,5 +1,6 @@
 @page "/tasks/{TaskId:guid}"
 @rendermode InteractiveServer
+@using System.Text.Json
 @using Microsoft.AspNetCore.Http
 @using Microsoft.Extensions.DependencyInjection
 @using Microsoft.AspNetCore.Components.Authorization
@@ -7,7 +8,6 @@
 @inject IMemberService MemberStore
 @inject IDocumentService Documents
 @inject IArtifactService Artifacts
-@inject IHandoffService HandoffService
 @inject IMilestoneService Milestones
 @inject IAgentLauncher Launcher
 @inject IReviewService Reviews
@@ -58,10 +58,6 @@ else
                 {
                     <span> · 持有者 @Context.Task.ClaimedBy</span>
                 }
-                @if (!string.IsNullOrWhiteSpace(Context.Project.Branch))
-                {
-                    <span> · ⎇ @Context.Project.Branch</span>
-                }
                 @if (!string.IsNullOrWhiteSpace(Context.Project.HeadSha))
                 {
                     <span> · 当前提交 @Context.Project.HeadSha[..Math.Min(8, Context.Project.HeadSha.Length)]</span>
@@ -70,7 +66,9 @@ else
         </div>
         <div class="wb-form-row">
             <button class="wb-btn" disabled="@Loading" @onclick="() => ReloadAsync(syncInputs: true)">刷新</button>
-            <button class="wb-btn wb-btn-primary" disabled="@(Launching || Launched)"
+            @* 单人形态下活是在自己的 agent 客户端里干的（从观复领活）；
+               这里只是「由观复替你拉起一条外部命令」的次要入口，不该占着主按钮的位置。 *@
+            <button class="wb-btn" disabled="@(Launching || Launched)"
                     @onclick="LaunchAgentAsync"
                     title="@(Gate.Authorized ? "执行项目里配好的外部命令" : "需要人工凭证 —— 这是执行外部命令的入口")">
                 @(Launching ? "启动中…" : Launched ? "已启动" : "启动 agent")
@@ -104,10 +102,11 @@ else
         </div>
     }
 
-    <div class="wb-detail-grid">
+    <div>
         <div class="wb-detail-main">
             @* 十一块面板一次铺开谁也看不过来 —— 按用途分页签，
-               一屏只留当前要看的那几块。页签跟着 URL 走，链接能直接发人。 *@
+               一屏只留当前要看的那几块。页签跟着 URL 走，链接能直接发人。
+               任务属性也是其中一页（以前摆在右侧栏里，窄屏上会被挤成一根竖条）。 *@
             <div class="wb-tabs" role="tablist">
                 <button class="wb-tab @(ActiveTab == "plan" ? "wb-tab-active" : "")" role="tab"
                         aria-selected="@(ActiveTab == "plan")" @onclick='() => GoTab("plan")'>
@@ -129,18 +128,35 @@ else
                         aria-selected="@(ActiveTab == "deliver")" @onclick='() => GoTab("deliver")'>
                     产出 <span class="wb-count">@Context.Artifacts.Count</span>
                 </button>
-                <button class="wb-tab @(ActiveTab == "handoff" ? "wb-tab-active" : "")" role="tab"
-                        aria-selected="@(ActiveTab == "handoff")" @onclick='() => GoTab("handoff")'>
-                    交接
-                </button>
                 <button class="wb-tab @(ActiveTab == "log" ? "wb-tab-active" : "")" role="tab"
                         aria-selected="@(ActiveTab == "log")" @onclick='() => GoTab("log")'>
                     流水 <span class="wb-count">@Events.Count</span>
+                </button>
+                <button class="wb-tab @(ActiveTab == "props" ? "wb-tab-active" : "")" role="tab"
+                        aria-selected="@(ActiveTab == "props")" @onclick='() => GoTab("props")'>
+                    属性
                 </button>
             </div>
 
             @if (ActiveTab == "plan")
             {
+            @* 转过手才出现：上一个 agent 为什么把这个活交出来 —— 接手的人（人也好 agent 也好）
+               最该先知道的就是这个。以前它埋在单独的「交接」页签里，跟一堆别处也有的汇总摆在一起。 *@
+            @if (LastHandoff() is { } handoff)
+            {
+                <section class="wb-panel">
+                    <h3>交接</h3>
+                    <p>
+                        上一个 agent <span class="wb-chip wb-chip-agent">@(handoff.Who ?? "没留名字")</span>
+                        <span title="@UiText.AbsoluteTime(handoff.At)">@Relative(handoff.At)</span> 交出了这个活@(handoff.Why is null ? "，没有留理由" : "，理由：" + handoff.Why)
+                    </p>
+                    @if (HandoffCount > 1)
+                    {
+                        <p class="wb-hint">这个活一共转过 @HandoffCount 次手，每一次谁交给谁都在「流水」里。</p>
+                    }
+                </section>
+            }
+
             <section class="wb-panel">
                 <h3>状态流转</h3>
                 <div class="wb-form-row">
@@ -642,245 +658,8 @@ else
                     }
                 }
             </section>
-
-            <section class="wb-panel">
-                <div class="wb-card-head">
-                    <h3>交接包</h3>
-                    <span class="wb-muted">接手的人一次拿全 · 结构化事实，不编故事</span>
-                </div>
-
-                @if (Handoff is null)
-                {
-                    <p class="wb-muted">交接包还没加载。</p>
-                }
-                else
-                {
-                    <div class="wb-table-scroll">
-                        <table class="wb-table">
-                            <thead>
-                            <tr>
-                                <th class="wb-col-dimension">项</th>
-                                <th>内容</th>
-                            </tr>
-                            </thead>
-                            <tbody>
-                            <tr>
-                                <td>上一个是谁</td>
-                                <td>
-                                    @if (!string.IsNullOrWhiteSpace(Handoff.Handoff?.PreviousHolder))
-                                    {
-                                        <span class="wb-chip wb-chip-agent">@Handoff.Handoff!.PreviousHolder</span>
-                                        @if (Handoff.Handoff.At is DateTimeOffset at)
-                                        {
-                                            <span class="wb-muted">@at.ToLocalTime().ToString("MM-dd HH:mm") 交出</span>
-                                        }
-                                    }
-                                    else
-                                    {
-                                        <span class="wb-muted">没有上一个 —— 这个活还没转过手。</span>
-                                    }
-                                </td>
-                            </tr>
-                            <tr>
-                                <td>为什么交出来</td>
-                                <td>
-                                    @if (!string.IsNullOrWhiteSpace(Handoff.Handoff?.Reason))
-                                    {
-                                        @Handoff.Handoff!.Reason
-                                    }
-                                    else if (string.IsNullOrWhiteSpace(Handoff.Handoff?.PreviousHolder))
-                                    {
-                                        @* 没人交过手，就没什么「为什么」*@
-                                        <span class="wb-muted">这个活还没转过手。</span>
-                                    }
-                                    else
-                                    {
-                                        <span class="wb-muted">他没写理由 —— 接手的人得自己问。</span>
-                                    }
-                                </td>
-                            </tr>
-                            @* 「谁持有」是团队才问的：单人形态下持有的就是你刚对话的那个 agent。
-                               认领与租约照旧在跑，只是不摆出来。 *@
-                            @if (MemberItems.Count > 0)
-                            {
-                                <tr>
-                                    <td>现在在谁手上</td>
-                                    <td>
-                                        @if (!string.IsNullOrWhiteSpace(Handoff.Task.ClaimedBy))
-                                        {
-                                            <span class="wb-chip wb-chip-agent">@Handoff.Task.ClaimedBy</span>
-                                            @if (Handoff.Task.LeaseExpiresAt is DateTimeOffset lease)
-                                            {
-                                                <span class="wb-muted">租约到 @lease.ToLocalTime().ToString("MM-dd HH:mm")</span>
-                                            }
-                                        }
-                                        else
-                                        {
-                                            <span class="wb-muted">没人持有 —— 接手的人可以直接领。</span>
-                                        }
-                                    </td>
-                                </tr>
-                            }
-                            <tr>
-                                <td>分支 / HEAD</td>
-                                <td>
-                                    <span>@(Handoff.Project.Branch ?? "未知")</span>
-                                    @if (!string.IsNullOrWhiteSpace(Handoff.Project.HeadSha))
-                                    {
-                                        <span class="wb-muted">· @Handoff.Project.HeadSha[..Math.Min(8, Handoff.Project.HeadSha.Length)]</span>
-                                    }
-                                </td>
-                            </tr>
-                            <tr>
-                                <td>目标</td>
-                                <td>
-                                    @if (!string.IsNullOrWhiteSpace(Handoff.Spec?.Purpose))
-                                    {
-                                        @Handoff.Spec!.Purpose
-                                    }
-                                    else
-                                    {
-                                        <span class="wb-muted">项目还没填目标。</span>
-                                    }
-                                </td>
-                            </tr>
-                            <tr>
-                                <td>完成定义</td>
-                                <td>
-                                    @if (Handoff.Spec?.DefinitionOfDone is { Count: > 0 } dod)
-                                    {
-                                        <ul class="wb-plain-list">
-                                            @foreach (var item in dod)
-                                            {
-                                                <li>@item</li>
-                                            }
-                                        </ul>
-                                    }
-                                    else
-                                    {
-                                        <span class="wb-muted">还没填完成定义。</span>
-                                    }
-                                </td>
-                            </tr>
-                            <tr>
-                                <td>测试命令</td>
-                                <td>
-                                    @if (!string.IsNullOrWhiteSpace(Handoff.Spec?.TestCommand))
-                                    {
-                                        <code>@Handoff.Spec!.TestCommand</code>
-                                    }
-                                    else
-                                    {
-                                        <span class="wb-muted">没定。</span>
-                                    }
-                                </td>
-                            </tr>
-                            <tr>
-                                <td>文档 / 产物</td>
-                                <td>
-                                    <span class="wb-muted">@Handoff.Documents.Count 个文档 · @Handoff.Artifacts.Count 个产物</span>
-                                    @if (Handoff.LastTestResult is { } test)
-                                    {
-                                        <span class="wb-muted">
-                                            · 最近测试 @test.Passed/@test.Total 通过
-                                            @if (test.Coverage is double cover)
-                                            {
-                                                <text> · 覆盖率 @cover.ToString("P1")</text>
-                                            }
-                                        </span>
-                                    }
-                                </td>
-                            </tr>
-                            <tr>
-                                <td>评审</td>
-                                <td>
-                                    @if (Handoff.Review is { } review)
-                                    {
-                                        <span class="wb-chip">第 @review.Round 轮</span>
-                                        <span class="wb-chip @(review.Verdict == "Passed" ? "wb-chip-ok" : review.Verdict == "Failed" ? "wb-chip-danger" : "")">
-                                            @(review.Verdict == "Passed" ? "通过" : review.Verdict == "Failed" ? "不通过" : "评审中")
-                                        </span>
-                                        <span class="wb-muted">
-                                            @review.Items.Count(i => i.Status == "Pending") 个维度还没结论
-                                        </span>
-                                    }
-                                    else
-                                    {
-                                        <span class="wb-muted">还没开过评审。</span>
-                                    }
-                                </td>
-                            </tr>
-                            <tr>
-                                <td>接下来能去哪</td>
-                                <td>
-                                    @if (Handoff.AllowedTransitions.Count > 0)
-                                    {
-                                        @string.Join("、", Handoff.AllowedTransitions.Select(t => UiText.Status(t)))
-                                    }
-                                    else
-                                    {
-                                        <span class="wb-muted">当前状态没有可去的地方。</span>
-                                    }
-                                </td>
-                            </tr>
-                            </tbody>
-                        </table>
-                    </div>
-
-                    @if (Handoff.HandoffChain.Count > 0)
-                    {
-                        <h4>交接链</h4>
-                        <p class="wb-hint">这个活转过几次手 —— 每次谁交给谁、为什么。</p>
-                        <div class="wb-table-scroll">
-                            <table class="wb-table">
-                                <thead>
-                                <tr>
-                                    <th>时间</th>
-                                    <th>谁交出去</th>
-                                    <th>谁接手</th>
-                                    <th>为什么</th>
-                                </tr>
-                                </thead>
-                                <tbody>
-                                @foreach (var step in Handoff.HandoffChain)
-                                {
-                                    <tr>
-                                        <td class="wb-muted">@step.At.ToLocalTime().ToString("MM-dd HH:mm")</td>
-                                        <td>@(step.From ?? "—")</td>
-                                        <td>@(step.To ?? "还没人接手")</td>
-                                        <td class="wb-muted">
-                                            @if (!string.IsNullOrWhiteSpace(step.Reason))
-                                            {
-                                                @step.Reason
-                                            }
-                                            else
-                                            {
-                                                <text>没写理由</text>
-                                            }
-                                        </td>
-                                    </tr>
-                                }
-                                </tbody>
-                            </table>
-                        </div>
-                    }
-
-                    @if (Handoff.Plan is { } plan)
-                    {
-                        <h4>最新开发计划（第 @plan.Version 版）</h4>
-                        @if (!string.IsNullOrWhiteSpace(plan.Understanding))
-                        {
-                            <p class="wb-pre">@plan.Understanding</p>
-                        }
-                        @if (!string.IsNullOrWhiteSpace(plan.Breakdown))
-                        {
-                            <p class="wb-pre">@plan.Breakdown</p>
-                        }
-                    }
-                }
-            </section>
             }
-            else
+            else if (ActiveTab == "log")
             {
             <section class="wb-panel">
                 <div class="wb-card-head">
@@ -980,10 +759,9 @@ else
                 }
             </section>
             }
-        </div>
-
-        <aside class="wb-detail-side">
-            @* 侧栏三块合成一块 —— 都是任务属性，分成三个面板只是多两道框。 *@
+            else if (ActiveTab == "props")
+            {
+            @* 任务属性：原来摆在右侧栏里，现在是最后一个页签 *@
             <section class="wb-panel">
                 <h3>任务属性</h3>
 
@@ -1011,7 +789,7 @@ else
                 <h4>迭代版本</h4>
                 <div class="wb-field-row">
                     <select class="wb-input" @bind="SelectedMilestoneId" @bind:after="AssignMilestoneAsync">
-                        <option value="">不在任何迭代版本</option>
+                        <option value="">未排期</option>
                         @foreach (var m in MilestoneItems)
                         {
                             <option value="@m.Id">@m.Name（@m.DoneTasks/@m.TotalTasks）</option>
@@ -1020,7 +798,9 @@ else
                 </div>
                 @if (MilestoneItems.Count == 0)
                 {
-                    <p class="wb-muted">项目还没有迭代版本，去项目页的「迭代版本」页签添加。</p>
+                    <p class="wb-muted">
+                        项目还没有迭代版本，<a href="/projects/@Context.Project.Id">去项目页建一个</a>。
+                    </p>
                 }
 
                 <h4>@(MemberItems.Count > 0 ? "分派与归档" : "优先级与归档")</h4>
@@ -1106,14 +886,9 @@ else
                     </select>
                 </div>
                 <p class="wb-muted">编号 @Context.Task.Key 由类型决定（需求 REQ- / 缺陷 BUG- / 优化 OPT-），改类型不改编号。</p>
-
-                <div class="wb-field-row">
-                </div>
-                <p class="wb-muted">
-                    分支是 agent 自己仓库里的事 —— 观复不绑定、不校验。
-                </p>
             </section>
-        </aside>
+            }
+        </div>
     </div>
 }
 
@@ -1130,8 +905,8 @@ else
         "docs" => "docs",
         "review" => "review",
         "deliver" => "deliver",
-        "handoff" => "handoff",
         "log" => "log",
+        "props" => "props",
         _ => "plan"
     };
 
@@ -1153,14 +928,9 @@ else
     /// <summary>这个任务的用量（工具调用次数等）。</summary>
     private TaskUsageDto? Usage { get; set; }
 
-    /// <summary>交接包（切到「交接」页签时才拉）。</summary>
-    private HandoffPackDto? Handoff { get; set; }
-
     /// <summary>逐条判定的说明（按条目键存）。</summary>
     private readonly Dictionary<string, string> _specNotes = new(StringComparer.Ordinal);
     private IReadOnlyList<StatusEventDto> Events { get; set; } = [];
-
-    /// <summary>产出文件。观复自己从 git 数的，不是 agent 自报的。</summary>
 
     /// <summary>干过这个任务的 agent 会话。</summary>
     private IReadOnlyList<AgentSessionDto> SessionItems { get; set; } = [];
@@ -1169,7 +939,6 @@ else
     private bool Busy { get; set; }
     private string SelectedMilestoneId { get; set; } = string.Empty;
     private string SelectedType { get; set; } = "requirement";
-    private string BranchInput { get; set; } = string.Empty;
     private string AssigneeInput { get; set; } = string.Empty;
 
     /// <summary>归属成员（空 = 未分派）。</summary>
@@ -1285,11 +1054,6 @@ else
             await LoadIdentityAsync();
         }
 
-        // 交接包只有那一页用得上 —— 不切过去就不拉
-        if (ActiveTab == "handoff" && Handoff is null)
-        {
-            await LoadHandoffAsync();
-        }
     }
 
     /// <summary>
@@ -1317,19 +1081,6 @@ else
         catch (Exception ex)
         {
             Error = PageError.From(ex, "读成员名单");
-        }
-    }
-
-    /// <summary>拉交接包。</summary>
-    private async Task LoadHandoffAsync()
-    {
-        try
-        {
-            Handoff = await InScopeAsync(sp => sp.GetRequiredService<IHandoffService>().GetAsync(TaskId));
-        }
-        catch (Exception ex)
-        {
-            Error = PageError.From(ex, "加载交接包");
         }
     }
 
@@ -2076,7 +1827,7 @@ else
             }
             else
             {
-                // 没拉起来（分支不对、没配命令…）：把闩锁放掉，改好了还能再试
+                // 没拉起来（没配命令…）：把闩锁放掉，改好了还能再试
                 _launches.Release(key);
                 Error = PageError.Simple($"启动 agent 失败：{result.Error}");
             }
@@ -2226,6 +1977,68 @@ else
     private static string UploadKey(IBrowserFile file) => $"{file.Name}:{file.Size}";
 
     // ---- 事件时间线的展示 ----
+
+    /// <summary>最近一次有人放掉这个活：谁、为什么、什么时候。</summary>
+    private sealed record HandoffLine(string? Who, string? Why, DateTimeOffset At);
+
+    /// <summary>
+    /// 最近一次放手。从流水里的「释放」事件摘 —— 交接的来龙去脉本来就在账本里，
+    /// 不为它另拉一份交接包；没转过手就是 null，页面上那一小块也就不出现。
+    /// </summary>
+    private HandoffLine? LastHandoff()
+    {
+        var last = Events
+            .Where(e => e.EventType == TaskEventTypes.Released)
+            .OrderByDescending(e => e.OccurredAt ?? e.CreatedAt)
+            .FirstOrDefault();
+
+        if (last is null)
+        {
+            return null;
+        }
+
+        // 理由从结构化载荷里取（规矩 20）：Note 是服务层拼给人看的整句
+        // （「释放任务认领：…」），直接摆出来会多出一截前缀。
+        // 单人形态下 agent 不带凭证时 Actor 可能是空的，这时用载荷里它自报的名字。
+        var (agentId, reason) = ReadReleasePayload(last.Payload);
+        return new HandoffLine(
+            !string.IsNullOrWhiteSpace(last.Actor) ? last.Actor : agentId,
+            !string.IsNullOrWhiteSpace(reason) ? reason : last.Note,
+            last.OccurredAt ?? last.CreatedAt);
+    }
+
+    /// <summary>放手事件的结构化载荷：<c>{ agentId, reason }</c>。认不出来就当没有。</summary>
+    private static (string? AgentId, string? Reason) ReadReleasePayload(string? payload)
+    {
+        if (string.IsNullOrWhiteSpace(payload))
+        {
+            return (null, null);
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(payload);
+
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return (null, null);
+            }
+
+            string? Read(string name) =>
+                document.RootElement.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+                    ? value.GetString()
+                    : null;
+
+            return (Read("agentId"), Read("reason"));
+        }
+        catch (JsonException)
+        {
+            return (null, null);
+        }
+    }
+
+    /// <summary>这个活被放掉过几次（每放一次就是转了一回手）。</summary>
+    private int HandoffCount => Events.Count(e => e.EventType == TaskEventTypes.Released);
 
     private static string Relative(DateTimeOffset time)
     {

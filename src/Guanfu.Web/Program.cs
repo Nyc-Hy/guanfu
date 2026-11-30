@@ -78,6 +78,8 @@ builder.Services.AddCascadingAuthenticationState();
 builder.Services.AddSingleton<CurrentMemberScope>();
 builder.Services.AddSingleton<ICurrentMemberScope>(sp => sp.GetRequiredService<CurrentMemberScope>());
 builder.Services.AddScoped<MemberIdentityResolver>();
+// 页面改了侧栏上的东西（比如刚建了项目）时喊一声，侧栏立刻刷新 —— 不等它的 30 秒定时器
+builder.Services.AddSingleton<SidebarRefresh>();
 // 按本地路径收文件（doc_upload 的 localPaths / guanfu_add_artifact 的 localPath）：
 // 只认从本机直接发出来的调用。
 builder.Services.AddSingleton<ILocalFileAccess, LocalFileAccess>();

@@ -7,18 +7,14 @@
 <div class="wb-page-head">
     <div>
         <h1>上手</h1>
-        <p class="wb-muted">
-            观复是<strong>给 agent 用的项目管理工具</strong> —— 活是 agent 干的，
-            做到哪一步、产出了什么，记在这儿，不用回头翻对话去问。
-            三步走完，第一个活就能跑起来。
-        </p>
+        <p class="wb-muted">@UiText.Positioning 四步走完，第一个活就能跑起来。</p>
     </div>
 </div>
 
 <section class="wb-panel">
     <div class="wb-card-head">
-        <h3>三步</h3>
-        <span class="wb-muted">@DoneCount / @Steps.Count 已完成</span>
+        <h3>上手清单</h3>
+        <span class="wb-muted">已完成 @DoneCount / @Steps.Count</span>
     </div>
 
     @if (Error is not null)
@@ -33,8 +29,9 @@
                     <tr><th></th><th>步骤</th><th>为什么</th><th>去哪做</th></tr>
                 </thead>
                 <tbody>
-                @foreach (var step in Steps)
+                @for (var i = 0; i < Steps.Count; i++)
                 {
+                    var step = Steps[i];
                     <tr>
                         <td>
                             @if (step.Done)
@@ -46,7 +43,7 @@
                                 <span class="wb-tag">待办</span>
                             }
                         </td>
-                        <td><strong>@step.Title</strong></td>
+                        <td><strong>@(i + 1). @step.Title</strong></td>
                         <td class="wb-muted">@step.Why</td>
                         <td>
                             <a class="wb-btn" href="@step.Link">@step.Action</a>
@@ -67,7 +64,7 @@
             它自己认领、回写计划与产出、推进状态。
         </li>
         <li>
-            <strong>看进度</strong> —— 总览和项目页看做到哪一步；
+            <strong>看进度</strong> —— 项目页按迭代看做到哪一步；
             切回来接手时，任务页的「进展」与「流水」是来龙去脉。
         </li>
         <li><strong>找产出</strong> —— 任务页的「产出」页签里是 agent 登记的报告、脚本与文档。</li>
@@ -106,6 +103,19 @@
 
             var projects = await scope.ServiceProvider.GetRequiredService<IProjectService>().ListAsync();
 
+            // 列表按创建时间排：第一个就是最早建的那个项目，后面几步去它那儿做
+            var first = projects.FirstOrDefault();
+
+            var milestoneCount = 0;
+            var firstMilestoneId = Guid.Empty;
+
+            if (first is not null)
+            {
+                var milestones = await scope.ServiceProvider.GetRequiredService<IMilestoneService>().ListAsync(first.Id);
+                milestoneCount = milestones.Count;
+                firstMilestoneId = milestones.FirstOrDefault()?.Id ?? Guid.Empty;
+            }
+
             // 「接上了」看两处：绑过会话的 agent 有会话记录；没绑会话、直接带项目调工具的
             // agent 只在工具调用记录里留痕。只看会话，会把已经在干活的 agent 说成「没连上」。
             var sessions = await scope.ServiceProvider.GetRequiredService<IAgentSessionService>()
@@ -116,23 +126,33 @@
 
             var tasks = await scope.ServiceProvider.GetRequiredService<ITaskService>().ListAsync();
 
-            // 列表按创建时间排：第一个就是最早建的那个项目，第三步去它那儿建活
-            var first = projects.FirstOrDefault();
+            var projectPage = first is null ? "/" : $"/projects/{first.Id}";
+
+            // 先有迭代再有任务：建活那一步直接把人送进第一个迭代，任务默认就建在它下面
+            var taskPage = first is null
+                ? "/"
+                : firstMilestoneId == Guid.Empty
+                    ? $"{projectPage}?tab=tasks"
+                    : $"{projectPage}?milestone={firstMilestoneId}";
 
             Steps =
             [
                 new("建一个项目",
-                    "项目是看板的容器 —— 任务、文档、产出都挂在它下面。",
-                    "/?tab=projects&new=1", "去建项目", projects.Count > 0),
+                    "项目是看板的容器 —— 迭代、任务、文档、产出都挂在它下面。",
+                    "/projects/new", "去建项目", projects.Count > 0),
+
+                new("建一个迭代版本",
+                    "一个迭代就是一批要一起做完、一起交付的活，比如「12 月版本」；任务建在它下面。",
+                    projectPage, "去建迭代", milestoneCount > 0),
+
+                new("建第一个活",
+                    "一个任务就是一件要交给 agent 的事：写清要什么，剩下的交给它。",
+                    taskPage, "去建任务", tasks.Count > 0),
 
                 new("把观复接进你的 agent",
                     "一段配置贴进 Claude Code / Codex / Cursor 等客户端，agent 就能领活、回写进度和产出。"
                     + "本机单人用，不用发凭证。",
-                    "/connect", "去复制配置", sessions.Count > 0 || calls.Count > 0),
-
-                new("建第一个活",
-                    "一个任务就是一件要交给 agent 的事：写清要什么，剩下的交给它。",
-                    first is null ? "/" : $"/projects/{first.Id}", "去建任务", tasks.Count > 0)
+                    "/connect", "去复制配置", sessions.Count > 0 || calls.Count > 0)
             ];
         }
         catch (Exception ex)

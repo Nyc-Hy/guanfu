@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace Guanfu.Domain;
 
 /// <summary>
@@ -34,5 +36,58 @@ public static class TaskKeys
         }
 
         return new string(buffer[..len]);
+    }
+
+    /// <summary>
+    /// 编号的排序：先按前缀，再按**数字的大小** —— 不是字符串的字典序。
+    ///
+    /// 编号是按「项目 + 类型」一直往下排的，过了 999 就变成四位（REQ-1000）。
+    /// 按字符串排，它会排到 REQ-101 前面；交付清单、用量排行里任务就乱了序。
+    /// 认不出「前缀-数字」这个形状的（手填的编号）排在同前缀的后面，彼此之间按普通字符串比。
+    /// </summary>
+    public static int Compare(string? left, string? right)
+    {
+        left ??= string.Empty;
+        right ??= string.Empty;
+
+        var byPrefix = string.Compare(PrefixOf(left), PrefixOf(right), StringComparison.OrdinalIgnoreCase);
+        if (byPrefix != 0)
+        {
+            return byPrefix;
+        }
+
+        var leftNumber = NumberOf(left);
+        var rightNumber = NumberOf(right);
+
+        if (leftNumber is { } l && rightNumber is { } r)
+        {
+            return l.CompareTo(r);
+        }
+
+        if (leftNumber is not null)
+        {
+            return -1;
+        }
+
+        return rightNumber is not null ? 1 : string.Compare(left, right, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary><see cref="Compare"/> 包成比较器，给 LINQ 的 OrderBy / ThenBy 用。</summary>
+    public static readonly Comparer<string?> NaturalOrder = Comparer<string?>.Create(Compare);
+
+    private static string PrefixOf(string key)
+    {
+        var dash = key.LastIndexOf('-');
+        return dash > 0 ? key[..dash] : key;
+    }
+
+    private static int? NumberOf(string key)
+    {
+        var dash = key.LastIndexOf('-');
+
+        // 只认纯数字：带正负号、带空格的不算编号的序号部分
+        return dash > 0 && int.TryParse(key[(dash + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var number)
+            ? number
+            : null;
     }
 }
