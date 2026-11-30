@@ -645,12 +645,16 @@ public sealed class DeliveryPackageService(
 
         // 可见性：候选池只能圈**看得见**的活 ——
         // 否则成员能把别人的产物打进交付包发出去。
-        return await db.Tasks.AsNoTracking()
+        var tasks = await db.Tasks.AsNoTracking()
             .VisibleTo(Scope)
             .Where(t => t.MilestoneId != null && scope.Contains(t.MilestoneId!.Value))
             .Where(t => !t.IsArchived)
-            .OrderBy(t => t.Key)
             .ToListAsync(cancellationToken);
+
+        // 按编号排给清单看：要按数字的大小（REQ-999 在 REQ-1000 前面），
+        // 这个比较翻译不成 SQL，所以取回来在内存里排。候选池只有一个迭代那么大。
+        tasks.Sort((a, b) => TaskKeys.Compare(a.Key, b.Key));
+        return tasks;
     }
 
     private static bool IsSqlFile(string name) => name.EndsWith(".sql", StringComparison.OrdinalIgnoreCase);

@@ -4,6 +4,7 @@
 @inject CurrentMemberScope CurrentScope
 @inject IJSRuntime JS
 @inject NavigationManager Nav
+@inject SidebarRefresh Sidebar
 
 <div class="wb-shell">
     @* 移动端抽屉开关：纯 CSS，不引 JS。放在 shell 的第一个子元素，
@@ -26,7 +27,7 @@
                 <a class="wb-side-link @(IsCurrent("/start") ? "active" : "")" href="/start">
                     <span class="wb-side-text">
                         <span class="wb-side-link-name">上手</span>
-                        <span class="wb-side-link-sub">三步用起来</span>
+                        <span class="wb-side-link-sub">四步用起来</span>
                     </span>
                 </a>
                 <a class="wb-side-link wb-side-link-lead @(IsCurrent("/") ? "active" : "")" href="/">
@@ -37,8 +38,11 @@
                 </a>
             </div>
 
+            @* 侧栏按「多常点」分四组：工作 / 记录 / 项目 / 接入与设置。
+               团队那一组只在建过成员之后才出现（单人形态没有可分派的人，也没有钥匙可发）。
+               搜索不占侧栏位 —— 顶栏本来就有一个搜索框。 *@
             <div class="wb-side-group">
-                <div class="wb-side-group-label">治理</div>
+                <div class="wb-side-group-label">记录</div>
                 <a class="wb-side-link @(IsCurrent("/approvals") ? "active" : "")" href="/approvals">
                     <span class="wb-side-text">
                         <span class="wb-side-link-name">待批操作</span>
@@ -78,29 +82,22 @@
                            title="@project.Name">@project.Name</a>
                     }
                 }
-                @* 建项目的入口挨着项目列表 —— 总览页现在是仪表盘，不摆表单了。 *@
-                <a class="wb-side-link wb-side-link-new" href="/?tab=projects&amp;new=1"
-                   @onclick="GoNewProject" @onclick:preventDefault="true">＋ 新建项目</a>
+                @* 建项目有自己的页面：建完直接进项目页，第一步就是起一个迭代 *@
+                <a class="wb-side-link wb-side-link-new" href="/projects/new">＋ 新建项目</a>
             </div>
 
             <div class="wb-side-group">
-                <div class="wb-side-group-label">接入</div>
-                <a class="wb-side-link @(IsCurrent("/mcp-tools") ? "active" : "")" href="/mcp-tools">
-                    <span class="wb-side-text">
-                        <span class="wb-side-link-name">MCP 工具</span>
-                        <span class="wb-side-link-sub">开关 agent 能用哪些工具</span>
-                    </span>
-                </a>
+                <div class="wb-side-group-label">接入与设置</div>
                 <a class="wb-side-link @(IsCurrent("/connect") ? "active" : "")" href="/connect">
                     <span class="wb-side-text">
                         <span class="wb-side-link-name">接入 agent</span>
                         <span class="wb-side-link-sub">把 agent 接进观复</span>
                     </span>
                 </a>
-                <a class="wb-side-link @(IsCurrent("/credentials") ? "active" : "")" href="/credentials">
+                <a class="wb-side-link @(IsCurrent("/mcp-tools") ? "active" : "")" href="/mcp-tools">
                     <span class="wb-side-text">
-                        <span class="wb-side-link-name">访问凭证</span>
-                        <span class="wb-side-link-sub">给成员与 agent 发钥匙</span>
+                        <span class="wb-side-link-name">MCP 工具</span>
+                        <span class="wb-side-link-sub">开关 agent 能用哪些工具</span>
                     </span>
                 </a>
                 <a class="wb-side-link @(IsCurrent("/db-connections") ? "active" : "")" href="/db-connections">
@@ -109,33 +106,32 @@
                         <span class="wb-side-link-sub">配库与免审批规则</span>
                     </span>
                 </a>
-            </div>
-
-            <div class="wb-side-group">
-                <div class="wb-side-group-label">团队</div>
-                <a class="wb-side-link @(IsCurrent("/members") ? "active" : "")" href="/members">
-                    <span class="wb-side-text">
-                        <span class="wb-side-link-name">成员</span>
-                        <span class="wb-side-link-sub">谁在这个部署里</span>
-                    </span>
-                </a>
-            </div>
-
-            <div class="wb-side-group">
-                <div class="wb-side-group-label">运维</div>
                 <a class="wb-side-link @(IsCurrent("/workspace") ? "active" : "")" href="/workspace">
                     <span class="wb-side-text">
                         <span class="wb-side-link-name">工作区</span>
                         <span class="wb-side-link-sub">导出导入，换机用</span>
                     </span>
                 </a>
-                <a class="wb-side-link @(IsCurrent("/search") ? "active" : "")" href="/search">
-                    <span class="wb-side-text">
-                        <span class="wb-side-link-name">搜索</span>
-                        <span class="wb-side-link-sub">任务文档调用一起搜</span>
-                    </span>
-                </a>
             </div>
+
+            @if (HasMembers)
+            {
+                <div class="wb-side-group">
+                    <div class="wb-side-group-label">团队</div>
+                    <a class="wb-side-link @(IsCurrent("/members") ? "active" : "")" href="/members">
+                        <span class="wb-side-text">
+                            <span class="wb-side-link-name">成员</span>
+                            <span class="wb-side-link-sub">谁在这个部署里</span>
+                        </span>
+                    </a>
+                    <a class="wb-side-link @(IsCurrent("/credentials") ? "active" : "")" href="/credentials">
+                        <span class="wb-side-text">
+                            <span class="wb-side-link-name">访问凭证</span>
+                            <span class="wb-side-link-sub">给成员与 agent 发钥匙</span>
+                        </span>
+                    </a>
+                </div>
+            }
         </nav>
     </aside>
 
@@ -189,6 +185,7 @@
     private string Theme { get; set; } = "dark";
     private PageError? LoadError { get; set; }
     private CancellationTokenSource? _timerCts;
+    private IDisposable? _sidebarSubscription;
 
     /// <summary>当前登录的成员（没登录就是 null）。</summary>
     private string? CurrentUser { get; set; }
@@ -206,6 +203,33 @@
         CurrentUser = CurrentScope.Current?.DisplayName;
         IsAdmin = CurrentScope.Current?.IsAdmin == true;
         await RefreshAsync();
+    }
+
+    /// <summary>
+    /// 别的页面喊了一声（刚建了项目）。回到自己的电路再查库 ——
+    /// 这条电路要是已经不在了，喊了也白喊，吞掉就行：30 秒的定时器还会再刷。
+    /// </summary>
+    private void OnSidebarChanged()
+    {
+        try
+        {
+            _ = InvokeAsync(async () =>
+            {
+                try
+                {
+                    await RefreshAsync();
+                    StateHasChanged();
+                }
+                catch (Exception)
+                {
+                    // 布局包住每一个页面：这里抛出去就是整页白屏
+                }
+            });
+        }
+        catch (Exception)
+        {
+            // 电路已经断了
+        }
     }
 
     /// <summary>退出登录：清掉会话 Cookie，再整页重载（新的电路才认）。</summary>
@@ -247,6 +271,10 @@
         {
             // JS 还没就绪（或被禁用了）：不影响页面本身
         }
+
+        // 页面改了侧栏上的东西（刚建了项目）时立刻刷，不等定时器。
+        // 在交互阶段才订阅：预渲染出来的实例用完就扔，别让它挂着一个永远触发不到的订阅。
+        _sidebarSubscription = Sidebar.Subscribe(OnSidebarChanged);
 
         _timerCts = new CancellationTokenSource();
         _ = RunBadgeTimerAsync(_timerCts.Token);
@@ -310,12 +338,6 @@
     }
 
     /// <summary>
-    /// 跳到总览页的「项目」页签并打开新建表单。
-    /// preventDefault 挡掉了 href 的整页跳转 —— 走应用内导航，不用重连电路。
-    /// </summary>
-    private void GoNewProject() => Nav.NavigateTo("/?tab=projects&new=1");
-
-    /// <summary>
     /// 当前路由是不是这一项（用于侧边栏高亮）。
     /// 项目页是 /projects/{id}，按前缀匹配；根路径要精确匹配。
     /// </summary>
@@ -354,6 +376,7 @@
     public async ValueTask DisposeAsync()
     {
         Nav.LocationChanged -= OnLocationChanged;
+        _sidebarSubscription?.Dispose();
 
         if (_timerCts is not null)
         {

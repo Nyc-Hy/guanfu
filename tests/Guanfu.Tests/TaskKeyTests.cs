@@ -60,6 +60,52 @@ public class TaskKeyTests
         Assert.NotEqual(TaskService.NormalizeKey("REQ-001"), TaskService.NormalizeKey("REQ-01"));
     }
 
+    /// <summary>
+    /// 编号是按「项目 + 类型」一直往下排的，不跟着迭代重数 —— 所以迟早会过 999。
+    /// 「000」只是最少三位，过了就是四位，不是上限。
+    /// </summary>
+    [Fact]
+    public async Task 编号过了999之后接着往下排()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("测试项目");
+
+        // 不真建 999 个：手填一个 REQ-999 把号占住，下一个自动号就该是 1000
+        await host.Tasks.CreateAsync(project.Id, "第九百九十九个", key: "REQ-999");
+
+        var thousand = await host.Tasks.CreateAsync(project.Id, "第一千个");
+        var next = await host.Tasks.CreateAsync(project.Id, "再下一个");
+
+        Assert.Equal("REQ-1000", thousand.Key);
+        Assert.Equal("REQ-1001", next.Key);
+
+        // 四位的编号照样找得到，嘴上少个连字符也找得到
+        var found = await host.Tasks.ListAsync(project.Id, key: "req1000");
+
+        Assert.Single(found);
+        Assert.Equal(thousand.Id, found[0].Id);
+    }
+
+    [Fact]
+    public void 编号排序按数字的大小而不是字典序()
+    {
+        var keys = new[] { "REQ-1000", "REQ-101", "REQ-999", "REQ-1001", "BUG-2", "REQ-100" };
+
+        Array.Sort(keys, TaskKeys.Compare);
+
+        Assert.Equal(new[] { "BUG-2", "REQ-100", "REQ-101", "REQ-999", "REQ-1000", "REQ-1001" }, keys);
+    }
+
+    [Fact]
+    public void 认不出形状的编号排在同前缀的后面()
+    {
+        var keys = new[] { "REQ-手填", "REQ-10", "REQ", "REQ-2" };
+
+        Array.Sort(keys, TaskKeys.Compare);
+
+        Assert.Equal(new[] { "REQ-2", "REQ-10", "REQ", "REQ-手填" }, keys);
+    }
+
     [Fact]
     public async Task 项目内编号不能重号()
     {

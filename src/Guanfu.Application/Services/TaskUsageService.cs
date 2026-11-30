@@ -185,7 +185,8 @@ public sealed class TaskUsageService(
             tasks.Count,
             calls.Count,
             project?.MaxToolCallsPerTask ?? 0,
-            perTask.OrderByDescending(t => t.ToolCalls).ThenBy(t => t.Key).Take(take).ToList(),
+            // 次序键是编号：同调用次数的按编号的数字大小排，不是字典序（REQ-999 在 REQ-1000 前面）
+            perTask.OrderByDescending(t => t.ToolCalls).ThenBy(t => t.Key, TaskKeys.NaturalOrder).Take(take).ToList(),
             byAgent);
     }
 

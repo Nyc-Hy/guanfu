@@ -1,0 +1,204 @@
+@* 项目级规约（人定的规矩，agent 开工前读它、评审时拿它当尺子）。
+   它没有自己的路由 —— 摆在项目页的「规约」页签里。 *@
+@inject IServiceScopeFactory ScopeFactory
+
+@if (LoadError is not null)
+{
+    <ErrorNotice Error="LoadError" />
+}
+else
+{
+    <section class="wb-panel">
+        <h3>项目级规约</h3>
+        <p class="wb-hint">
+            这是<strong>人定的规矩</strong>，agent 开工前会读到它，评审时也拿它当尺子。
+            写下来的目的不是留档，是让「什么算做完」不再各说各话 ——
+            agent 只填了就写不出来的部分，你把完成定义逐条写清楚。
+        </p>
+
+        <div class="wb-field-row">
+            <label class="wb-label">项目目标</label>
+            <textarea class="wb-input wb-textarea" rows="3"
+                      placeholder="这个项目要解决什么问题？agent 开工前先读它。"
+                      @bind="SpecPurpose" @bind:event="oninput"></textarea>
+        </div>
+
+        @if (WorkspaceDoD.Count > 0)
+        {
+            <div class="wb-field-row">
+                <label class="wb-label">通用要求</label>
+                <ul class="wb-plain-list">
+                    @foreach (var item in WorkspaceDoD)
+                    {
+                        <li>@item</li>
+                    }
+                </ul>
+            </div>
+            <p class="wb-hint">
+                上面这些是<strong>所有项目</strong>都要满足的（在总览的「规约」页签里改），已经自动继承 ——
+                下面只填这个项目<strong>额外</strong>要的，不用把上面再抄一遍。
+            </p>
+        }
+
+        <div class="wb-field-row">
+            <label class="wb-label">完成定义</label>
+            <textarea class="wb-input wb-textarea" rows="6"
+                      placeholder="一行一条，例如&#10;有单测覆盖新增逻辑&#10;文档里的用法同步更新&#10;接口错误码与文档一致"
+                      @bind="SpecDefinitionOfDone" @bind:event="oninput"></textarea>
+        </div>
+        <p class="wb-hint">一行一条 —— agent 逐条对着做，评审时逐条对着判。某个迭代还要加条件的，在那个迭代的「属性」页签里写。</p>
+
+        <div class="wb-field-row">
+            <label class="wb-label">提交约定</label>
+            <input class="wb-input" placeholder="例如：feat(登录): 补上会话续期；带 REQ-001 编号"
+                   @bind="SpecCommitConvention" @bind:event="oninput" />
+        </div>
+
+        <div class="wb-field-row">
+            <label class="wb-label">测试命令</label>
+            <input class="wb-input" placeholder="例如：dotnet test Guanfu.sln"
+                   @bind="SpecTestCommand" @bind:event="oninput" />
+        </div>
+
+        <div class="wb-field-row">
+            <label class="wb-label">分支约定</label>
+            <input class="wb-input" placeholder="例如：feature/REQ-001-登录续期"
+                   @bind="SpecBranchConvention" @bind:event="oninput" />
+        </div>
+
+        <div class="wb-field-row">
+            <label class="wb-label">红线与禁忌</label>
+            <textarea class="wb-input wb-textarea" rows="3"
+                      placeholder="不许碰的东西、要人工确认的动作 —— 一行一条"
+                      @bind="SpecGuardrails" @bind:event="oninput"></textarea>
+        </div>
+
+        <div class="wb-form-row wb-mt-3">
+            <button class="wb-btn wb-btn-primary" disabled="@Saving" @onclick="SaveSpecAsync">@(Saving ? "保存中…" : "保存规约")</button>
+            @if (SpecUpdatedAt is not null)
+            {
+                <span class="wb-muted">
+                    上次更新 @SpecUpdatedAt.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm")
+                    @if (!string.IsNullOrWhiteSpace(SpecUpdatedBy))
+                    {
+                        <text> · @SpecUpdatedBy</text>
+                    }
+                </span>
+            }
+        </div>
+        <ErrorNotice Error="ActionError" />
+    </section>
+}
+
+@code {
+    [Parameter] public Guid ProjectId { get; set; }
+
+    /// <summary>
+    /// 要人工凭证的动作：没凭证时由摆它的页面亮出门禁面板，这里返回 false、动作不做。
+    /// 改规矩是人的决定 —— agent 不该自己改「什么算做完」。
+    /// </summary>
+    [Parameter] public Func<string, bool> RequireHuman { get; set; } = _ => false;
+
+    /// <summary>已经加载过的项目。同一个实例被重复设置参数时不重载（免得冲掉手上的草稿）。</summary>
+    private Guid? _loadedProjectId;
+
+    private PageError? LoadError { get; set; }
+    private PageError? ActionError { get; set; }
+    private bool Saving { get; set; }
+
+    private string SpecPurpose { get; set; } = string.Empty;
+    private string SpecDefinitionOfDone { get; set; } = string.Empty;
+    private string SpecCommitConvention { get; set; } = string.Empty;
+    private string SpecTestCommand { get; set; } = string.Empty;
+    private string SpecBranchConvention { get; set; } = string.Empty;
+    private string SpecGuardrails { get; set; } = string.Empty;
+    private DateTimeOffset? SpecUpdatedAt { get; set; }
+    private string? SpecUpdatedBy { get; set; }
+
+    /// <summary>工作区级的那几条（项目继承来的，只读摆出来）。</summary>
+    private List<string> WorkspaceDoD { get; set; } = [];
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loadedProjectId != ProjectId)
+        {
+            _loadedProjectId = ProjectId;
+            await LoadAsync();
+        }
+    }
+
+    /// <summary>把规约读进表单，连同工作区级那几条（摆出来是为了让人不重抄）。</summary>
+    private async Task LoadAsync()
+    {
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+
+            // 一个 scope、顺序 await：同一个 DbContext 不能并发用（规矩 21）
+            var spec = await scope.ServiceProvider.GetRequiredService<IProjectSpecService>().GetAsync(ProjectId);
+
+            var workspaceId = (await scope.ServiceProvider.GetRequiredService<IProjectService>().GetAsync(ProjectId))?.WorkspaceId ?? Guid.Empty;
+            if (workspaceId != Guid.Empty)
+            {
+                var workspaceSpec = await scope.ServiceProvider.GetRequiredService<IProjectSpecService>().GetForWorkspaceAsync(workspaceId);
+                WorkspaceDoD = workspaceSpec.DefinitionOfDone.ToList();
+            }
+
+            SpecPurpose = spec.Purpose ?? string.Empty;
+            SpecDefinitionOfDone = string.Join(Environment.NewLine, spec.DefinitionOfDone);
+            SpecCommitConvention = spec.CommitConvention ?? string.Empty;
+            SpecTestCommand = spec.TestCommand ?? string.Empty;
+            SpecBranchConvention = spec.BranchConvention ?? string.Empty;
+            SpecGuardrails = spec.Guardrails ?? string.Empty;
+            SpecUpdatedAt = spec.UpdatedAt;
+            SpecUpdatedBy = spec.UpdatedBy;
+            LoadError = null;
+        }
+        catch (Exception ex)
+        {
+            // 规约读不到不该把整页搞挂 —— 这里只报自己这一块的错
+            LoadError = PageError.From(ex, "读取项目规约");
+        }
+    }
+
+    /// <summary>保存规约。整份覆盖 —— 规矩是「现在该是什么样」，不是补丁。</summary>
+    private async Task SaveSpecAsync()
+    {
+        if (Saving || !RequireHuman("保存规约"))
+        {
+            return;
+        }
+
+        Saving = true;
+        ActionError = null;
+
+        // 立刻把按钮置灰：Blazor 在 await 期间不重绘
+        StateHasChanged();
+
+        try
+        {
+            var input = new ProjectSpecInput(
+                SpecPurpose,
+                SpecDefinitionOfDone.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList(),
+                SpecCommitConvention,
+                SpecTestCommand,
+                SpecBranchConvention,
+                SpecGuardrails);
+
+            using var scope = ScopeFactory.CreateScope();
+            var saved = await scope.ServiceProvider.GetRequiredService<IProjectSpecService>().UpdateAsync(ProjectId, input, "human");
+
+            SpecUpdatedAt = saved.UpdatedAt;
+            SpecUpdatedBy = saved.UpdatedBy;
+            ActionError = PageError.Notice("规约已保存 —— agent 下次开工就能读到。");
+        }
+        catch (Exception ex)
+        {
+            ActionError = PageError.From(ex, "保存项目规约");
+        }
+        finally
+        {
+            Saving = false;
+        }
+    }
+}

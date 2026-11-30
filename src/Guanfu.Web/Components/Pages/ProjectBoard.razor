@@ -1,5 +1,7 @@
 @page "/projects/{ProjectId:guid}"
-@inject CurrentMemberScope CurrentMember
+@using System.Globalization
+@using Microsoft.AspNetCore.Http
+@inject HumanTokenAccessor Tokens
 @rendermode InteractiveServer
 @using Guanfu.Application.Services
 @inject IServiceScopeFactory ScopeFactory
@@ -7,7 +9,7 @@
 @inject IJSRuntime JS
 @implements IAsyncDisposable
 
-<PageTitle>项目任务 · 观复</PageTitle>
+<PageTitle>@PageHeading · 观复</PageTitle>
 
 @if (Loading && Project is null)
 {
@@ -22,244 +24,180 @@ else
 {
     <div class="wb-page-head">
         <div>
-            <a class="wb-back" href="/">← 项目</a>
-            <h1>@Project.Name</h1>
-            <p class="wb-muted">
-                @Percent(Project.Progress) · @Project.DoneTasks/@Project.TotalTasks 完成
-                @if (!string.IsNullOrWhiteSpace(Project.Branch))
-                {
-                    <span> · ⎇ @Project.Branch</span>
-                }
-            </p>
+            @if (ScopedMilestone is { } scopedHead)
+            {
+                <a class="wb-back" href="/projects/@ProjectId">← @(Project.Name + " 的所有迭代")</a>
+                <h1>@scopedHead.Name</h1>
+                <p class="wb-muted">@MilestoneSummary(scopedHead)</p>
+            }
+            else if (UnscheduledOnly)
+            {
+                <a class="wb-back" href="/projects/@ProjectId">← @(Project.Name + " 的所有迭代")</a>
+                <h1>未排期</h1>
+                <p class="wb-muted">还没归到任何迭代的任务。打开任务，在「属性」页签里给它选一个迭代。</p>
+            }
+            else
+            {
+                <a class="wb-back" href="/?tab=projects">← 项目</a>
+                <h1>@Project.Name</h1>
+                <p class="wb-muted">@Percent(Project.Progress) · @Project.DoneTasks/@Project.TotalTasks 完成</p>
+            }
         </div>
         <div class="wb-form-row">
-            <a class="wb-btn" href="/projects/@ProjectId/settings">设置</a>
-            <button class="wb-btn wb-btn-primary" @onclick="ToggleCreate">@(ShowCreate ? "取消" : "新建任务")</button>
+            @* 「新建任务」只跟着列任务的那几个页签走 —— 规约、设置这些表单页上摆着它没意义 *@
+            @if (ShowCreateButton)
+            {
+                <button class="wb-btn wb-btn-primary" @onclick="ToggleCreate">@(ShowCreate ? "取消" : "新建任务")</button>
+            }
         </div>
     </div>
 
     @if (ShowCreate)
     {
         <div class="wb-panel">
-            <div class="wb-form-row">
-                <input class="wb-input" placeholder="任务标题" @bind="NewTitle" @bind:event="oninput" />
-                <input class="wb-input" placeholder="描述（可选）" @bind="NewDescription" @bind:event="oninput" />
-                <button class="wb-btn wb-btn-primary" disabled="@(string.IsNullOrWhiteSpace(NewTitle) || Busy)" @onclick="CreateTaskAsync">创建</button>
+            <div class="wb-card-head">
+                <h3>新建任务</h3>
+                <span class="wb-muted">@NewTaskTarget</span>
             </div>
-            <div class="wb-form-row">
+            <div class="wb-field-row">
+                <label class="wb-label">标题</label>
+                <input class="wb-input" placeholder="一句话说清要做什么，如「购物车结算页」"
+                       @bind="NewTitle" @bind:event="oninput" @onkeydown="OnNewTitleKey" />
+            </div>
+            <div class="wb-field-row">
+                <label class="wb-label">描述</label>
+                <input class="wb-input" placeholder="可选：背景、要达到的效果，或需求文档放在哪"
+                       @bind="NewDescription" @bind:event="oninput" />
+            </div>
+            <div class="wb-field-row">
                 <label class="wb-label">类型</label>
                 <select class="wb-input" @bind="NewType">
                     <option value="requirement">需求</option>
                     <option value="bug">缺陷</option>
                     <option value="optimization">优化</option>
                 </select>
-                <label class="wb-label">绑定分支</label>
-                <input class="wb-input" placeholder="如 feature/login（可选）" @bind="NewBranch" @bind:event="oninput" />
+                <label class="wb-label">迭代版本</label>
+                <select class="wb-input" @bind="NewMilestoneId">
+                    <option value="">未排期</option>
+                    @foreach (var m in MilestoneItems)
+                    {
+                        <option value="@m.Id">@m.Name</option>
+                    }
+                </select>
             </div>
-            <ErrorNotice Error="Error" />
+            <div class="wb-form-row wb-mt-3">
+                <button class="wb-btn wb-btn-primary" disabled="@(string.IsNullOrWhiteSpace(NewTitle) || Busy)"
+                        @onclick="CreateTaskAsync">创建</button>
+                <button class="wb-btn" @onclick="ToggleCreate">取消</button>
+            </div>
         </div>
     }
 
     <ErrorNotice Error="LoadError" />
     <ErrorNotice Error="Error" />
 
-    <div class="wb-tabs" role="tablist">
-        <button class="wb-tab @(ActiveTab == "tasks" ? "wb-tab-active" : "")" role="tab"
-                aria-selected="@(ActiveTab == "tasks")" @onclick='() => SwitchTabAsync("tasks")'>
-            任务 <span class="wb-count">@FilteredItems.Count</span>
-        </button>
-        <button class="wb-tab @(ActiveTab == "dispatch" ? "wb-tab-active" : "")" role="tab"
-                aria-selected="@(ActiveTab == "dispatch")" @onclick='() => SwitchTabAsync("dispatch")'>
-            现在能干 <span class="wb-count">@Dispatch.ReadyCount</span>
-        </button>
-        <button class="wb-tab @(ActiveTab == "milestones" ? "wb-tab-active" : "")" role="tab"
-                aria-selected="@(ActiveTab == "milestones")" @onclick='() => SwitchTabAsync("milestones")'>
-            迭代版本 <span class="wb-count">@MilestoneItems.Count</span>
-        </button>
-    </div>
-
-    @if (ActiveTab == "dispatch")
+    @* 门禁面板只在真要用到它的时候才出现（规矩 67）：改规约、改项目设置、改迭代的完成定义、验收，要人工凭证 *@
+    @if (ShowGate)
     {
-    <section class="wb-panel">
-        <div class="wb-card-head">
-            <h3>建议先做</h3>
-            <span class="wb-chip">按优先级 · 权重 · 等了多久 · 能解锁几个排</span>
-        </div>
-        @if (Suggestions.Count == 0)
-        {
-            <p class="wb-muted">现在没有可以开工的活。</p>
-        }
-        else
-        {
-            <div class="wb-table-scroll">
-                <table class="wb-table">
-                    <thead>
-                    <tr><th>顺序</th><th>任务</th><th>类型</th><th>为什么是它</th></tr>
-                    </thead>
-                    <tbody>
-                    @for (var i = 0; i < Suggestions.Count; i++)
-                    {
-                        var s = Suggestions[i];
-                        <tr>
-                            <td class="wb-muted">@(i + 1)</td>
-                            <td><a class="wb-link-title" href="/tasks/@s.TaskId">@UiText.TaskRef(s.Key, s.Title)</a></td>
-                            <td><span class="wb-chip @TaskTypes.CssClass(s.Type)">@TaskTypes.Name(s.Type)</span></td>
-                            <td class="wb-muted">@string.Join("；", s.Reasons)</td>
-                        </tr>
-                    }
-                    </tbody>
-                </table>
-            </div>
-            <p class="wb-hint">
-                agent 与人看的是同一份排序 —— agent 侧走 <code>guanfu_suggest_tasks</code>。
-                已经在干的活不在列表里。
-            </p>
-        }
-    </section>
-
-    <section class="wb-panel">
-        <h3>现在能干的活</h3>
-        <p class="wb-hint">
-            前置全清、没人占着的活 —— agent 可以直接领。
-            @if (Dispatch.ReadyCount > Dispatch.Ready.Count)
-            {
-                <text>（只列前 @Dispatch.Ready.Count 个，共 @Dispatch.ReadyCount 个）</text>
-            }
-        </p>
-        @if (Dispatch.Ready.Count == 0)
-        {
-            <p class="wb-muted">现在没有能直接领的活。</p>
-        }
-        else
-        {
-            <div class="wb-table-scroll">
-                <table class="wb-table">
-                    <thead>
-                    <tr><th>任务</th><th>类型</th><th>状态</th>@if (Team) { <th>负责人</th> }<th>权重</th></tr>
-                    </thead>
-                    <tbody>
-                    @foreach (var t in Dispatch.Ready)
-                    {
-                        <tr>
-                            <td><a class="wb-link-title" href="/tasks/@t.Id">@UiText.TaskRef(t.Key, t.Title)</a></td>
-                            <td><span class="wb-chip @TaskTypes.CssClass(t.Type)">@TaskTypes.Name(t.Type)</span></td>
-                            <td><span class="wb-chip @UiText.StatusClass(t.Status.ToString())">@UiText.Status(t.Status.ToString())</span></td>
-                            @if (Team) { <td class="wb-muted">@(string.IsNullOrWhiteSpace(t.Assignee) ? "—" : t.Assignee)</td> }
-                            <td class="wb-muted">@t.Weight.ToString("0.##")</td>
-                        </tr>
-                    }
-                    </tbody>
-                </table>
-            </div>
-        }
-    </section>
-
-    @* 「谁在干」是团队才问的：单人形态下在干的就是你刚对话的那个 agent，
-       任务表的状态已经说明了它在进行中。认领与租约照旧在跑，只是不摆出来。 *@
-    @if (Team)
-    {
-        <section class="wb-panel">
-            <h3>有人在干的活</h3>
-            @if (Dispatch.InProgress.Count == 0)
-            {
-                <p class="wb-muted">现在没有 agent 领着活。</p>
-            }
-            else
-            {
-                <div class="wb-table-scroll">
-                    <table class="wb-table">
-                        <thead>
-                        <tr><th>任务</th><th>在谁手上</th></tr>
-                        </thead>
-                        <tbody>
-                        @foreach (var t in Dispatch.InProgress)
-                        {
-                            <tr>
-                                <td><a class="wb-link-title" href="/tasks/@t.Id">@UiText.TaskRef(t.Key, t.Title)</a></td>
-                                <td><span class="wb-chip wb-chip-agent">@t.ClaimedBy</span></td>
-                                <td class="wb-muted">—</td>
-                            </tr>
-                        }
-                        </tbody>
-                    </table>
-                </div>
-            }
-        </section>
+        <PageTokenGate @bind-Authorized="Authorized" />
     }
 
-    <section class="wb-panel">
-        <h3>卡着的活</h3>
-        @if (Dispatch.Blocked.Count == 0)
-        {
-            <p class="wb-muted">没有卡着的活。</p>
-        }
-        else
-        {
-            <div class="wb-table-scroll">
-                <table class="wb-table">
-                    <thead>
-                    <tr><th>任务</th><th>卡在谁那儿</th><th>链深</th></tr>
-                    </thead>
-                    <tbody>
-                    @foreach (var t in Dispatch.Blocked)
-                    {
-                        <tr>
-                            <td><a class="wb-link-title" href="/tasks/@t.Id">@UiText.TaskRef(t.Key, t.Title)</a></td>
-                            <td class="wb-muted">@(t.BlockedBy.Count == 0 ? "—" : string.Join("、", t.BlockedBy))</td>
-                            <td><span class="wb-chip wb-chip-warn">@t.BlockDepth 层</span></td>
-                        </tr>
-                    }
-                    </tbody>
-                </table>
-            </div>
-        }
-    </section>
+    @* 先有迭代再有任务：项目页落在迭代上，任务从迭代里进去建。
+       页签与「在看哪个迭代」都跟着 URL 走 —— 链接能直接发人（规矩 32）。
+       进到某个迭代之后，页签换成它自己的三页（任务 / 属性 / 验收与交付）—— 一个对象一套页签，不摆右侧栏。 *@
+    @if (InIteration)
+    {
+        <div class="wb-tabs" role="tablist">
+            <button class="wb-tab @(ActiveTab == "tasks" ? "wb-tab-active" : "")" role="tab"
+                    aria-selected="@(ActiveTab == "tasks")" @onclick='() => GoTab("tasks")'>
+                任务 <span class="wb-count">@Items.Count</span>
+            </button>
+            <button class="wb-tab @(ActiveTab == "props" ? "wb-tab-active" : "")" role="tab"
+                    aria-selected="@(ActiveTab == "props")" @onclick='() => GoTab("props")'>
+                属性
+            </button>
+            <button class="wb-tab @(ActiveTab == "accept" ? "wb-tab-active" : "")" role="tab"
+                    aria-selected="@(ActiveTab == "accept")" @onclick='() => GoTab("accept")'>
+                验收与交付
+                @if (ScopedMilestone is { } acceptBadge && acceptBadge.AcceptedAt is not null)
+                {
+                    <span class="wb-count">已验收</span>
+                }
+            </button>
+        </div>
+    }
+    else
+    {
+        <div class="wb-tabs" role="tablist">
+            <button class="wb-tab @(ActiveTab == "milestones" ? "wb-tab-active" : "")" role="tab"
+                    aria-selected="@(ActiveTab == "milestones")" @onclick='() => GoTab("milestones")'>
+                迭代版本 <span class="wb-count">@MilestoneItems.Count</span>
+            </button>
+            <button class="wb-tab @(ActiveTab == "tasks" ? "wb-tab-active" : "")" role="tab"
+                    aria-selected="@(ActiveTab == "tasks")" @onclick='() => GoTab("tasks")'>
+                任务 <span class="wb-count">@OpenTaskCount</span>
+            </button>
+            <button class="wb-tab @(ActiveTab == "spec" ? "wb-tab-active" : "")" role="tab"
+                    aria-selected="@(ActiveTab == "spec")" @onclick='() => GoTab("spec")'>
+                规约
+            </button>
+            <button class="wb-tab @(ActiveTab == "settings" ? "wb-tab-active" : "")" role="tab"
+                    aria-selected="@(ActiveTab == "settings")" @onclick='() => GoTab("settings")'>
+                设置
+            </button>
+        </div>
     }
 
     @if (ActiveTab == "milestones")
     {
         <section class="wb-panel">
-            <div class="wb-form-row">
-                <input class="wb-input" placeholder="新迭代版本名称" @bind="NewMilestoneName" @bind:event="oninput" />
-                <button class="wb-btn" disabled="@(string.IsNullOrWhiteSpace(NewMilestoneName) || Busy)" @onclick="CreateMilestoneAsync">添加</button>
+            <div class="wb-card-head">
+                <h3>@(MilestoneItems.Count == 0 ? "先建一个迭代版本" : "新建迭代版本")</h3>
+                <span class="wb-muted">一个迭代就是一批要一起做完、一起交付的活，比如「12 月版本」</span>
             </div>
-            <p class="wb-hint">删除迭代版本只会把任务摘出来，不会删任务。</p>
-
-            @if (_confirmDeleteMilestoneId is { } confirmingId)
-            {
-                <div class="wb-alert">
-                    <p class="wb-error">
-                        确认删除迭代版本「@(MilestoneItems.FirstOrDefault(m => m.Id == confirmingId)?.Name ?? "未命名")」？
-                        任务不会被删除，只会从版本里摘出来。
-                    </p>
-                    <div class="wb-form-row">
-                        <button class="wb-btn wb-btn-danger" disabled="@Busy"
-                                @onclick="() => DeleteMilestoneAsync(confirmingId)">确认删除</button>
-                        <button class="wb-btn" @onclick="() => _confirmDeleteMilestoneId = null">取消</button>
-                    </div>
-                </div>
-            }
+            <div class="wb-form-row">
+                <input class="wb-input wb-filter-key" placeholder="迭代版本名称"
+                       @bind="NewMilestoneName" @bind:event="oninput" @onkeydown="OnMilestoneNameKey" />
+                <button class="wb-btn wb-btn-primary" disabled="@(string.IsNullOrWhiteSpace(NewMilestoneName) || Busy)"
+                        @onclick="CreateMilestoneAsync">添加</button>
+            </div>
 
             @if (MilestoneItems.Count == 0)
             {
-                <div class="wb-empty">还没有迭代版本。在上面填个名字添加。</div>
+                <p class="wb-hint">
+                    任务建在迭代下面 —— 先起一个迭代，再往里加活。
+                    实在不想先排期，也可以<a href="/projects/@ProjectId?tab=tasks">直接建任务</a>，之后再归到迭代里。
+                </p>
             }
-            else
+
+            @* 一个迭代、一个未排期任务都没有时，上面那段提示就够了，不再摆一个空框重复一遍。
+               删除在迭代自己的「属性」页签里做（要二次确认），这里不摆删除。 *@
+            @if (MilestoneItems.Count > 0 || UnscheduledCount > 0)
             {
                 <div class="wb-table-scroll">
                     <table class="wb-table">
                         <thead>
-                        <tr><th>名称</th><th>说明</th><th>进度</th><th>完成 / 任务</th><th>截止</th><th>验收</th><th></th></tr>
+                        <tr><th>迭代版本</th><th>截止</th><th>进度</th><th>完成 / 任务</th><th>验收</th></tr>
                         </thead>
                         <tbody>
+                        @* 还没归迭代的任务摆在最上面 —— 看得见，才会想起来去归 *@
+                        @if (UnscheduledCount > 0)
+                        {
+                            <tr>
+                                <td><a class="wb-link-title" href="/projects/@ProjectId?milestone=none">未排期</a></td>
+                                <td class="wb-muted">—</td>
+                                <td class="wb-muted">—</td>
+                                <td class="wb-muted">@UnscheduledCount 个任务</td>
+                                <td class="wb-muted">—</td>
+                            </tr>
+                        }
                         @foreach (var m in MilestoneItems)
                         {
                             <tr>
-                                <td>@m.Name</td>
-                                <td class="wb-muted">@(string.IsNullOrWhiteSpace(m.Description) ? "—" : m.Description)</td>
+                                <td><a class="wb-link-title" href="/projects/@ProjectId?milestone=@m.Id">@m.Name</a></td>
+                                <td class="wb-muted">@(m.DueAt is null ? "—" : DueDate(m.DueAt.Value))</td>
                                 <td>@Percent(m.Progress)</td>
                                 <td class="wb-muted">@m.DoneTasks / @m.TotalTasks</td>
-                                <td class="wb-muted">@(m.DueAt is null ? "—" : m.DueAt.Value.ToLocalTime().ToString("yyyy-MM-dd"))</td>
                                 <td>
                                     @if (m.AcceptedAt is not null)
                                     {
@@ -272,21 +210,6 @@ else
                                         <span class="wb-muted">未验收</span>
                                     }
                                 </td>
-                                <td>
-                                    <a href="/projects/@ProjectId/milestones/@m.Id/delivery">打包交付</a>
-                                    @if (CurrentMember.Current?.IsAdmin != false && m.AcceptedAt is not null)
-                                    {
-                                        <button class="wb-btn" disabled="@Busy"
-                                                @onclick="() => UnacceptMilestoneAsync(m.Id)">撤销验收</button>
-                                    }
-                                    else if (CurrentMember.Current?.IsAdmin != false)
-                                    {
-                                        <button class="wb-btn wb-btn-primary" disabled="@Busy"
-                                                @onclick="() => AcceptMilestoneAsync(m.Id)">验收</button>
-                                    }
-                                    <button class="wb-btn wb-btn-danger" disabled="@Busy"
-                                            @onclick="() => _confirmDeleteMilestoneId = m.Id">删除</button>
-                                </td>
                             </tr>
                         }
                         </tbody>
@@ -294,6 +217,114 @@ else
                 </div>
             }
         </section>
+    }
+    else if (ActiveTab == "spec")
+    {
+        @* 项目级规约：人定的规矩，agent 读。改它要人工凭证 —— 门禁由这一页统一亮出来 *@
+        <ProjectSpecPanel ProjectId="ProjectId" RequireHuman="RequireHuman" />
+    }
+    else if (ActiveTab == "settings")
+    {
+        @* 项目设置：基本信息与高级两块，存在同一份配置里。改它同样要人工凭证 *@
+        <ProjectSettingsPanel ProjectId="ProjectId" RequireHuman="RequireHuman" />
+    }
+    else if (ActiveTab == "props")
+    {
+        @* 迭代的属性：名称、截止日、这个迭代额外的完成定义。
+           以前这些散在「项目设置 → 迭代版本」里，一个面板四个按钮；现在迭代在哪，它的属性就在哪。 *@
+        <section class="wb-panel">
+            <h3>迭代属性</h3>
+            <div class="wb-field-row">
+                <label class="wb-label">名称</label>
+                <input class="wb-input" @bind="EditName" @bind:event="oninput" />
+            </div>
+            <div class="wb-field-row">
+                <label class="wb-label">截止日</label>
+                <input class="wb-input" type="date" value="@EditDue" @onchange="OnEditDueChanged" />
+            </div>
+            <div class="wb-field-row">
+                <label class="wb-label">完成定义</label>
+                <textarea class="wb-input wb-textarea" rows="4"
+                          placeholder="一行一条，只写这个迭代额外要的"
+                          @bind="EditMilestoneDoD" @bind:event="oninput"></textarea>
+            </div>
+            <p class="wb-hint">
+                这个迭代<strong>额外</strong>要满足的条件，只对它里面的任务生效；
+                评审时和项目级的（在项目的「规约」页签里）一起判。
+            </p>
+            @if (ProjectDoD.Count > 0)
+            {
+                <p class="wb-hint">项目级的完成定义已经自动继承，不用重抄：</p>
+                <ul class="wb-plain-list">
+                    @foreach (var item in ProjectDoD)
+                    {
+                        <li>@item</li>
+                    }
+                </ul>
+            }
+            <div class="wb-form-row wb-mt-3">
+                <button class="wb-btn wb-btn-primary" disabled="@BusyMilestone" @onclick="SaveMilestoneAsync">保存</button>
+            </div>
+        </section>
+
+        <section class="wb-panel">
+            <h3>删除迭代</h3>
+            <p class="wb-muted">删除迭代只会把里面的任务摘出来（变成未排期），不会删任务。</p>
+            <div class="wb-form-row wb-mt-2">
+                @if (_confirmDeleteMilestoneId is { } confirmingId && ScopedMilestone is { } deleting && confirmingId == deleting.Id)
+                {
+                    <span class="wb-error">确认删除「@deleting.Name」？</span>
+                    <button class="wb-btn wb-btn-danger" disabled="@Busy"
+                            @onclick="() => DeleteMilestoneAsync(deleting.Id)">确认删除</button>
+                    <button class="wb-btn" @onclick="ClearDeleteConfirm">取消</button>
+                }
+                else
+                {
+                    <button class="wb-btn wb-btn-danger" disabled="@Busy" @onclick="AskDeleteMilestone">删除迭代</button>
+                }
+            </div>
+        </section>
+    }
+    else if (ActiveTab == "accept")
+    {
+        @if (ScopedMilestone is { } sm)
+        {
+            <section class="wb-panel">
+                <h3>验收</h3>
+                @if (sm.AcceptedAt is not null)
+                {
+                    <p>
+                        <span class="wb-tag wb-tag-ok" title="@(sm.AcceptedBy ?? "human")">
+                            已验收 @sm.AcceptedAt.Value.ToLocalTime().ToString("MM-dd")
+                        </span>
+                    </p>
+                    <p class="wb-muted">签过字之后，里面的活不能悄悄回退；要改动先撤销验收。</p>
+                    <div class="wb-form-row">
+                        <button class="wb-btn" disabled="@Busy" @onclick="() => UnacceptMilestoneAsync(sm.Id)">撤销验收</button>
+                    </div>
+                }
+                else
+                {
+                    <p class="wb-muted">
+                        验收是你的签字：这个迭代里的活都做完（现在是 @sm.DoneTasks / @sm.TotalTasks），
+                        完成定义都逐条判过，才能验收。
+                    </p>
+                    <div class="wb-form-row wb-mt-2">
+                        <button class="wb-btn wb-btn-primary" disabled="@Busy" @onclick="() => AcceptMilestoneAsync(sm.Id)">验收</button>
+                    </div>
+                }
+            </section>
+
+            <section class="wb-panel">
+                <h3>打包交付</h3>
+                <p class="wb-muted">
+                    把这个迭代下任务的文档与产物勾选打包，得到一个 zip 和一份清单。打包要人工凭证 —— 东西是要发出去的。
+                </p>
+                <div class="wb-form-row wb-mt-2">
+                    <a class="wb-btn" href="/projects/@ProjectId/milestones/@sm.Id/delivery">打包交付</a>
+                </div>
+            </section>
+        }
     }
     else
     {
@@ -309,6 +340,18 @@ else
                         <option value="@status">@UiText.Status(status)（@FilteredItems.Count(t => t.Status == status)）</option>
                     }
                 </select>
+                @* 视图：同一张表换一个看法。以前「现在能干」是单独一个页签、摆几张只读的表 ——
+                   其实都是这批任务的子集或排序。并进来之后在这些视图里也能直接流转状态。 *@
+                <select class="wb-input" value="@ViewValue" @onchange="OnViewChanged" aria-label="视图">
+                    <option value="">视图：全部任务</option>
+                    <option value="ready">现在能干（@Dispatch.ReadyCount）</option>
+                    <option value="blocked">卡着的（@Dispatch.BlockedCount）</option>
+                    <option value="suggest">建议先做</option>
+                    @if (Team)
+                    {
+                        <option value="inprogress">有人在干（@Dispatch.InProgressCount）</option>
+                    }
+                </select>
                 @if (Team)
                 {
                     <select class="wb-input" @bind="AssigneeFilter" @bind:after="ResetPage">
@@ -319,8 +362,10 @@ else
                         }
                     </select>
                 }
-                <select class="wb-input" @bind="SelectedMilestoneFilter" @bind:after="ReloadFromFilterAsync">
+                @* 迭代筛选就是「在看哪个迭代」—— 选了直接换视图，范围记在 URL 上 *@
+                <select class="wb-input" value="@ScopeValue" @onchange="OnScopeChanged" aria-label="迭代版本">
                     <option value="">迭代版本：全部</option>
+                    <option value="none">未排期（@UnscheduledCount）</option>
                     @foreach (var m in MilestoneItems)
                     {
                         <option value="@m.Id">@m.Name（@m.DoneTasks/@m.TotalTasks）</option>
@@ -332,6 +377,10 @@ else
                 </label>
                 <button class="wb-btn" disabled="@Loading" @onclick="() => ReloadAsync()">刷新</button>
             </div>
+            @if (ViewHint.Length > 0)
+            {
+                <p class="wb-hint">@ViewHint</p>
+            }
             <p class="wb-hint">
                 点「状态」那一格就能流转（菜单里只列当前合法的目标状态）。每 15 秒自动刷新，不拨页码。
             </p>
@@ -344,40 +393,49 @@ else
         @if (TabItems.Count == 0)
         {
             <div class="wb-empty">
-                @if (Items.Count == 0)
+                @if (Loading)
                 {
-                    <span>还没有任务。点右上角「新建任务」开始。</span>
+                    <span>加载中…</span>
                 }
-                else if (!string.IsNullOrWhiteSpace(StatusFilter))
+                else if (EmptyTaskMessage is { } emptyMessage)
                 {
-                    <span>这个状态下没有任务。换个状态或清掉筛选看看。</span>
-                }
-                else
-                {
-                    <span>没有符合筛选条件的任务。</span>
+                    <span>@emptyMessage</span>
                 }
             </div>
         }
         else
         {
             <div class="wb-table-scroll">
-                <table class="wb-table wb-task-table">
+                @* 编号和任务名是两列（不是挤在一格）：编号是 agent 和 PR 里引用的东西，要能一眼扫出来 *@
+                <table class="wb-table">
                     <thead>
                     <tr>
-                        <th>任务</th><th>状态</th>@if (Team) { <th>负责人</th> }<th>最后动静</th>
+                        <th class="wb-col-key">编号</th>
+                        <th class="wb-col-title">任务</th>
+                        @if (ShowWhyColumn)
+                        {
+                            <th>为什么先做</th>
+                        }
+                        @if (ShowBlockedColumn)
+                        {
+                            <th>卡在哪</th>
+                        }
+                        <th>状态</th>@if (Team) { <th>负责人</th> }<th>最后动静</th>
                     </tr>
                     </thead>
                     <tbody>
                     @foreach (var task in PagedItems)
                     {
+                        // 「建议先做」的理由、「卡着的」卡在谁那儿 —— 只在对应的视图里才有这两列
+                        var why = ShowWhyColumn && SuggestionById.TryGetValue(task.Id, out var suggestion)
+                            ? string.Join("；", suggestion.Reasons)
+                            : null;
+                        var blockedBy = ShowBlockedColumn && BlockedById.TryGetValue(task.Id, out var blocked) ? blocked : null;
                         <tr>
-                            <td>
+                            <td class="wb-col-key"><span class="wb-task-key">@(string.IsNullOrWhiteSpace(task.Key) ? "—" : task.Key)</span></td>
+                            <td class="wb-col-title">
                                 <div class="wb-task-line">
                                     <a class="wb-task-title" href="/tasks/@task.Id">@task.Title</a>
-                                    @if (!string.IsNullOrWhiteSpace(task.Key))
-                                    {
-                                        <span class="wb-task-key">@task.Key</span>
-                                    }
                                     @if (task.IsArchived)
                                     {
                                         <span class="wb-tag">归档</span>
@@ -393,9 +451,10 @@ else
                                 </div>
                                 <div class="wb-task-meta">
                                     <span class="wb-chip @TaskTypes.CssClass(task.Type)">@TaskTypes.Name(task.Type)</span>
-                                    @if (MilestoneName(task.MilestoneId) is { } milestoneName)
+                                    @* 看的是全部任务时才标它属于哪个迭代（点得进去）；在一个迭代里面看，就不用每行都重复 *@
+                                    @if (!HasScope && MilestoneName(task.MilestoneId) is { } milestoneName)
                                     {
-                                        <span>@milestoneName</span>
+                                        <span><a href="/projects/@ProjectId?milestone=@task.MilestoneId">@milestoneName</a></span>
                                     }
                                     @if (Team && !string.IsNullOrWhiteSpace(task.ClaimedBy))
                                     {
@@ -413,6 +472,20 @@ else
                                     }
                                 </div>
                             </td>
+                            @if (ShowWhyColumn)
+                            {
+                                <td class="wb-muted">@(why ?? "—")</td>
+                            }
+                            @if (ShowBlockedColumn)
+                            {
+                                <td>
+                                    <span class="wb-muted">@(blockedBy is null || blockedBy.BlockedBy.Count == 0 ? "—" : string.Join("、", blockedBy.BlockedBy))</span>
+                                    @if (blockedBy is { BlockDepth: > 0 })
+                                    {
+                                        <span class="wb-chip wb-chip-warn">@blockedBy.BlockDepth 层</span>
+                                    }
+                                </td>
+                            }
                             <td class="wb-status-cell">
                                 <button class="wb-status-btn" id="wb-status-@task.Id" @onclick="() => ToggleMenu(task.Id)">
                                     <span class="wb-chip @UiText.StatusClass(task.Status)">@UiText.Status(task.Status)</span>
@@ -490,16 +563,134 @@ else
 
     [Parameter] public Guid ProjectId { get; set; }
 
+    /// <summary>
+    /// 页签跟着 URL 走（规矩 32）。项目这一层：迭代版本（不带就是它）/ tasks / dispatch / spec / settings；
+    /// 进到某个迭代（带了 milestone）之后是迭代自己的三页：tasks（默认）/ props / accept。
+    /// </summary>
+    [SupplyParameterFromQuery(Name = "tab")]
+    public string? Tab { get; set; }
+
+    /// <summary>
+    /// 任务列表的范围：某个迭代的 id，或 <c>none</c> = 未排期。
+    /// 带了某个迭代就进到它的视图（页签换成「任务 / 属性 / 验收与交付」）。
+    /// </summary>
+    [SupplyParameterFromQuery(Name = "milestone")]
+    public string? MilestoneScope { get; set; }
+
+    /// <summary>
+    /// 任务表的视图（跟着 URL 走）：不给 = 全部任务；ready / blocked / suggest / inprogress
+    /// 分别是「现在能干」「卡着的」「建议先做」「有人在干」—— 以前单独的「现在能干」页签里的那几块。
+    /// </summary>
+    [SupplyParameterFromQuery(Name = "view")]
+    public string? View { get; set; }
+
+    private bool HasScope => !string.IsNullOrWhiteSpace(MilestoneScope);
+
+    private bool UnscheduledOnly => MilestoneScope == "none";
+
     private ProjectSummaryDto? Project { get; set; }
     private IReadOnlyList<TaskSummaryDto> Items { get; set; } = [];
     private IReadOnlyList<MilestoneDto> MilestoneItems { get; set; } = [];
+
+    /// <summary>正在看的那个迭代（范围里的 id 认不出就是 null）。</summary>
+    private MilestoneDto? ScopedMilestone =>
+        Guid.TryParse(MilestoneScope, out var id) ? MilestoneItems.FirstOrDefault(m => m.Id == id) : null;
+
+    /// <summary>是不是进到了某个迭代里面 —— 页签、页头都跟着换。</summary>
+    private bool InIteration => ScopedMilestone is not null;
+
+    private string ActiveTab
+    {
+        get
+        {
+            if (InIteration)
+            {
+                return Tab == "props" || Tab == "accept" ? Tab : "tasks";
+            }
+
+            // 老链接「?tab=dispatch」是以前单独的「现在能干」页签 —— 落到任务页签的「建议先做」视图上
+            if (HasScope || Tab is "tasks" or "dispatch")
+            {
+                return "tasks";
+            }
+
+            return Tab switch
+            {
+                "spec" => "spec",
+                "settings" => "settings",
+                _ => "milestones",
+            };
+        }
+    }
+
+    private string PageHeading => ScopedMilestone is { } titleMilestone ? titleMilestone.Name : UnscheduledOnly ? "未排期" : Project?.Name ?? "项目";
+
+    /// <summary>「新建任务」只跟着列任务的那两个页签走。</summary>
+    private bool ShowCreateButton => ActiveTab is "milestones" or "tasks";
+
+    /// <summary>筛选条上的迭代下拉框：值就是 URL 上的范围。</summary>
+    private string ScopeValue => MilestoneScope ?? string.Empty;
+
+    /// <summary>任务表当前是哪个视图（见 <see cref="View"/>）。老链接 ?tab=dispatch 落到「建议先做」。</summary>
+    private string ActiveView => View switch
+    {
+        "ready" => "ready",
+        "blocked" => "blocked",
+        "suggest" => "suggest",
+
+        // 「谁在干」是团队才问的：单人形态下在干的就是你刚对话的那个 agent
+        "inprogress" when Team => "inprogress",
+        _ => Tab == "dispatch" ? "suggest" : "all",
+    };
+
+    /// <summary>筛选条上的视图下拉框：值就是 URL 上的 view。</summary>
+    private string ViewValue => ActiveView == "all" ? string.Empty : ActiveView;
+
+    private bool ShowWhyColumn => ActiveView == "suggest";
+
+    private bool ShowBlockedColumn => ActiveView == "blocked";
+
+    private Dictionary<Guid, DispatchTaskDto> ReadyById { get; set; } = [];
+    private Dictionary<Guid, DispatchTaskDto> InProgressById { get; set; } = [];
+    private Dictionary<Guid, DispatchTaskDto> BlockedById { get; set; } = [];
+    private Dictionary<Guid, DispatchSuggestionDto> SuggestionById { get; set; } = [];
+
+    /// <summary>当前视图下的任务，按视图自己的顺序；「全部任务」就是原样。</summary>
+    private IEnumerable<TaskSummaryDto> ViewItems => ActiveView switch
+    {
+        "ready" => InRankOrder(ReadyById.Keys),
+        "blocked" => InRankOrder(BlockedById.Keys),
+        "inprogress" => InRankOrder(InProgressById.Keys),
+        "suggest" => InRankOrder(SuggestionById.Keys),
+        _ => Items,
+    };
+
+    /// <summary>只留视图里点到的那几个任务，并按视图给出的名次排。</summary>
+    private IEnumerable<TaskSummaryDto> InRankOrder(IEnumerable<Guid> order)
+    {
+        var rank = order.Select((id, index) => (id, index)).ToDictionary(x => x.id, x => x.index);
+
+        return Items.Where(t => rank.ContainsKey(t.Id)).OrderBy(t => rank[t.Id]);
+    }
+
+    /// <summary>当前视图是按什么挑的、按什么排的 —— 一句话说清，人不用猜。</summary>
+    private string ViewHint => ActiveView switch
+    {
+        "ready" => "现在能干：前置全清、没人占着的活，agent 可以直接领。",
+        "blocked" => "卡着的：还有前置没做完。做完卡着它的那个，它就能开工。",
+        "suggest" => "建议先做：同样能干的活里按优先级、权重、等了多久、做完能解锁几个排的。agent 拿到的建议也是这一份。",
+        "inprogress" => "有人在干：现在被 agent 领着的活。",
+        _ => string.Empty,
+    };
+
     private bool ShowCreate { get; set; }
     private string NewTitle { get; set; } = string.Empty;
     private string NewDescription { get; set; } = string.Empty;
     private string NewType { get; set; } = "requirement";
-    private string NewBranch { get; set; } = string.Empty;
+
+    /// <summary>新任务归哪个迭代（空 = 未排期）。表单打开时按当前所在的迭代定默认值。</summary>
+    private string NewMilestoneId { get; set; } = string.Empty;
     private string NewMilestoneName { get; set; } = string.Empty;
-    private string SelectedMilestoneFilter { get; set; } = string.Empty;
     private PageError? Error { get; set; }
     private PageError? LoadError { get; set; }
     private bool Busy { get; set; }
@@ -508,21 +699,23 @@ else
     /// <summary>建过成员（团队形态）才摆「负责人」「在谁手上」。</summary>
     private bool Team { get; set; } = true;
 
-    // ---- 页签 ----
-    private string ActiveTab { get; set; } = "tasks";
-
     /// <summary>调度建议：先干哪个（含理由）。</summary>
     private IReadOnlyList<DispatchSuggestionDto> Suggestions { get; set; } = [];
 
     /// <summary>调度板：现在什么能干、什么卡着、谁在干。</summary>
     private DispatchBoardDto Dispatch { get; set; } = new(Guid.Empty, [], [], [], 0, 0, 0);
 
-
     // ---- 筛选 ----
     private string KeywordFilter { get; set; } = string.Empty;
     private string AssigneeFilter { get; set; } = string.Empty;
     private string StatusFilter { get; set; } = string.Empty;
     private bool IncludeArchived { get; set; }
+
+    /// <summary>还没归到任何迭代的任务数（不含归档）。</summary>
+    private int UnscheduledCount => Items.Count(t => t.MilestoneId is null && !t.IsArchived);
+
+    /// <summary>项目里没归档的任务总数（「全部任务」页签上的数）。</summary>
+    private int OpenTaskCount => Items.Count(t => !t.IsArchived);
 
     // ---- 翻页：换筛选 / 换页签才重置，自动刷新不拨页码 ----
     private const int PageSize = 50;
@@ -537,6 +730,30 @@ else
     /// <summary>一次最多从库里拉多少个任务。表格翻页兜着渲染，拉取这步也得有上限。</summary>
     private const int MaxTasks = 500;
 
+    // ---- 迭代属性（名称 / 截止日 / 完成定义）----
+    private Guid? _editorMilestoneId;
+    private string EditName { get; set; } = string.Empty;
+
+    /// <summary>截止日的输入值，按天填（yyyy-MM-dd）。</summary>
+    private string EditDue { get; set; } = string.Empty;
+    private string EditMilestoneDoD { get; set; } = string.Empty;
+
+    /// <summary>读进表单时的完成定义 —— 保存时靠它判断「有没有改」（没改就不动规约，也就不用凭证）。</summary>
+    private List<string> _loadedMilestoneDoD = [];
+
+    /// <summary>项目级的完成定义（只读展示 —— 迭代那层是叠加，不是重抄）。</summary>
+    private List<string> ProjectDoD { get; set; } = [];
+
+    private bool BusyMilestone { get; set; }
+
+    // ---- 人工凭证：改规约、改项目设置、改迭代的完成定义、验收，都是人的决定，要有人在场 ----
+    private bool Authorized { get; set; }
+
+    /// <summary>门禁面板只在真要用到它的时候才摆出来（规矩 67）。</summary>
+    private bool ShowGate { get; set; }
+
+    [CascadingParameter] public HttpContext? RequestContext { get; set; }
+
     private IReadOnlyList<string> Assignees =>
         Items.Select(t => t.Assignee)
             .Where(a => !string.IsNullOrWhiteSpace(a))
@@ -544,13 +761,18 @@ else
             .OrderBy(a => a)
             .ToList()!;
 
-    /// <summary>关键字 / 负责人过滤后的任务（状态页签的计数也用它）。</summary>
+    /// <summary>当前视图里、再过关键字 / 负责人的任务（状态页签的计数也用它）。「未排期」的范围也在这里筛。</summary>
     private List<TaskSummaryDto> FilteredItems
     {
         get
         {
             var keyword = KeywordFilter.Trim();
-            var query = Items.AsEnumerable();
+            var query = ViewItems;
+
+            if (UnscheduledOnly)
+            {
+                query = query.Where(t => t.MilestoneId is null);
+            }
 
             if (keyword.Length > 0)
             {
@@ -579,6 +801,45 @@ else
 
     private bool HasNext => TabItems.Count > (PageIndex + 1) * PageSize;
 
+    /// <summary>任务表空着时说哪句话 —— 按「为什么空」给，别一律说「还没有任务」。</summary>
+    private string? EmptyTaskMessage
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(StatusFilter) || KeywordFilter.Trim().Length > 0)
+            {
+                return "没有符合筛选条件的任务。换个状态或清掉筛选看看。";
+            }
+
+            // 先按视图说：这个视图本来就是空的，别让人以为是「还没有任务」
+            switch (ActiveView)
+            {
+                case "ready":
+                    return "现在没有能直接领的活。";
+                case "blocked":
+                    return "没有卡着的活。";
+                case "suggest":
+                    return "现在没有可以开工的活。";
+                case "inprogress":
+                    return "现在没有 agent 领着活。";
+            }
+
+            if (UnscheduledOnly)
+            {
+                return "没有未排期的任务。";
+            }
+
+            if (ScopedMilestone is { } emptyMilestone)
+            {
+                return $"这个迭代还没有任务。点右上角「新建任务」，默认就建在「{emptyMilestone.Name}」下面。";
+            }
+
+            return MilestoneItems.Count == 0
+                ? "还没有任务，也没有迭代版本。先建一个迭代，再往里加活。"
+                : "还没有任务。点右上角「新建任务」开始。";
+        }
+    }
+
     private void ResetPage() => PageIndex = 0;
 
     private void PrevPage()
@@ -597,12 +858,63 @@ else
         }
     }
 
-
-    private Task SwitchTabAsync(string tab)
+    /// <summary>
+    /// 切页签。URL 是唯一真相 —— 深链能直接落到某一页。
+    /// 在迭代里面时页签是迭代自己的三页，地址上带着是哪个迭代。
+    /// </summary>
+    private void GoTab(string tab)
     {
-        ActiveTab = tab;
-        ResetPage();
-        return Task.CompletedTask;
+        string relative;
+
+        if (InIteration)
+        {
+            var scope = $"projects/{ProjectId}?milestone={ScopedMilestone!.Id}";
+            relative = tab == "tasks" ? scope : $"{scope}&tab={tab}";
+        }
+        else
+        {
+            relative = tab == "milestones" ? $"projects/{ProjectId}" : $"projects/{ProjectId}?tab={tab}";
+        }
+
+        if (Nav.ToBaseRelativePath(Nav.Uri) != relative)
+        {
+            Nav.NavigateTo("/" + relative, replace: true);
+        }
+    }
+
+    /// <summary>筛选条上选了迭代 = 换成那个迭代的视图；选「全部」= 回到全部任务。</summary>
+    private void OnScopeChanged(ChangeEventArgs args)
+    {
+        var value = args.Value?.ToString() ?? string.Empty;
+
+        if (value == ScopeValue)
+        {
+            return;
+        }
+
+        var relative = value.Length == 0 ? $"projects/{ProjectId}?tab=tasks" : $"projects/{ProjectId}?milestone={value}";
+        Nav.NavigateTo("/" + relative, replace: true);
+    }
+
+    /// <summary>筛选条上选了视图 = 换一种看法。地址上带着是哪个视图，链接能直接发人。</summary>
+    private void OnViewChanged(ChangeEventArgs args)
+    {
+        var value = args.Value?.ToString() ?? string.Empty;
+
+        if (value == ViewValue)
+        {
+            return;
+        }
+
+        // 迭代的范围留着（在某个迭代里切视图），别的参数不带
+        var relative = HasScope ? $"projects/{ProjectId}?milestone={MilestoneScope}" : $"projects/{ProjectId}?tab=tasks";
+
+        if (value.Length > 0)
+        {
+            relative += "&view=" + value;
+        }
+
+        Nav.NavigateTo("/" + relative, replace: true);
     }
 
     private void ToggleMenu(Guid taskId) => _openMenuTaskId = _openMenuTaskId == taskId ? null : taskId;
@@ -611,7 +923,55 @@ else
 
     private TaskSummaryDto? OpenTask(Guid taskId) => Items.FirstOrDefault(t => t.Id == taskId);
 
-    protected override async Task OnParametersSetAsync() => await ReloadAsync();
+    private void ClearDeleteConfirm() => _confirmDeleteMilestoneId = null;
+
+    private void AskDeleteMilestone()
+    {
+        if (ScopedMilestone is { } toDelete)
+        {
+            _confirmDeleteMilestoneId = toDelete.Id;
+        }
+    }
+
+    protected override void OnInitialized()
+    {
+        // 服务端渲染阶段能看到请求本身；交互阶段由浏览器自己去取（见 AcquireTokenAsync）
+        Authorized = ApprovalUiGuard.CanDecide(RequestContext?.Request, Tokens.Token);
+    }
+
+    /// <summary>上一次参数里的页签与范围 —— 变了才重置页码、重读迭代属性。</summary>
+    private string? _lastTab;
+    private string? _lastScope;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var viewChanged = Tab != _lastTab || MilestoneScope != _lastScope;
+        _lastTab = Tab;
+        _lastScope = MilestoneScope;
+
+        if (viewChanged)
+        {
+            // 换了视图，上一个视图里开着的东西不带过来
+            ShowCreate = false;
+            _confirmDeleteMilestoneId = null;
+        }
+
+        await ReloadAsync(resetPage: viewChanged);
+
+        // 迭代属性：换了迭代才重读表单 —— 15 秒一次的自动刷新不该冲掉手上正在改的字。
+        // 离开了迭代视图就忘掉它：下次再进来（中间可能在别处改过）要重新读。
+        if (ScopedMilestone is { } scoped)
+        {
+            if (scoped.Id != _editorMilestoneId)
+            {
+                await LoadMilestoneEditorAsync(scoped);
+            }
+        }
+        else
+        {
+            _editorMilestoneId = null;
+        }
+    }
 
     /// <summary>自动刷新间隔。agent 在推进任务时表格得自己动起来。</summary>
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(15);
@@ -625,6 +985,15 @@ else
         {
             _timerCts = new CancellationTokenSource();
             _ = RunRefreshTimerAsync(_timerCts.Token);
+            _ = AcquireTokenAsync();
+        }
+
+        // 地址栏上的迭代已经不在了（被删了、或链接抄错了）—— 回到全部任务，别停在一个空壳上。
+        // 放在渲染之后：参数设置阶段不跳转，预渲染那次也不跳。
+        if (HasScope && !UnscheduledOnly && Project is not null && ScopedMilestone is null && LoadError is null)
+        {
+            Nav.NavigateTo($"/projects/{ProjectId}?tab=tasks", replace: true);
+            return;
         }
 
         if (_openMenuTaskId is { } openId)
@@ -639,6 +1008,42 @@ else
             {
                 // 脚本没加载出来就算了 —— 菜单顶多位置不对，不该把页面的渲染带崩
             }
+        }
+    }
+
+    /// <summary>
+    /// 本机打开时浏览器自己取一次人工凭证 —— 这一页上要凭证的动作不少（规约、设置、验收）。
+    /// 取不到（远程访问）也不摆面板：等真要点那几个按钮时再说（规矩 67）。
+    /// 必须由浏览器发起：服务端自己调会把「请求来自本机」洗白。
+    /// </summary>
+    private async Task AcquireTokenAsync()
+    {
+        if (Authorized)
+        {
+            return;
+        }
+
+        string? payload = null;
+
+        try
+        {
+            payload = await JS.InvokeAsync<string>("eval", ApprovalUiGuard.FetchTokenScript);
+        }
+        catch (JSException)
+        {
+            // 取不到就等用户粘贴，不影响页面其它功能
+        }
+        catch (InvalidOperationException)
+        {
+            // 预渲染阶段没有 JS 运行时
+        }
+
+        var token = ApprovalUiGuard.ExtractToken(payload);
+
+        if (token is not null && ApprovalUiGuard.CanDecide(token, Tokens.Token))
+        {
+            Authorized = true;
+            StateHasChanged();
         }
     }
 
@@ -707,10 +1112,26 @@ else
         }
     }
 
-    /// <summary>验收里程碑（人的签字：版本做完了由人确认）。</summary>
+    /// <summary>
+    /// 要人工凭证的动作：没凭证就摆出门禁面板，动作不做。
+    /// 也交给摆在这一页上的表单（规约、项目设置）用 —— 面板由这一页统一亮出来，一处就够了。
+    /// </summary>
+    private bool RequireHuman(string what)
+    {
+        if (Authorized)
+        {
+            return true;
+        }
+
+        ShowGate = true;
+        Error = PageError.Simple($"{what}需要人工凭证 —— 请先验证身份。");
+        return false;
+    }
+
+    /// <summary>验收迭代（人的签字：这个版本做完了由人确认）。</summary>
     private async Task AcceptMilestoneAsync(Guid milestoneId)
     {
-        if (Busy)
+        if (Busy || !RequireHuman("验收"))
         {
             return;
         }
@@ -726,10 +1147,11 @@ else
                 .AcceptAsync(milestoneId, "human");
 
             await ReloadAsync();
+            Error = PageError.Notice("已验收。这个迭代里的活从此锁住，要改动先撤销验收。");
         }
         catch (Exception ex)
         {
-            Error = PageError.From(ex, "验收迭代版本");
+            Error = PageError.From(ex, "验收迭代");
         }
         finally
         {
@@ -740,7 +1162,7 @@ else
     /// <summary>撤销验收（改动了就先撤销 —— 签字不是永久的）。</summary>
     private async Task UnacceptMilestoneAsync(Guid milestoneId)
     {
-        if (Busy)
+        if (Busy || !RequireHuman("撤销验收"))
         {
             return;
         }
@@ -756,6 +1178,7 @@ else
                 .UnacceptAsync(milestoneId);
 
             await ReloadAsync();
+            Error = PageError.Notice("已撤销验收。");
         }
         catch (Exception ex)
         {
@@ -778,17 +1201,25 @@ else
             var milestones = scope.ServiceProvider.GetRequiredService<IMilestoneService>();
             var tasks = scope.ServiceProvider.GetRequiredService<ITaskService>();
             var dispatch = scope.ServiceProvider.GetRequiredService<IDispatchService>();
-            var suggestions = await dispatch.SuggestAsync(ProjectId, 10);
 
+            // 一个 scope、顺序 await：同一个 DbContext 不能并发用（规矩 21）
             Project = await projects.GetAsync(ProjectId);
             MilestoneItems = await milestones.ListAsync(ProjectId);
 
-            Guid? milestoneId = Guid.TryParse(SelectedMilestoneFilter, out var parsed) ? parsed : null;
+            // 进了某个迭代就只拉它里面的任务 —— 得先有迭代列表，才认得出地址栏上的那个 id；
+            // 其余视图要全量：「未排期」的数得从全量里数。
+            var scopeFilter = ScopedMilestone is { } scoped ? scoped.Id : (Guid?)null;
 
             // 一次最多拉 500 条。表格翻页兜着渲染，但拉取这步也不能没上限。
-            Items = await tasks.ListAsync(ProjectId, null, null, milestoneId, includeArchived: IncludeArchived, limit: MaxTasks);
+            Items = await tasks.ListAsync(ProjectId, null, null, scopeFilter, includeArchived: IncludeArchived, limit: MaxTasks);
             Dispatch = await dispatch.GetAsync(ProjectId, 50);
-            Suggestions = suggestions;
+            Suggestions = await dispatch.SuggestAsync(ProjectId, 10);
+
+            // 任务表的几个视图（现在能干 / 卡着的 / 建议先做）按 id 从这里取顺序和说明
+            ReadyById = Dispatch.Ready.ToDictionary(t => t.Id);
+            InProgressById = Dispatch.InProgress.ToDictionary(t => t.Id);
+            BlockedById = Dispatch.Blocked.ToDictionary(t => t.Id);
+            SuggestionById = Suggestions.ToDictionary(s => s.TaskId);
 
             // 团队形态才摆「负责人」「谁在干」这类只有团队才用得上的东西
             Team = await TeamMode.HasMembersAsync(ScopeFactory);
@@ -819,6 +1250,57 @@ else
     {
         ShowCreate = !ShowCreate;
         Error = null;
+
+        if (ShowCreate)
+        {
+            NewMilestoneId = DefaultMilestoneForNewTask();
+        }
+    }
+
+    /// <summary>
+    /// 新任务默认归哪个迭代：正在看哪个迭代就是它。
+    /// 没在看特定迭代、而项目里只有一个迭代时也归它 —— 「先有迭代再加活」最常见的情形，不该每次都手选。
+    /// </summary>
+    private string DefaultMilestoneForNewTask()
+    {
+        if (HasScope)
+        {
+            return ScopedMilestone?.Id.ToString() ?? string.Empty;
+        }
+
+        return MilestoneItems.Count == 1 ? MilestoneItems[0].Id.ToString() : string.Empty;
+    }
+
+    /// <summary>新建任务面板上的一句话：照表单里实际选中的迭代说它会被建在哪，别含糊成「默认」。</summary>
+    private string NewTaskTarget
+    {
+        get
+        {
+            if (Guid.TryParse(NewMilestoneId, out var id) && MilestoneName(id) is { } name)
+            {
+                return $"建在「{name}」下面";
+            }
+
+            return MilestoneItems.Count == 0
+                ? "还没有迭代版本 —— 这个任务先不排期"
+                : "不排期 —— 之后在任务页里归到迭代下";
+        }
+    }
+
+    private void OnNewTitleKey(KeyboardEventArgs args)
+    {
+        if (args.Key == "Enter" && !string.IsNullOrWhiteSpace(NewTitle))
+        {
+            _ = CreateTaskAsync();
+        }
+    }
+
+    private void OnMilestoneNameKey(KeyboardEventArgs args)
+    {
+        if (args.Key == "Enter" && !string.IsNullOrWhiteSpace(NewMilestoneName))
+        {
+            _ = CreateMilestoneAsync();
+        }
     }
 
     /// <summary>状态菜单里点一个目标状态：直接流转过去。</summary>
@@ -883,16 +1365,18 @@ else
             using var scope = ScopeFactory.CreateScope();
             var tasks = scope.ServiceProvider.GetRequiredService<ITaskService>();
 
+            // 归到选中的迭代下；「未排期」不带迭代
+            var milestoneId = Guid.TryParse(NewMilestoneId, out var parsedMilestone) ? parsedMilestone : (Guid?)null;
+
             await tasks.CreateAsync(
                 ProjectId,
                 NewTitle,
                 string.IsNullOrWhiteSpace(NewDescription) ? null : NewDescription,
-                milestoneId: null,
+                milestoneId: milestoneId,
                 type: type);
 
             NewTitle = string.Empty;
             NewDescription = string.Empty;
-            NewBranch = string.Empty;
             ShowCreate = false;
             Error = null;
             await ReloadAsync(resetPage: true);
@@ -922,10 +1406,13 @@ else
             using var scope = ScopeFactory.CreateScope();
             var milestones = scope.ServiceProvider.GetRequiredService<IMilestoneService>();
 
-            await milestones.CreateAsync(ProjectId, NewMilestoneName);
+            var created = await milestones.CreateAsync(ProjectId, NewMilestoneName.Trim());
             NewMilestoneName = string.Empty;
             Error = null;
             await ReloadAsync();
+
+            // 建好直接进去：下一步就是在里面建任务
+            Nav.NavigateTo($"/projects/{ProjectId}?milestone={created.Id}", replace: true);
         }
         catch (Exception ex)
         {
@@ -955,13 +1442,17 @@ else
 
             await milestones.DeleteAsync(milestoneId);
 
-            if (SelectedMilestoneFilter == milestoneId.ToString())
-            {
-                SelectedMilestoneFilter = string.Empty;
-            }
+            Error = PageError.Notice("迭代已删除，里面的任务变成了未排期。");
 
-            Error = null;
-            await ReloadAsync();
+            // 正在看的就是它 —— 回到所有迭代
+            if (MilestoneScope == milestoneId.ToString())
+            {
+                Nav.NavigateTo($"/projects/{ProjectId}", replace: true);
+            }
+            else
+            {
+                await ReloadAsync();
+            }
         }
         catch (Exception ex)
         {
@@ -970,6 +1461,137 @@ else
         finally
         {
             Busy = false;
+        }
+    }
+
+    // ---- 迭代属性 ----
+
+    private void OnEditDueChanged(ChangeEventArgs args) =>
+        EditDue = args.Value?.ToString() ?? string.Empty;
+
+    /// <summary>读这个迭代的名称、截止日、完成定义，连同项目级那几条（只读摆出来，免得重抄）。</summary>
+    private async Task LoadMilestoneEditorAsync(MilestoneDto milestone)
+    {
+        var id = milestone.Id;
+        _editorMilestoneId = id;
+        EditName = milestone.Name;
+        EditDue = milestone.DueAt?.ToLocalTime().ToString("yyyy-MM-dd") ?? string.Empty;
+        EditMilestoneDoD = string.Empty;
+        _loadedMilestoneDoD = [];
+
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var specs = scope.ServiceProvider.GetRequiredService<IProjectSpecService>();
+
+            var spec = await specs.GetForMilestoneAsync(ProjectId, id);
+            var projectSpec = await specs.GetAsync(ProjectId);
+
+            // 读的途中人换到了别的迭代 —— 这份结果不属于现在这个，丢掉
+            if (_editorMilestoneId != id)
+            {
+                return;
+            }
+
+            EditMilestoneDoD = string.Join(Environment.NewLine, spec.DefinitionOfDone);
+            _loadedMilestoneDoD = spec.DefinitionOfDone.ToList();
+            ProjectDoD = projectSpec.DefinitionOfDone.ToList();
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, "读取迭代设置");
+        }
+    }
+
+    private static List<string> SplitLines(string text) =>
+        text.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
+
+    /// <summary>
+    /// 截止日按「天」填：填到哪天就是到那天结束。
+    /// 存成当地那一天的最后时刻，而不是零点 —— 零点会让到期当天一早就成了「过期」。
+    /// </summary>
+    private static bool TryParseDueDate(string text, out DateTimeOffset? dueAt)
+    {
+        dueAt = null;
+
+        if (!DateOnly.TryParseExact(text.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
+        {
+            return false;
+        }
+
+        var endOfDay = date.ToDateTime(TimeOnly.MinValue).AddDays(1).AddTicks(-1);
+        dueAt = new DateTimeOffset(endOfDay);
+        return true;
+    }
+
+    /// <summary>
+    /// 保存迭代属性：名称、截止日、完成定义一次存。
+    /// 名称与截止日谁都能改；完成定义是「什么算做完」—— 人的决定，改了才要人工凭证。
+    /// </summary>
+    private async Task SaveMilestoneAsync()
+    {
+        if (BusyMilestone || ScopedMilestone is not { } milestone)
+        {
+            return;
+        }
+
+        var definitionOfDone = SplitLines(EditMilestoneDoD);
+        var dodChanged = !definitionOfDone.SequenceEqual(_loadedMilestoneDoD);
+
+        if (dodChanged && !RequireHuman("改完成定义"))
+        {
+            return;
+        }
+
+        // 表单里显示的就是现在的值：清空截止日 = 真的去掉它，不用再单给一个「清除」按钮
+        DateTimeOffset? dueAt = null;
+        var clearDue = false;
+
+        if (string.IsNullOrWhiteSpace(EditDue))
+        {
+            clearDue = milestone.DueAt is not null;
+        }
+        else if (!TryParseDueDate(EditDue, out dueAt))
+        {
+            Error = PageError.Simple($"截止日格式不对: {EditDue}");
+            return;
+        }
+
+        BusyMilestone = true;
+        Error = null;
+        StateHasChanged();
+
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+
+            // 不传 parentId：上级原样留着（界面上不再编辑层级）
+            await scope.ServiceProvider.GetRequiredService<IMilestoneService>().UpdateAsync(
+                milestone.Id,
+                string.IsNullOrWhiteSpace(EditName) ? null : EditName.Trim(),
+                dueAt: dueAt,
+                clearDue: clearDue);
+
+            if (dodChanged)
+            {
+                await scope.ServiceProvider.GetRequiredService<IProjectSpecService>().UpdateForMilestoneAsync(
+                    ProjectId,
+                    milestone.Id,
+                    new ProjectSpecInput(DefinitionOfDone: definitionOfDone),
+                    "human");
+                _loadedMilestoneDoD = definitionOfDone;
+            }
+
+            await ReloadAsync();
+            Error = PageError.Notice("已保存。");
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, "保存迭代");
+        }
+        finally
+        {
+            BusyMilestone = false;
         }
     }
 
@@ -983,7 +1605,22 @@ else
         return MilestoneItems.FirstOrDefault(m => m.Id == milestoneId.Value)?.Name;
     }
 
+    private static string MilestoneSummary(MilestoneDto milestone)
+    {
+        var parts = new List<string> { $"{Percent(milestone.Progress)} · {milestone.DoneTasks}/{milestone.TotalTasks} 完成" };
+
+        if (milestone.DueAt is { } due)
+        {
+            parts.Add($"截止 {DueDate(due)}");
+        }
+
+        parts.Add(milestone.AcceptedAt is null ? "未验收" : "已验收");
+        return string.Join(" · ", parts);
+    }
+
     private static string Percent(double ratio) => $"{ratio * 100:0.#}%";
+
+    private static string DueDate(DateTimeOffset due) => due.ToLocalTime().ToString("yyyy-MM-dd");
 
     private static string Relative(DateTimeOffset time)
     {

@@ -11,8 +11,9 @@
     <div>
         <h1>成员</h1>
         <p class="wb-muted">
-            一个部署 = 一个团队。这里是团队里的人：谁有账号、谁是管理员、谁停用了。
-            停用一个人，他名下 agent 的凭证立刻失效。
+            @(MemberItems.Count == 0
+                ? "一个人在本机用时用不到这一页。要几个人共用一个观复，在这里建账号、定谁是管理员。"
+                : "这里是团队里的人：谁有账号、谁是管理员、谁停用了。停用一个人，他名下 agent 的凭证立刻失效。")
         </p>
     </div>
 </div>
@@ -24,14 +25,30 @@
     <section class="wb-panel">
         <h3>要先有人在旁边</h3>
         <p class="wb-muted">
-            改「谁能进、谁能看」是同权的事 —— 要么用管理员账号登录，
-            要么用启动观复的控制台里那把人工凭证。
+            @if (MemberItems.Count == 0)
+            {
+                @* 还一个账号都没有 —— 这时没有「管理员账号」可登，别把人往登录页送 *@
+                <text>
+                    改「谁能进、谁能看」是同权的事。建第一个账号（它就是管理员），
+                    用启动观复的控制台里那把人工凭证。
+                </text>
+            }
+            else
+            {
+                <text>
+                    改「谁能进、谁能看」是同权的事 —— 要么用管理员账号登录，
+                    要么用启动观复的控制台里那把人工凭证。
+                </text>
+            }
         </p>
         <div class="wb-form-row">
-            <a class="wb-btn wb-btn-primary" href="/login?returnUrl=/members">用管理员账号登录</a>
+            @if (MemberItems.Count > 0)
+            {
+                <a class="wb-btn wb-btn-primary" href="/login?returnUrl=/members">用管理员账号登录</a>
+            }
             @if (!TokenAuthorized)
             {
-                <input class="wb-input" type="password" placeholder="或粘贴人工 token（控制台里那串）"
+                <input class="wb-input" type="password" placeholder="@(MemberItems.Count > 0 ? "或粘贴人工 token（控制台里那串）" : "粘贴人工 token（控制台里那串）")"
                        @oninput="OnTokenInputChanged" />
                 <button class="wb-btn"
                         disabled="@string.IsNullOrWhiteSpace(TokenInput)"
