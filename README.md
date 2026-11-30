@@ -6,7 +6,7 @@
 
 | 入口 | 用法 |
 | --- | --- |
-| **Web** | 看板、任务详情（进展 / 文档 / 评审 / 产出 / 流水）、打包交付。装在自己电脑上，本机打开不用登录。 |
+| **Web** | 看板、任务详情（进展 / 文档 / 评审 / 产出 / 流水 / 属性）、打包交付。装在自己电脑上，本机打开不用登录。 |
 | **MCP** | 给 Claude Code、Codex、Cursor、ZCode 等开发 agent 读写任务、计划、产出和评审记录（Streamable HTTP）。本机的 agent 直连，不用发凭证。 |
 
 观复用 ASP.NET Core、Blazor 和 SQLite，只监听 `127.0.0.1:5177`。它自己不调模型、不碰代码：代码读写、Git、测试执行和评审判断都在你的 agent 里完成，观复保留结果、证据和操作记录。
@@ -23,7 +23,7 @@ cd guanfu
 dotnet run --project src/Guanfu.Web --no-launch-profile -- --urls http://127.0.0.1:5177
 ```
 
-上手清单三步：建一个项目 → 把观复接进你的 agent → 建第一个活。 [打开本机上手清单](http://127.0.0.1:5177/start)
+上手清单四步：建一个项目 → 建一个迭代版本 → 建第一个活 → 把观复接进你的 agent。 [打开本机上手清单](http://127.0.0.1:5177/start)
 
 自己打发布包用 `./scripts/publish.sh`（按当前平台；也可以指定 `linux-x64`、`linux-arm64`、`osx-arm64`、`osx-x64`、`win-x64`），产物是 `dist/guanfu-<平台>-YYYYMMDD.tar.gz`。内网部署（nginx、systemd）见 [部署手册](docs/DEPLOYMENT.md)。
 
