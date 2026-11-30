@@ -965,6 +965,9 @@ a.wb-chip:hover { text-decoration: none; border-color: var(--wb-accent-line); ba
 .wb-col-key { width: 120px; white-space: nowrap; }
 .wb-col-title { width: 60%; }
 
+/* 「未排期」视图里的「归到迭代」列：放下拉，迭代名字长也别把它挤成竖条 */
+.wb-col-assign { min-width: 180px; }
+
 /* 任务状态的展示色。映射在 UiText.StatusClass —— 各页面别各写一套。
    放在 .wb-chip 之后：同特异度下后者才生效，放前面会被 .wb-chip 的颜色盖掉。 */
 .wb-status-neutral { color: var(--wb-muted); background: var(--wb-surface-2); border-color: var(--wb-border); }
