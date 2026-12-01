@@ -354,7 +354,11 @@ agent 带 `approvalId` 续跑。审批绑定工具、项目和执行指纹。指
   `doc_list_struck` 专门列被划掉的内容。
 - **修订**（DOCX `w:ins` / `w:del` / 移动标记、diff 的 +/- 行）→ 带作者与时间。`doc_get_revisions` 取。
 - **PDF 没有语义级的删除线 / 修订**，观复不假装能解析出来。
-- 工具：`doc_upload` / `doc_parse` / `doc_get_outline` / `doc_get_text` / `doc_search` / `doc_list_formats`。
+- 工具：`doc_upload` / `doc_list` / `doc_parse` / `doc_get_outline` / `doc_get_text` / `doc_search` / `doc_list_formats`。
+- **拆任务之前先 `doc_list`**：需求文档多半挂在迭代版本上（先有迭代再有任务），那时候任务还不存在，
+  取任务上下文那条路走不通。`doc_list` 按任务（`taskId`）/ 迭代版本（`milestoneId`）/ 项目（`projectId`）列，
+  都不给就列当前看得见的全部；`keyword` 按文件名筛（不分大小写），`limit` 是上限（默认 100，最多 500）。
+  直接挂在项目上的排最前，其次迭代版本上的，最后任务自己的；同一层里新传的在前。
 - **文档挂在谁身上，三选一**：`doc_upload` 的 `taskId` / `milestoneId` / `projectId` 恰好给一个。
   挂在任务上的是这个活自己的资料；挂在**迭代版本**上的是这个版本里的活都该看的（需求文档、接口说明）——
   拆任务之前就能先放进去；直接挂在**项目**上的是不分迭代的那一类（整份 PRD、架构说明）。
@@ -491,7 +495,7 @@ ZIP 带 `reports/`、`发布说明.md` 和 `manifest.json`。SQL 按 `sql/deploy
 
 ## 11. 接 agent（MCP）
 
-端点：`http://127.0.0.1:5177/mcp`（Streamable HTTP）。当前暴露 **69 个工具**，名字一律下划线。
+端点：`http://127.0.0.1:5177/mcp`（Streamable HTTP）。当前暴露 **70 个工具**，名字一律下划线。
 **只支持走 HTTP 的客户端**（Claude Code / Codex / Cursor / ZCode / 其它）。
 只支持 stdio 的客户端不在支持范围内 —— 以前的 stdio 桥接（`guanfu mcp`）随命令行一起在 2026-11-29 移除。
 `/connect` 页按客户端给现成配置，选好客户端复制即用（单人形态下就是不带凭证的那几行）：

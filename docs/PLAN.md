@@ -394,13 +394,16 @@ MCP 是「agent」那一侧**；CLI 该做 MCP 够不到的事（本地文件、
 | **agent 怎么看到** | 上下文包、评审包、交接包共用一份查询：任务自己的在前，其次所在迭代的，最后项目的，每篇带着自己的归属。`doc_upload` 可以直接往迭代或项目上传（`taskId` / `milestoneId` / `projectId` 三选一，给得不对会说明怎么给） |
 | **界面** | 任务页里那块「上传、列表、就地查看」抽成了 `DocumentPanel`，任务页、迭代页、项目页的「文档」页签共用；任务页另用只读的 `DocumentList` 摆出迭代和项目上的文档（只能看，改回到它挂的那一层）。迭代页变成 任务 / 属性 / 文档 / 验收与交付，项目页变成 迭代版本 / 任务 / 文档 / 规约 / 设置。文档详情页的返回链接回到它挂的那一层；搜索结果的「挂在」一列能点回去 |
 | **归属要先验** | 挂的对象得真在，而且它的项目没归档 —— 归档了的项目不再往里放东西，三层都拒 |
+| **agent 怎么找到文档（`doc_list`）** | 上面「取任务上下文时带上」只在**有任务**之后才管用；拆任务之前任务还不存在，agent 没有路能看到迭代上的需求文档 —— 先放文档再拆任务，这个顺序本身走不通。补了 `doc_list`：按任务 / 迭代版本 / 项目列，都不给就列当前看得见的全部；`keyword` 按文件名筛（两边转小写再比 —— 数据库里的「包含」区分大小写，测试抓出来的）；`limit` 有上限。凭证只授权了部分项目时，不限归属的清单也按实际所属的项目收窄（挂在任务 / 迭代上的要从它们的主人那里问出项目） |
 | **没做的** | 打包交付的候选池只收任务自己的文档：包里的每一样都要能说清来自哪个活（路径前缀、清单、留痕都挂在任务上），挂在迭代上的文档暂时不进池 |
 
-验证：编译 0 警告；单测 1042 条全过（新增 17 条：升级器重建 5 条、文档归属 11 条、关系 1 条）；
+验证（三级归属那次）：编译 0 警告；单测 1042 条全过（新增 17 条：升级器重建 5 条、文档归属 11 条、关系 1 条）；
 端到端七条链路 246 条断言全过（新增 10 条）。拿真实库的副本走了一遍升级：那一列变成可空、
 新列和索引都在，原来的 5 篇文档和 3 条解析缓存一个没少，外键和完整性检查都干净，
 升级之后往迭代上传文档成功。界面在临时实例上逐个点过；上传控件本身没法在内置浏览器里点
 （它不支持文件上传），这条路径靠 REST 与端到端盖着。
+补 `doc_list` 之后：编译 0 警告；单测 1052 条全过（新增 10 条）；端到端 250 条断言全过（新增 4 条，
+含团队形态下不限归属的清单受凭证的项目范围约束）。
 
 ### 接下来该往哪儿长
 
@@ -458,10 +461,10 @@ Guanfu.sln
 │  ├─ Guanfu.Application     用例服务、DTO、事件、审批编排
 │  ├─ Guanfu.Documents       文档解析引擎（MD/DOCX/PDF/diff → 统一模型）
 │  ├─ Guanfu.Infrastructure  EF Core/SQLite、文档存储、Git 只读检视（分支与 HEAD）、SQL Server 执行器、密钥加密
-│  ├─ Guanfu.Mcp             MCP 工具集（69 个工具）+ 注册
+│  ├─ Guanfu.Mcp             MCP 工具集（70 个工具）+ 注册
 │  └─ Guanfu.Web             Blazor UI + REST API + /mcp 端点（宿主进程）、人工凭证、定时备份
 │     （Guanfu.Cli —— 命令行 + stdio↔HTTP 桥接 —— 已于 2026-11-29 移除）
-└─ tests/Guanfu.Tests        1042 项测试（`dotnet test` 的口径，理论用例的每一行各算一项；其中 13 项只在类 Unix 上跑）
+└─ tests/Guanfu.Tests        1052 项测试（`dotnet test` 的口径，理论用例的每一行各算一项；其中 13 项只在类 Unix 上跑）
 ```
 
 **唯一数据通路**：Web 独占 SQLite（唯一写者）。MCP 工具集跑在 Web 宿主进程里（`/mcp` 端点），没有第二个进程碰库
@@ -612,7 +615,7 @@ agent 拿到上下文就知道现在能不能开跑。
 
 ---
 
-## 4. MCP 工具（69 个，下划线命名）
+## 4. MCP 工具（70 个，下划线命名）
 
 **观复组（55）**：`guanfu_list_projects` / `get_project` / `create_project` / `get_project_config` /
 `get_project_spec` / `create_task` / `update_task` / `list_tasks` / `get_task` / **`get_task_by_key`**（按编号找任务）/
@@ -628,7 +631,8 @@ agent 拿到上下文就知道现在能不能开跑。
 **`export_events`** / **`export_review`** / `verify_audit_chain` / `verify_audit_archive` /
 `bind_session` / `get_session`
 
-**文档组（8）**：`doc_parse` / `doc_upload` / `doc_get_outline` / `doc_get_text` / `doc_get_revisions` /
+**文档组（9）**：`doc_upload` / `doc_list`（按任务 / 迭代版本 / 项目列，拆任务之前靠它拿到需求文档）/
+`doc_parse` / `doc_get_outline` / `doc_get_text` / `doc_get_revisions` /
 `doc_list_struck` / `doc_search` / `doc_list_formats`
 
 **数据库组（6）**：`db_query`（读，**连接层只读**）/ `db_execute`（写，必须审批）/ `db_list_connections` /
