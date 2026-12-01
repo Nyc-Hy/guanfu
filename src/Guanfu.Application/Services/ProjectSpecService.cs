@@ -104,7 +104,7 @@ public sealed class ProjectSpecService(IAppDbContext db, IClock clock) : IProjec
             .AsNoTracking()
             .FirstOrDefaultAsync(s => s.MilestoneId == milestoneId, cancellationToken);
 
-        return spec is null ? ProjectSpecDto.Empty(projectId) : ToDto(spec);
+        return spec is null ? ProjectSpecDto.Empty(projectId) : ToDto(spec, projectId);
     }
 
     public async Task<ProjectSpecDto> GetEffectiveAsync(
@@ -344,7 +344,7 @@ public sealed class ProjectSpecService(IAppDbContext db, IClock clock) : IProjec
 
         await db.SaveChangesAsync(cancellationToken);
 
-        return ToDto(spec);
+        return ToDto(spec, milestone.ProjectId);
     }
 
     private static string? Trim(string? value)
@@ -414,8 +414,13 @@ public sealed class ProjectSpecService(IAppDbContext db, IClock clock) : IProjec
         spec.UpdatedBy,
         spec.MaxConcurrentAgents);
 
-    private static ProjectSpecDto ToDto(MilestoneSpec spec) => new(
-        spec.Milestone?.ProjectId ?? Guid.Empty,
+    /// <summary>
+    /// 里程碑规约没有自己的 ProjectId 列，项目由调用方给 —— 它本来就按项目校验过里程碑归属。
+    /// 以前这里读 spec.Milestone?.ProjectId，而那个导航当时挂在一条永远空着的关系上，永远是 null，
+    /// 返回的 ProjectId 于是是空的 GUID。
+    /// </summary>
+    private static ProjectSpecDto ToDto(MilestoneSpec spec, Guid projectId) => new(
+        projectId,
         spec.Purpose,
         SplitLines(spec.DefinitionOfDone),
         spec.CommitConvention,
