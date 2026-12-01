@@ -25,6 +25,10 @@ namespace Guanfu.Infrastructure;
 /// 2. 缺列 → 对着模型逐列比对，缺哪个补哪个（NOT NULL 列按**属性的 CLR 类型**给合法默认值）；
 /// 3. 缺索引 / 索引定义漂移 → 建或重建（唯一索引撞上重复数据时跳过并记警告）。
 ///
+/// 另有一步排在这三步之前、也在这三步的事务之外：**列从必填放宽成可空** ——
+/// SQLite 改不了已有列的约束，只能把那张表按模型重建、把数据搬过去（见
+/// <see cref="RebuildRelaxedTablesAsync"/>）。
+///
 /// 加了字段/表/索引都不用改这里 —— 模型变了，下次启动自动跟上。
 /// </summary>
 public static class SchemaUpgrader
@@ -34,10 +38,11 @@ public static class SchemaUpgrader
         IReadOnlyList<string> CreatedTables,
         IReadOnlyList<string> AddedColumns,
         IReadOnlyList<string> CreatedIndexes,
-        IReadOnlyList<string> Warnings)
+        IReadOnlyList<string> Warnings,
+        IReadOnlyList<string> RebuiltTables)
     {
         public static UpgradeReport Empty { get; } =
-            new([], [], [], []);
+            new([], [], [], [], []);
     }
 
     public static async Task<UpgradeReport> UpgradeAsync(
@@ -68,6 +73,13 @@ public static class SchemaUpgrader
         var addedColumns = new List<string>();
         var createdIndexes = new List<string>();
         var warnings = new List<string>();
+
+        // ---- 0) 列从必填放宽成可空：整张表重建 ----
+        // 排在补表 / 补列 / 建索引之前，也在下面那个事务之外：重建要临时关外键检查，
+        // 而 PRAGMA foreign_keys 在事务里不生效。重建时表上的索引跟着旧表一起没了，
+        // 由第 3 步按名字补回来。
+        var (rebuiltTables, rebuildWarnings) = await RebuildRelaxedTablesAsync(sqlite, model, cancellationToken);
+        warnings.AddRange(rebuildWarnings);
 
         // 升级包事务：建表/补列/建索引要么全成，要么全回滚。
         // 以前逐条自动提交，中途失败会留下「补了一半」的 schema，下次启动接着错。
@@ -154,7 +166,7 @@ public static class SchemaUpgrader
             }
         }
 
-        var report = new UpgradeReport(createdTables, addedColumns, createdIndexes, warnings);
+        var report = new UpgradeReport(createdTables, addedColumns, createdIndexes, warnings, rebuiltTables);
 
         // 版本记录放在最后 —— 表结构对齐了才能写进去（与结构变更同事务）
         await RecordVersionAsync(db, Fingerprint(createScript), report, cancellationToken);
@@ -201,6 +213,11 @@ public static class SchemaUpgrader
         if (report.CreatedIndexes.Count > 0)
         {
             parts.Add($"建索引 {string.Join("、", report.CreatedIndexes)}");
+        }
+
+        if (report.RebuiltTables.Count > 0)
+        {
+            parts.Add($"重建表 {string.Join("、", report.RebuiltTables)}（有列从必填放宽成可空）");
         }
 
         db.SchemaVersions.Add(new Domain.SchemaVersion
@@ -289,6 +306,177 @@ public static class SchemaUpgrader
         }
 
         return columns;
+    }
+
+    // ---- 列放宽：整张表重建 ------------------------------------------------------
+
+    /// <summary>重建出来的新表先叫这个名字，搬完数据再改回原名。</summary>
+    private const string RebuildTablePrefix = "__wb_rebuild_";
+
+    private sealed record ColumnFlags(bool NotNull, bool PrimaryKey);
+
+    /// <summary>
+    /// 列在模型里是「可空」、在库里却是 NOT NULL —— 来路只有一种：属性从必填改成了可空。
+    /// SQLite 改不了已有列的约束（试过「改列名、加新列、搬值、删旧列」：最后一步会被
+    /// 旧列自己身上的外键挡住），唯一可靠的办法是把整张表按模型重建、把数据搬过去。
+    ///
+    /// 仍然从模型推：逐表逐列比对，不维护手写清单。新表的建表语句就是 EF 生成的那一份
+    /// （只换表名），所以主键、外键、唯一约束一个不差；老行按两边都有的列搬过去，
+    /// 模型里新增的可空列自然是 NULL。
+    ///
+    /// 这一步要**临时关掉外键检查**：老表正被别的表引用着，开着外键 DROP 不掉；
+    /// 而 <c>PRAGMA foreign_keys</c> 在事务里不生效 —— 所以它单独成一段，不并进升级事务：
+    /// 关外键 → 自己的事务里「建新表、搬数据、删旧表、改名」→ 提交前先 <c>foreign_key_check</c>，
+    /// 有违规就回滚、记警告、保持原样 → 开回外键（出异常也开）。
+    /// </summary>
+    private static async Task<(List<string> Rebuilt, List<string> Warnings)> RebuildRelaxedTablesAsync(
+        SqliteConnection sqlite,
+        SchemaModel model,
+        CancellationToken cancellationToken)
+    {
+        var rebuilt = new List<string>();
+        var warnings = new List<string>();
+
+        foreach (var table in model.Tables)
+        {
+            if (!await TableExistsAsync(sqlite, table.Name, cancellationToken))
+            {
+                continue;
+            }
+
+            var existing = await GetColumnFlagsAsync(sqlite, table.Name, cancellationToken);
+            if (existing.Count == 0)
+            {
+                continue;
+            }
+
+            var relaxed = table.Columns
+                .Where(column => IsNullable(column.AlterDefinition))
+                .Where(column => existing.TryGetValue(column.Name, out var flags) && flags.NotNull && !flags.PrimaryKey)
+                .Select(column => column.Name)
+                .ToList();
+
+            if (relaxed.Count == 0)
+            {
+                continue;
+            }
+
+            // 模型里必填、老库里却没有的列：搬数据时它没有值，新表上又没有默认值 —— 重建会失败。
+            // 这种情况不动这张表，把问题摆出来（第 2 步仍会按默认值把它补上，约束维持原样）。
+            var missingRequired = table.Columns
+                .Where(column => !IsNullable(column.AlterDefinition) && !existing.ContainsKey(column.Name))
+                .Select(column => column.Name)
+                .ToList();
+
+            if (missingRequired.Count > 0)
+            {
+                warnings.Add(
+                    $"表 {table.Name} 有列要从必填放宽成可空（{string.Join("、", relaxed)}），" +
+                    $"但模型里必填的列 {string.Join("、", missingRequired)} 老库里还没有，重建不了 —— 保持原样。");
+                continue;
+            }
+
+            var tempName = RebuildTablePrefix + table.Name;
+            var createPrefix = $"CREATE TABLE \"{table.Name}\" ";
+            var createTemp = createPrefix.Length < table.CreateSql.Length
+                ? $"CREATE TABLE \"{tempName}\" " + table.CreateSql[createPrefix.Length..]
+                : throw new InvalidOperationException($"认不出模型的建表语句：{table.CreateSql}");
+
+            var commonColumns = table.Columns
+                .Where(column => existing.ContainsKey(column.Name))
+                .Select(column => $"\"{column.Name}\"")
+                .ToList();
+            var columnList = string.Join(", ", commonColumns);
+
+            await ExecuteAsync(sqlite, "PRAGMA foreign_keys=OFF;", cancellationToken);
+
+            try
+            {
+                await using var transaction = await sqlite.BeginTransactionAsync(
+                    System.Data.IsolationLevel.Serializable, cancellationToken);
+
+                try
+                {
+                    await ExecuteAsync(sqlite, createTemp, cancellationToken);
+                    await ExecuteAsync(
+                        sqlite,
+                        $"INSERT INTO \"{tempName}\" ({columnList}) SELECT {columnList} FROM \"{table.Name}\";",
+                        cancellationToken);
+                    await ExecuteAsync(sqlite, $"DROP TABLE \"{table.Name}\";", cancellationToken);
+                    await ExecuteAsync(
+                        sqlite, $"ALTER TABLE \"{tempName}\" RENAME TO \"{table.Name}\";", cancellationToken);
+
+                    // 提交前对外键：搬过去的行要是引用了不存在的东西，现在回头还来得及
+                    if (await CountForeignKeyViolationsAsync(sqlite, cancellationToken) > 0)
+                    {
+                        await transaction.RollbackAsync(cancellationToken);
+                        warnings.Add($"表 {table.Name} 重建后外键对不上，已回滚、保持原样 —— 请检查库里的数据。");
+                        continue;
+                    }
+
+                    await transaction.CommitAsync(cancellationToken);
+                    rebuilt.Add(table.Name);
+                }
+                catch
+                {
+                    await transaction.RollbackAsync(CancellationToken.None);
+                    throw;
+                }
+            }
+            finally
+            {
+                // 不管成没成都把外键检查开回来：留着 OFF，之后的写入就没人守了
+                await ExecuteAsync(sqlite, "PRAGMA foreign_keys=ON;", cancellationToken);
+            }
+        }
+
+        return (rebuilt, warnings);
+    }
+
+    /// <summary>列在模型里是不是可空。补列定义只分两种：`… NULL` 与 `… NOT NULL DEFAULT …`。</summary>
+    private static bool IsNullable(string alterDefinition) =>
+        !alterDefinition.Contains("NOT NULL", StringComparison.OrdinalIgnoreCase);
+
+    private static async Task<Dictionary<string, ColumnFlags>> GetColumnFlagsAsync(
+        SqliteConnection connection,
+        string table,
+        CancellationToken cancellationToken)
+    {
+        // 列名大小写不敏感（SQLite 的口径）
+        var flags = new Dictionary<string, ColumnFlags>(StringComparer.OrdinalIgnoreCase);
+
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"PRAGMA table_info(\"{table}\");";
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+        // cid, name, type, notnull, dflt_value, pk
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            flags[reader.GetString(1)] = new ColumnFlags(
+                reader.GetInt64(3) != 0,
+                reader.GetInt64(5) != 0);
+        }
+
+        return flags;
+    }
+
+    /// <summary>全库的外键违规行数（<c>PRAGMA foreign_key_check</c> 不受外键开关影响）。</summary>
+    private static async Task<long> CountForeignKeyViolationsAsync(
+        SqliteConnection connection,
+        CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA foreign_key_check;";
+
+        long violations = 0;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            violations++;
+        }
+
+        return violations;
     }
 
     // ---- 模型解析 ------------------------------------------------------------

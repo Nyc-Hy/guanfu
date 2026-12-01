@@ -554,6 +554,192 @@ public class SchemaUpgraderTests : IDisposable
         return definitions;
     }
 
+    // ---- 列放宽：整张表重建 ------------------------------------------------------
+
+    /// <summary>
+    /// 造一个「文档的类别是必填」的老库：模型里 Kind 可空，老库里是 NOT NULL ——
+    /// 这正是「属性从必填改成可空」在老库上留下的样子。
+    /// 同时放一篇文档、一条它的解析缓存（子表的外键指向 documents）和一个索引：
+    /// 重建之后这些都得原样在。
+    /// </summary>
+    private void CreateLegacyDatabaseWithRequiredDocumentKind(bool withFileName = true)
+    {
+        CreateLegacyDatabase();
+
+        // 老库缺「文件名」这一列时（模型里必填、没有默认值），建表和插入都不带它
+        var fileNameColumn = withFileName ? "FileName TEXT NOT NULL," : string.Empty;
+        var fileNameInsertColumns = withFileName ? "FileName, " : string.Empty;
+        var fileNameInsertValues = withFileName ? "'需求.md', " : string.Empty;
+
+        using var connection = new SqliteConnection($"Data Source={_dbPath}");
+        connection.Open();
+
+        using var command = connection.CreateCommand();
+        command.CommandText = $"""
+            CREATE TABLE documents (
+                Id TEXT NOT NULL CONSTRAINT PK_documents PRIMARY KEY,
+                TaskId TEXT NOT NULL,
+                {fileNameColumn}
+                StoredPath TEXT NOT NULL,
+                SizeBytes INTEGER NOT NULL,
+                ContentType TEXT NOT NULL,
+                Format TEXT NOT NULL,
+                Kind TEXT NOT NULL,
+                Parsed INTEGER NOT NULL,
+                ParseError TEXT NULL,
+                UploadedAt TEXT NOT NULL,
+                CONSTRAINT FK_documents_tasks_TaskId FOREIGN KEY (TaskId) REFERENCES tasks (Id) ON DELETE CASCADE
+            );
+            CREATE INDEX IX_documents_TaskId ON documents (TaskId);
+
+            CREATE TABLE document_parses (
+                Id TEXT NOT NULL CONSTRAINT PK_document_parses PRIMARY KEY,
+                DocumentId TEXT NOT NULL,
+                Format TEXT NOT NULL,
+                ParserVersion INTEGER NOT NULL,
+                Json TEXT NOT NULL,
+                ParsedAt TEXT NOT NULL,
+                CONSTRAINT FK_document_parses_documents_DocumentId FOREIGN KEY (DocumentId) REFERENCES documents (Id) ON DELETE CASCADE
+            );
+            CREATE INDEX IX_document_parses_DocumentId ON document_parses (DocumentId);
+
+            INSERT INTO documents (Id, TaskId, {fileNameInsertColumns}StoredPath, SizeBytes, ContentType, Format, Kind, Parsed, UploadedAt)
+            VALUES ('{LegacyDocumentId}',
+                    '{LegacyTaskId}',
+                    {fileNameInsertValues}
+                    'documents/x/需求.md', 10, 'text/markdown', 'Markdown', 'prd', 1, '2026-11-01 00:00:00');
+            INSERT INTO document_parses (Id, DocumentId, Format, ParserVersion, Json, ParsedAt)
+            VALUES ('55555555-5555-5555-5555-555555555555', '{LegacyDocumentId}',
+                    'Markdown', 1, '[]', '2026-11-01 00:00:00');
+            """;
+        command.ExecuteNonQuery();
+    }
+
+    private const string LegacyTaskId = "33333333-3333-3333-3333-333333333333";
+    private const string LegacyDocumentId = "44444444-4444-4444-4444-444444444444";
+
+    [Fact]
+    public async Task 列从必填放宽成可空_老库的表会被重建()
+    {
+        CreateLegacyDatabaseWithRequiredDocumentKind();
+
+        SchemaUpgrader.UpgradeReport report;
+        await using (var db = new GuanfuDbContext(Options()))
+        {
+            report = await SchemaUpgrader.UpgradeAsync(db);
+        }
+
+        Assert.Equal(["documents"], report.RebuiltTables);
+        Assert.Empty(report.Warnings);
+
+        await using var connection = new SqliteConnection($"Data Source={_dbPath}");
+        await connection.OpenAsync();
+
+        // 类别这一列现在是可空的
+        Assert.Equal(0L, await ScalarAsync(connection,
+            "SELECT [notnull] FROM pragma_table_info('documents') WHERE name = 'Kind';"));
+
+        // 老数据原样在：文档自己、它的解析缓存（子表的外键没断）
+        Assert.Equal(1L, await ScalarAsync(connection,
+            $"SELECT COUNT(*) FROM documents WHERE Id = '{LegacyDocumentId}' AND FileName = '需求.md' AND Kind = 'prd';"));
+        Assert.Equal(1L, await ScalarAsync(connection,
+            $"SELECT COUNT(*) FROM document_parses WHERE DocumentId = '{LegacyDocumentId}';"));
+
+        // 表上的索引跟着旧表一起没了，又按名字补了回来
+        Assert.Equal(1L, await ScalarAsync(connection,
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'IX_documents_TaskId';"));
+
+        // 现在能放一篇没有类别的文档了 —— 这正是放宽的目的
+        await ExecuteAsync(connection,
+            $"""
+             INSERT INTO documents (Id, TaskId, FileName, StoredPath, SizeBytes, ContentType, Format, Parsed, UploadedAt)
+             VALUES ('66666666-6666-6666-6666-666666666666', '{LegacyTaskId}', '说明.md', 'documents/y/说明.md',
+                     1, 'text/markdown', 'Markdown', 0, '2026-11-02 00:00:00');
+             """);
+
+        // 外键检查是开着的（重建时临时关过）：挂到不存在的任务上会被拒
+        await Assert.ThrowsAsync<SqliteException>(() => ExecuteAsync(connection,
+            $"""
+             INSERT INTO documents (Id, TaskId, FileName, StoredPath, SizeBytes, ContentType, Format, Parsed, UploadedAt)
+             VALUES ('77777777-7777-7777-7777-777777777777', '99999999-9999-9999-9999-999999999999', 'x.md', 'documents/z/x.md',
+                     1, 'text/markdown', 'Markdown', 0, '2026-11-02 00:00:00');
+             """));
+
+        // 新表上的外键还是模型里那一条（级联删除）：任务没了，它的文档跟着没
+        await ExecuteAsync(connection, $"DELETE FROM tasks WHERE Id = '{LegacyTaskId}';");
+        Assert.Equal(0L, await ScalarAsync(connection, "SELECT COUNT(*) FROM documents;"));
+    }
+
+    [Fact]
+    public async Task 重建只做一次()
+    {
+        CreateLegacyDatabaseWithRequiredDocumentKind();
+
+        await using var db = new GuanfuDbContext(Options());
+        var first = await SchemaUpgrader.UpgradeAsync(db);
+        var second = await SchemaUpgrader.UpgradeAsync(db);
+
+        Assert.Equal(["documents"], first.RebuiltTables);
+        Assert.Empty(second.RebuiltTables);
+        Assert.Equal(1L, await ScalarAsync(OpenRaw(), $"SELECT COUNT(*) FROM documents WHERE Id = '{LegacyDocumentId}';"));
+    }
+
+    [Fact]
+    public async Task 列本来就是可空的_不重建任何表()
+    {
+        CreateLegacyDatabase();
+
+        await using var db = new GuanfuDbContext(Options());
+        var report = await SchemaUpgrader.UpgradeAsync(db);
+
+        Assert.Empty(report.RebuiltTables);
+    }
+
+    [Fact]
+    public async Task 模型里必填的列老库还没有_不重建只警告()
+    {
+        // 老库的 documents：类别必填，而且缺「文件名」这一列（模型里必填、没有默认值）——
+        // 搬数据时它没有值，重建会失败。这时不动这张表，把它摆出来。
+        CreateLegacyDatabaseWithRequiredDocumentKind(withFileName: false);
+
+        SchemaUpgrader.UpgradeReport report;
+        await using (var db = new GuanfuDbContext(Options()))
+        {
+            report = await SchemaUpgrader.UpgradeAsync(db);
+        }
+
+        Assert.Empty(report.RebuiltTables);
+        var warning = Assert.Single(report.Warnings);
+        Assert.Contains("documents", warning);
+        Assert.Contains("FileName", warning);
+
+        // 缺的列照常补上了；类别这一列还是必填（重建没做，约束维持原样）
+        Assert.Contains("FileName", await ReadColumnsAsync("documents"));
+        Assert.Equal(1L, await ScalarAsync(OpenRaw(),
+            "SELECT [notnull] FROM pragma_table_info('documents') WHERE name = 'Kind';"));
+    }
+
+    private SqliteConnection OpenRaw()
+    {
+        var connection = new SqliteConnection($"Data Source={_dbPath}");
+        connection.Open();
+        return connection;
+    }
+
+    private static async Task<object?> ScalarAsync(SqliteConnection connection, string sql)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        return await command.ExecuteScalarAsync();
+    }
+
+    private static async Task ExecuteAsync(SqliteConnection connection, string sql)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        await command.ExecuteNonQueryAsync();
+    }
+
     /// <summary>去掉引号和空白，索引定义怎么写引号不重要，只看它建在哪一列上。</summary>
     private static string Normalize(string definition) =>
         definition.Replace("\"", "").Replace("[", "").Replace("]", "").Replace(" ", "");
