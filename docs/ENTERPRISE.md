@@ -322,7 +322,7 @@ Secret）、跨库（`OtherDb.dbo.T`）、`INSERT … EXEC` 一律判「认不�
    但 `db_execute` 真正连库执行的那一段（事务、超时、批量结果）只有单测覆盖，没有跑过真库。
 6. **CI 只接了 GitHub Actions，别的平台还得自己接。**
    `verify.yml` 在 ubuntu 上每次推送与 PR 都跑 `./tests/verify.sh`
-   （编译 → 单测 → 端到端）；`ci.yml` 在 macOS 上跑编译与单测、在 Windows 上连端到端一起跑。
+   （编译 → 单测 → 端到端）；`ci.yml` 在 macOS 和 Windows 上也是编译 → 单测 → 端到端。
    SDK 由根目录的 `global.json` 钉在 8.0 这一代。GitLab CI / Jenkins 要另写一份等价配置。
 7. **审批等待是进程内轮询，重启时正在跑的那次写操作结果未知。**
    待审单在库里不会丢；但服务重启时正在执行的那次写操作**可能已经生效**
@@ -367,5 +367,5 @@ python3 tests/e2e/mcp_e2e.py --url http://127.0.0.1:5199
 
 CI 的 `verify.yml` 跑的就是上面第一条 `./tests/verify.sh`：
 每次推送与每个 PR 都在 ubuntu 上来一遍，产出同样的总账；
-`ci.yml` 另在 macOS 上跑编译与单测、在 Windows 上连端到端一起跑。
+`ci.yml` 另在 macOS 和 Windows 上各跑一遍编译 → 单测 → 端到端。
 这几条命令在 Windows 的 Git Bash 里也能直接跑（脚本自己找 Python，`python3` 不可用时退回 `py`）。

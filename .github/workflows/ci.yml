@@ -6,6 +6,9 @@ name: CI
 # 这一条补 macOS 和 Windows —— 单测不在同一个系统上跑两遍。
 # Windows 必须在矩阵里，而且连端到端一起跑：开发机就是 Windows，
 # 而文件清理、进程输出编码这类问题只在它上面出现，ubuntu 全绿说明不了什么。
+# macOS 也连端到端一起跑（2026-12-01 起）：它自带的是 bash 3.2、系统 python3 偏旧，
+# run.sh 在这上面的坑（变量名后面跟全角括号、认不出带版本号的 python）只在它上面出现，
+# 以前 macOS 只跑编译与单测，这类问题一直没人撞。
 on:
   push:
     branches: [ main ]
@@ -37,22 +40,22 @@ jobs:
       - name: 测试
         run: dotnet test Guanfu.sln --configuration Release --no-build --logger "trx;LogFileName=results.trx"
 
-      # 端到端只在 Windows 上跑（ubuntu 的在 verify.yml 里，macOS 只跑编译与单测）。
+      # 端到端在 macOS 和 Windows 上都跑（ubuntu 的在 verify.yml 里）。
       - name: 装 Python（端到端脚本用）
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' || runner.os == 'macOS'
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
       # 端到端的会话链路会真的提交一次 git commit，CI 里没有全局身份 —— 先把身份定死。
       - name: 定 git 身份
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' || runner.os == 'macOS'
         run: |
           git config --global user.email "ci@guanfu.local"
           git config --global user.name "Guanfu CI"
 
       - name: 端到端
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' || runner.os == 'macOS'
         run: ./tests/e2e/run.sh
 
       - name: 上传测试报告

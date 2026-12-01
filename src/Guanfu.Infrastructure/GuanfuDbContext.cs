@@ -326,11 +326,14 @@ public sealed class GuanfuDbContext(DbContextOptions<GuanfuDbContext> options) :
 
         // 项目级规约：项目与规约是一对一。规约是「人定的规矩」，
         // 跟项目一起走（项目没了，规约也没了）。
+        // 两侧的导航都要写进来：只写 WithOne(p => p.Spec) 的话，规约自己那个导航（spec.Project）
+        // 会被 EF 按约定另配一条关系 —— 外键成了一列永远为空的影子列（ProjectId1），
+        // spec.Project 也从此指向那条空关系。下面工作区、里程碑的两段同理。
         modelBuilder.Entity<ProjectSpec>(e =>
         {
             e.ToTable("project_specs");
             e.HasKey(x => x.ProjectId);
-            e.HasOne<Project>()
+            e.HasOne(x => x.Project)
                 .WithOne(p => p.Spec)
                 .HasForeignKey<ProjectSpec>(x => x.ProjectId)
                 .OnDelete(DeleteBehavior.Cascade);
@@ -349,7 +352,7 @@ public sealed class GuanfuDbContext(DbContextOptions<GuanfuDbContext> options) :
         {
             e.ToTable("workspace_specs");
             e.HasKey(x => x.WorkspaceId);
-            e.HasOne<Workspace>()
+            e.HasOne(x => x.Workspace)
                 .WithOne(w => w.Spec)
                 .HasForeignKey<WorkspaceSpec>(x => x.WorkspaceId)
                 .OnDelete(DeleteBehavior.Cascade);
@@ -369,7 +372,7 @@ public sealed class GuanfuDbContext(DbContextOptions<GuanfuDbContext> options) :
         {
             e.ToTable("milestone_specs");
             e.HasKey(x => x.MilestoneId);
-            e.HasOne<Milestone>()
+            e.HasOne(x => x.Milestone)
                 .WithOne(m => m.Spec)
                 .HasForeignKey<MilestoneSpec>(x => x.MilestoneId)
                 .OnDelete(DeleteBehavior.Cascade);
