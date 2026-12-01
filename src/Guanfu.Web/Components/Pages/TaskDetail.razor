@@ -6,7 +6,6 @@
 @using Microsoft.AspNetCore.Components.Authorization
 @inject ITaskService Tasks
 @inject IMemberService MemberStore
-@inject IDocumentService Documents
 @inject IArtifactService Artifacts
 @inject IMilestoneService Milestones
 @inject IAgentLauncher Launcher
@@ -119,7 +118,7 @@ else
                 </button>
                 <button class="wb-tab @(ActiveTab == "docs" ? "wb-tab-active" : "")" role="tab"
                         aria-selected="@(ActiveTab == "docs")" @onclick='() => GoTab("docs")'>
-                    文档 <span class="wb-count">@Context.Documents.Count</span>
+                    文档 <span class="wb-count">@OwnDocumentCount</span>
                 </button>
                 <button class="wb-tab @(ActiveTab == "review" ? "wb-tab-active" : "")" role="tab"
                         aria-selected="@(ActiveTab == "review")" @onclick='() => GoTab("review")'>
@@ -217,111 +216,20 @@ else
             {
             <section class="wb-panel">
                 <h3>文档</h3>
-                <div class="wb-form-row">
-                    <InputFile OnChange="UploadAsync" multiple disabled="@Uploading" />
-                    <select class="wb-input" @bind="UploadKind" title="上传时给文件归的类别">
-                        <option value="">类别：自动判断</option>
-                        @foreach (var kind in DocumentKinds.All)
-                        {
-                            <option value="@kind">@UiText.DocumentKind(kind)</option>
-                        }
-                    </select>
-                    <span class="wb-muted">可一次选多个 · 需求文档 / 测试用例 / 接口文档 / 交付文件</span>
-                </div>
-
-                @if (UploadFailures.Count > 0)
-                {
-                    <p class="wb-error">有 @UploadFailures.Count 个文件没传上去：</p>
-                    <ul class="wb-plain-list">
-                        @foreach (var failure in UploadFailures)
-                        {
-                            <li>《@failure.FileName》—— @failure.Error</li>
-                        }
-                    </ul>
-                }
-
-                @if (Context.Documents.Count == 0)
-                {
-                    <p class="wb-muted">还没有文档。</p>
-                }
-                else
-                {
-                    <div class="wb-table-scroll">
-                        <table class="wb-table">
-                            <thead>
-                            <tr>
-                                <th>文件名</th>
-                                <th>类型</th>
-                                <th>大小</th>
-                                <th>解析</th>
-                                <th></th>
-                            </tr>
-                            </thead>
-                            <tbody>
-                            @foreach (var doc in Context.Documents)
-                            {
-                                <tr>
-                                    <td>@doc.FileName</td>
-                                    <td><span class="wb-chip">@UiText.DocumentKind(doc.Kind)</span></td>
-                                    <td>@FileSize(doc.SizeBytes)</td>
-                                    <td>
-                                        @if (doc.Parsed)
-                                        {
-                                            <span class="wb-tag wb-tag-ok">已解析</span>
-                                        }
-                                        else if (!string.IsNullOrWhiteSpace(doc.ParseError))
-                                        {
-                                            <span class="wb-tag wb-tag-danger" title="@doc.ParseError">失败</span>
-                                        }
-                                        else
-                                        {
-                                            <span class="wb-tag">未解析</span>
-                                        }
-                                    </td>
-                                    <td>
-                                        <a href="/documents/@doc.Id">详情</a>
-                                        <button class="wb-btn wb-btn-link" @onclick="() => ToggleDocumentAsync(doc.Id)">
-                                            @(IsDocumentExpanded(doc.Id) ? "收起" : "就地查看")
-                                        </button>
-                                    </td>
-                                </tr>
-                                @if (IsDocumentExpanded(doc.Id))
-                                {
-                                    <tr>
-                                        <td colspan="5">
-                                            <div class="wb-doc">
-                                                @if (DocumentOutline(doc.Id).Count > 0)
-                                                {
-                                                    <div class="wb-doc-outline">
-                                                        @foreach (var item in DocumentOutline(doc.Id))
-                                                        {
-                                                            <div style="padding-left: @(item.Level * 14)px">@item.Title</div>
-                                                        }
-                                                    </div>
-                                                }
-                                                @* 文档是**渲染出来**给人看的，不是把原始 md 摊出来。
-                                                   解析不出块（脚本、纯代码）就按代码块显示 —— 那才是它该有的样子。 *@
-                                                @if (DocumentBlocks(doc.Id).Count > 0)
-                                                {
-                                                    @foreach (var block in DocumentBlocks(doc.Id))
-                                                    {
-                                                        <DocumentBlockView Block="block" />
-                                                    }
-                                                }
-                                                else
-                                                {
-                                                    <pre class="wb-pre">@DocumentText(doc.Id)</pre>
-                                                }
-                                            </div>
-                                        </td>
-                                    </tr>
-                                }
-                            }
-                            </tbody>
-                        </table>
-                    </div>
-                }
+                @* 这个活自己挂的文档：上传、列表、就地查看 —— 与迭代页、项目页的「文档」页签共用一个面板 *@
+                <DocumentPanel Owner="taskDocumentsOwner" Changed="DocumentsChangedAsync" />
             </section>
+
+            @* 所在迭代版本、所属项目上挂的文档：这个活该照着做的共用材料 ——
+               需求文档多半挂在迭代上（先有迭代再有任务）。在这儿只能看，改要回到它挂的那一层。 *@
+            @if (InheritedDocuments.Count > 0)
+            {
+                <DocumentList Documents="InheritedDocuments"
+                              Heading="所在迭代与项目上的文档"
+                              Note="这些不是这个任务自己的，是挂在它所在的迭代版本或项目上的。agent 取上下文时会一起带上；要改，回到它挂的那一层去。"
+                              OwnerLabel="InheritedOwnerLabel"
+                              OwnerHref="InheritedOwnerHref" />
+            }
             }
             else if (ActiveTab == "review")
             {
@@ -1006,15 +914,6 @@ else
     private bool Launched { get; set; }
     private PageError? Error { get; set; }
     private PageError? LoadError { get; set; }
-    private bool Uploading { get; set; }
-    private IReadOnlyList<UploadFailure> UploadFailures { get; set; } = [];
-
-    /// <summary>一次最多传多少个文件。</summary>
-    private const int MaxUploadFiles = 50;
-
-    /// <summary>单个文件的大小上限。</summary>
-    private const long MaxUploadBytes = 50 * 1024 * 1024;
-
     // ---- 人工凭证（启动 agent 是执行外部命令的入口，必须有人在场）----
     private UiTokenGate Gate { get; set; } = default!;
     private string TokenInput { get; set; } = string.Empty;
@@ -1024,19 +923,14 @@ else
 
     [CascadingParameter] public HttpContext? RequestContext { get; set; }
 
-    // 防重复：agent 不重复拉起，同一个文件不重复传
+    // 防重复：agent 不重复拉起
     private readonly SubmitLatch _launches = new();
-    private readonly SubmitLatch _uploads = new();
 
     // 页面上「就地查看」用：展开状态 + 解析结果缓存
     private bool _identityLoaded;
 
-    private readonly HashSet<Guid> _expandedDocuments = new();
     private readonly HashSet<Guid> _expandedArtifacts = new();
     private readonly HashSet<Guid> _expandedEventPayloads = new();
-    private readonly Dictionary<Guid, string> _documentText = new();
-    private readonly Dictionary<Guid, IReadOnlyList<ParsedOutlineDto>> _documentOutline = new();
-    private readonly Dictionary<Guid, IReadOnlyList<ParsedBlockDto>> _documentBlocks = new();
 
     // 产物编辑与版本历史
     private readonly HashSet<Guid> _editingArtifacts = new();
@@ -1046,9 +940,6 @@ else
     private string EditArtifactTitle { get; set; } = string.Empty;
     private string EditArtifactContent { get; set; } = string.Empty;
     private string EditArtifactNote { get; set; } = string.Empty;
-
-    /// <summary>上传时选的类别。空 = 让观复按文件名猜。</summary>
-    private string UploadKind { get; set; } = string.Empty;
 
     // 评审回写：每个维度独立的发现 / 跳过理由
     private readonly Dictionary<string, string> _reviewFindings = new(StringComparer.OrdinalIgnoreCase);
@@ -1448,35 +1339,36 @@ else
         }
     }
 
-    // ---- 分派 / 归档 ----
+    // ---- 文档 ----
 
-    private async Task ToggleDocumentAsync(Guid id)
+    /// <summary>「文档」页签里的面板挂在这个任务上（上传、列表、就地查看都在面板里）。</summary>
+    private DocumentOwner taskDocumentsOwner => DocumentOwner.OfTask(TaskId);
+
+    /// <summary>页签上数的是这个任务自己的文档 —— 迭代、项目上的不算进来。</summary>
+    private int OwnDocumentCount => Context?.Documents.Count(d => d.TaskId is not null) ?? 0;
+
+    /// <summary>
+    /// 上下文包里不挂在任务上的那些文档：所在迭代版本、所属项目上的。
+    /// 「先有迭代再有任务」之后需求文档多半挂在迭代上 —— 干活的人得在任务页看得到它。
+    /// </summary>
+    private IReadOnlyList<DocumentDto> InheritedDocuments =>
+        Context?.Documents.Where(d => d.TaskId is null).ToList() ?? [];
+
+    private string InheritedOwnerLabel(DocumentDto doc) => doc.MilestoneId is { } milestoneId
+        ? $"迭代版本「{MilestoneItems.FirstOrDefault(m => m.Id == milestoneId)?.Name ?? "已删除的迭代版本"}」"
+        : $"项目「{Context?.Project.Name ?? "未命名项目"}」";
+
+    private string InheritedOwnerHref(DocumentDto doc) => doc.MilestoneId is { } milestoneId
+        ? $"/projects/{Context!.Project.Id}?milestone={milestoneId}&tab=docs"
+        : $"/projects/{Context!.Project.Id}?tab=docs";
+
+    private async Task DocumentsChangedAsync()
     {
-        if (!_expandedDocuments.Add(id))
-        {
-            _expandedDocuments.Remove(id);
-            return;
-        }
-
-        if (!_documentText.ContainsKey(id))
-        {
-            try
-            {
-                _documentOutline[id] = await Documents.GetOutlineAsync(id);
-                _documentText[id] = await Documents.GetTextAsync(id);
-
-                // 能解析出块就渲染块；解析不出来（脚本、纯代码）就按代码块显示。
-                var parsed = await Documents.ParseAsync(id);
-                _documentBlocks[id] = parsed.Blocks;
-            }
-            catch (Exception ex)
-            {
-                _documentText[id] = "读取失败: " + ex.Message;
-            }
-        }
-
-        StateHasChanged();
+        // 传完文档：页签上的计数要跟着变 —— 上下文包重新读一遍（以前上传完也是这么做的）
+        await RefreshContextAndEventsAsync();
     }
+
+    // ---- 分派 / 归档 ----
 
     private async Task ChangeTypeAsync()
     {
@@ -1668,8 +1560,6 @@ else
         }
     }
 
-    private bool IsDocumentExpanded(Guid id) => _expandedDocuments.Contains(id);
-
     private bool IsArtifactExpanded(Guid id) => _expandedArtifacts.Contains(id);
 
     private bool IsEventPayloadExpanded(Guid id) => _expandedEventPayloads.Contains(id);
@@ -1801,16 +1691,7 @@ else
     /// <summary>改动署谁的名。拿不到登录身份时就署「人」—— 账上要有个名字。</summary>
     private string EditorName() => "human";
 
-    private string DocumentText(Guid id) =>
-        _documentText.TryGetValue(id, out var text) ? text : "（读取中…）";
-
     /// <summary>解析出来的块。文档是渲染出来给人看的，不是把原始 md 摊出来。</summary>
-    private IReadOnlyList<ParsedBlockDto> DocumentBlocks(Guid id) =>
-        _documentBlocks.TryGetValue(id, out var blocks) ? blocks : [];
-
-    private IReadOnlyList<ParsedOutlineDto> DocumentOutline(Guid id) =>
-        _documentOutline.TryGetValue(id, out var outline) ? outline : [];
-
 
     private async Task StartReviewAsync()
     {
@@ -1934,105 +1815,7 @@ else
         }
     }
 
-    private async Task UploadAsync(InputFileChangeEventArgs args)
-    {
-        // 连点两次：第二个事件到达时第一个可能还没跑完 ——
-        // 那就会把同一个文件存两遍
-        if (Uploading)
-        {
-            return;
-        }
-
-        IReadOnlyList<IBrowserFile> files;
-        try
-        {
-            files = args.GetMultipleFiles(MaxUploadFiles).ToList();
-        }
-        catch (InvalidOperationException)
-        {
-            Error = PageError.Simple($"一次最多传 {MaxUploadFiles} 个文件，请分批传。");
-            return;
-        }
-
-        var pending = new List<IBrowserFile>();
-        var duplicated = new List<string>();
-
-        foreach (var file in files)
-        {
-            var key = UploadKey(file);
-
-            // 同一个文件不重复传：Blazor 的事件排队处理，
-            // 「正在上传」标志在第二个事件被处理时早就复位了
-            if (_uploads.IsLatched(key))
-            {
-                duplicated.Add(file.Name);
-                continue;
-            }
-
-            _uploads.TryLatch(key);
-            pending.Add(file);
-        }
-
-        if (pending.Count == 0)
-        {
-            Error = PageError.Simple(duplicated.Count > 0
-                ? $"《{duplicated[0]}》已经传过了。"
-                : "没有选到文件。");
-            return;
-        }
-
-        Uploading = true;
-        UploadFailures = [];
-        StateHasChanged();
-
-        var failed = new List<UploadFailure>();
-        var uploaded = 0;
-
-        // 一个一个传：传砸的那个不影响后面的
-        foreach (var file in pending)
-        {
-            try
-            {
-                await using var stream = file.OpenReadStream(MaxUploadBytes);
-
-                // 没选类别就让它按文件名猜（老规矩），
-                // 选了就是人的判断 —— 人说的算数。
-                await Documents.UploadAsync(
-                    TaskId,
-                    file.Name,
-                    stream,
-                    string.IsNullOrWhiteSpace(UploadKind) ? null : UploadKind);
-
-                uploaded++;
-            }
-            catch (Exception ex)
-            {
-                // 失败就放掉，好让人重传
-                _uploads.Release(UploadKey(file));
-                failed.Add(new UploadFailure(file.Name, PageError.From(ex, "上传文档").Message));
-            }
-        }
-
-        Uploading = false;
-        UploadFailures = failed;
-        Error = failed.Count == 0
-            ? null
-            : PageError.Simple($"{uploaded} 个传上去，{failed.Count} 个没传上去。");
-
-        await RefreshContextAndEventsAsync();
-    }
-
-    private sealed record UploadFailure(string FileName, string Error);
-
     /// <summary>文件大小 —— 小文件报字节，别让 74 字节的文件显示成「0 KB」。</summary>
-    private static string FileSize(long bytes) => bytes < 1024
-        ? $"{bytes} B"
-        : bytes < 1024 * 1024
-            ? $"{bytes / 1024} KB"
-            : $"{bytes / 1024 / 1024} MB";
-
-    private static string UploadKey(IBrowserFile file) => $"{file.Name}:{file.Size}";
-
     // ---- 事件时间线的展示 ----
 
     /// <summary>最近一次有人放掉这个活：谁、为什么、什么时候。</summary>

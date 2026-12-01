@@ -85,7 +85,12 @@ public sealed class DocumentMcpTools(IDocumentService docs, ILocalFileAccess? lo
 
     [McpServerTool(Name = "doc_upload")]
     [Description(
-        "上传文档到任务（存进工作区，之后可用 doc_parse / doc_get_text 等解读）。三种给法：" +
+        "上传文档（存进工作区，之后可用 doc_parse / doc_get_text 等解读）。" +
+        "挂在谁身上，三选一：taskId（任务）、milestoneId（迭代版本）、projectId（项目），恰好给一个。" +
+        "任务自己的资料挂任务上；这个迭代里的活都该看的（需求文档、接口说明）挂迭代版本上；" +
+        "不分迭代的那一类（整份 PRD、架构说明）挂项目上。后两类会跟着 guanfu_get_context、" +
+        "guanfu_get_review_pack 一起给到相关的任务。" +
+        "三种给法：" +
         "① 调用方与观复在同一台机器上时（单人形态）给 localPaths（本地文件的绝对路径）最省事：" +
         "服务端直接读文件，内容不经过参数，大小也不受工具参数限制；" +
         "② 单个文件：给 fileName 与 content（文本）或 contentBase64（二进制 Base64）；" +
@@ -94,9 +99,9 @@ public sealed class DocumentMcpTools(IDocumentService docs, ILocalFileAccess? lo
         "fileName 决定格式，扩展名要在白名单内；content 与 contentBase64 至少给一个，都给时以 contentBase64 为准。" +
         "返回 ok=true 与文档信息（Documents 是成功的清单，Failures 是失败的文件及原因）；" +
         "全部失败时 ok=false 且 error 给出原因（如扩展名不在白名单、内容为空、Base64 非法、" +
-        "路径不是绝对路径、远程调用不能用 localPaths），据此修正参数后重试，不要盲目重发。")]
+        "路径不是绝对路径、远程调用不能用 localPaths、归属给得不对），据此修正参数后重试，不要盲目重发。")]
     public async Task<DocUploadToolResult> UploadAsync(
-        Guid taskId,
+        Guid? taskId = null,
         string? fileName = null,
         string? content = null,
         string? contentBase64 = null,
@@ -104,8 +109,20 @@ public sealed class DocumentMcpTools(IDocumentService docs, ILocalFileAccess? lo
         IReadOnlyList<DocUploadItem>? documents = null,
         [Description("本地文件的绝对路径。只在调用方与观复同一台机器时可用；文件名取路径末尾。")]
         IReadOnlyList<string>? localPaths = null,
+        [Description("挂到这个迭代版本上（与 taskId、projectId 三选一）。")]
+        Guid? milestoneId = null,
+        [Description("直接挂到这个项目上（与 taskId、milestoneId 三选一）。")]
+        Guid? projectId = null,
         CancellationToken cancellationToken = default)
     {
+        // 归属先验：给得不对就一个文件都别收，免得传到一半才发现挂错了地方
+        var owner = new DocumentOwner(taskId, milestoneId, projectId);
+        if (!owner.IsValid)
+        {
+            return new DocUploadToolResult(
+                false, null, "文档得挂在任务、迭代版本或项目三者之一上：taskId / milestoneId / projectId 恰好给一个。");
+        }
+
         var items = documents is { Count: > 0 }
             ? documents
                 .Select(d => (d.FileName, d.Content, d.ContentBase64, d.Kind))
@@ -156,7 +173,7 @@ public sealed class DocumentMcpTools(IDocumentService docs, ILocalFileAccess? lo
             {
                 await using (read.Stream)
                 {
-                    uploaded.Add(await docs.UploadAsync(taskId, name, read.Stream, kind, cancellationToken));
+                    uploaded.Add(await docs.UploadToAsync(owner, name, read.Stream, kind, cancellationToken));
                 }
             }
             catch (Exception ex)
@@ -193,7 +210,7 @@ public sealed class DocumentMcpTools(IDocumentService docs, ILocalFileAccess? lo
             try
             {
                 using var stream = new MemoryStream(bytes);
-                uploaded.Add(await docs.UploadAsync(taskId, name, stream, itemKind, cancellationToken));
+                uploaded.Add(await docs.UploadToAsync(owner, name, stream, itemKind, cancellationToken));
             }
             catch (Exception ex)
             {

@@ -2,6 +2,7 @@
 @rendermode InteractiveServer
 @inject IDocumentService Documents
 @inject IDocumentStore Store
+@inject IMilestoneService Milestones
 
 <PageTitle>文档 · 观复</PageTitle>
 
@@ -24,7 +25,15 @@ else
 {
     <div class="wb-page-head">
         <div>
-            <a class="wb-back" href="/">← 返回</a>
+            @* 文档挂在任务 / 迭代版本 / 项目三者之一上：回到它挂的那一层，别一律回总览 *@
+            @if (OwnerHref is not null)
+            {
+                <a class="wb-back" href="@OwnerHref">← @OwnerLabel</a>
+            }
+            else
+            {
+                <a class="wb-back" href="/">← 返回</a>
+            }
             <h1>@(string.IsNullOrWhiteSpace(Parsed.Title) ? Document?.FileName : Parsed.Title)</h1>
             <p class="wb-muted">
                 @Document?.FileName · @Document?.Format
@@ -146,6 +155,11 @@ else
     private string? CopyFeedback { get; set; }
     private bool Loading { get; set; } = true;
 
+    /// <summary>「回到它挂的那一层」的链接：任务 / 迭代版本的文档 / 项目的文档。</summary>
+    private string? OwnerHref { get; set; }
+
+    private string OwnerLabel { get; set; } = string.Empty;
+
     protected override async Task OnParametersSetAsync() => await ParseAsync(force: false);
 
     private async Task ParseAsync(bool force)
@@ -157,6 +171,7 @@ else
             Parsed = await Documents.ParseAsync(DocumentId, force);
             Struck = await Documents.ListStruckAsync(DocumentId);
             Document = await Documents.GetAsync(DocumentId);
+            (OwnerLabel, OwnerHref) = await OwnerLinkAsync(Document);
             LoadError = null;
         }
         catch (NotFoundException)
@@ -175,6 +190,35 @@ else
         {
             Loading = false;
         }
+    }
+
+    /// <summary>
+    /// 这篇文档挂在谁身上，回哪儿去。挂在迭代版本上的要先问出它属于哪个项目才拼得出链接；
+    /// 迭代已经删了的极端情况退回总览（文档跟着迭代级联删了，到不了这一步）。
+    /// </summary>
+    private async Task<(string Label, string? Href)> OwnerLinkAsync(DocumentDto? document)
+    {
+        if (document?.TaskId is { } taskId)
+        {
+            return ("回到任务", $"/tasks/{taskId}");
+        }
+
+        if (document?.MilestoneId is { } milestoneId)
+        {
+            try
+            {
+                var milestone = await Milestones.GetAsync(milestoneId);
+                return ("回到迭代版本的文档", $"/projects/{milestone.ProjectId}?milestone={milestoneId}&tab=docs");
+            }
+            catch (NotFoundException)
+            {
+                return ("返回", null);
+            }
+        }
+
+        return document?.ProjectId is { } projectId
+            ? ("回到项目的文档", $"/projects/{projectId}?tab=docs")
+            : ("返回", null);
     }
 
     private async Task CopyPathAsync()

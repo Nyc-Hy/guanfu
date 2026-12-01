@@ -377,12 +377,49 @@ public static class GuanfuApi
                 taskId, request.Message, TaskEventSource.Ci, request.Actor, request.OccurredAt, ct)));
 
         // ---- 文档 ----
+        // 文档挂在任务 / 迭代版本 / 项目三者之一上（DocumentOwner）。
+        // 三组端点共用同一对处理函数 —— 别把 multipart 的解析抄三遍。
         api.MapGet("/tasks/{taskId:guid}/documents", async (
             Guid taskId, IDocumentService documents, CancellationToken ct) =>
             Results.Ok(await documents.ListAsync(taskId, ct)));
 
-        api.MapPost("/tasks/{taskId:guid}/documents", async (
+        api.MapGet("/milestones/{milestoneId:guid}/documents", async (
+            Guid milestoneId, IDocumentService documents, CancellationToken ct) =>
+            Results.Ok(await documents.ListForMilestoneAsync(milestoneId, ct)));
+
+        api.MapGet("/projects/{projectId:guid}/documents", async (
+            Guid projectId, IDocumentService documents, CancellationToken ct) =>
+            Results.Ok(await documents.ListForProjectAsync(projectId, ct)));
+
+        api.MapPost("/tasks/{taskId:guid}/documents", (
             Guid taskId, HttpRequest request, IDocumentService documents, CancellationToken ct) =>
+            UploadSingleDocumentAsync(request, DocumentOwner.OfTask(taskId), documents, ct));
+
+        api.MapPost("/milestones/{milestoneId:guid}/documents", (
+            Guid milestoneId, HttpRequest request, IDocumentService documents, CancellationToken ct) =>
+            UploadSingleDocumentAsync(request, DocumentOwner.OfMilestone(milestoneId), documents, ct));
+
+        api.MapPost("/projects/{projectId:guid}/documents", (
+            Guid projectId, HttpRequest request, IDocumentService documents, CancellationToken ct) =>
+            UploadSingleDocumentAsync(request, DocumentOwner.OfProject(projectId), documents, ct));
+
+        // 批量导入：一次给多个文件，一个不行不牵连其它的。
+        // 需求文档常常是「PRD + 接口文档 + 用例」一起来的，
+        // 一个一个传就得让人守着上传按钮。
+        api.MapPost("/tasks/{taskId:guid}/documents/batch", (
+            Guid taskId, HttpRequest request, IDocumentService documents, CancellationToken ct) =>
+            UploadDocumentBatchAsync(request, DocumentOwner.OfTask(taskId), documents, ct));
+
+        api.MapPost("/milestones/{milestoneId:guid}/documents/batch", (
+            Guid milestoneId, HttpRequest request, IDocumentService documents, CancellationToken ct) =>
+            UploadDocumentBatchAsync(request, DocumentOwner.OfMilestone(milestoneId), documents, ct));
+
+        api.MapPost("/projects/{projectId:guid}/documents/batch", (
+            Guid projectId, HttpRequest request, IDocumentService documents, CancellationToken ct) =>
+            UploadDocumentBatchAsync(request, DocumentOwner.OfProject(projectId), documents, ct));
+
+        static async Task<IResult> UploadSingleDocumentAsync(
+            HttpRequest request, DocumentOwner owner, IDocumentService documents, CancellationToken ct)
         {
             if (!request.HasFormContentType)
             {
@@ -398,17 +435,14 @@ public static class GuanfuApi
 
             var kind = form["kind"].ToString();
             await using var stream = file.OpenReadStream();
-            var document = await documents.UploadAsync(
-                taskId, file.FileName, stream, string.IsNullOrWhiteSpace(kind) ? null : kind, ct);
+            var document = await documents.UploadToAsync(
+                owner, file.FileName, stream, string.IsNullOrWhiteSpace(kind) ? null : kind, ct);
 
             return Results.Created($"/api/documents/{document.Id}", document);
-        });
+        }
 
-        // 批量导入：一次给多个文件，一个不行不牵连其它的。
-        // 需求文档常常是「PRD + 接口文档 + 用例」一起来的，
-        // 一个一个传就得让人守着上传按钮。
-        api.MapPost("/tasks/{taskId:guid}/documents/batch", async (
-            Guid taskId, HttpRequest request, IDocumentService documents, CancellationToken ct) =>
+        static async Task<IResult> UploadDocumentBatchAsync(
+            HttpRequest request, DocumentOwner owner, IDocumentService documents, CancellationToken ct)
         {
             if (!request.HasFormContentType)
             {
@@ -444,7 +478,7 @@ public static class GuanfuApi
                         string.IsNullOrWhiteSpace(kind) ? null : kind));
                 }
 
-                var result = await documents.UploadBatchAsync(taskId, items, ct);
+                var result = await documents.UploadBatchToAsync(owner, items, ct);
 
                 return Results.Ok(new
                 {
@@ -459,7 +493,7 @@ public static class GuanfuApi
                     await stream.DisposeAsync();
                 }
             }
-        });
+        }
 
         api.MapGet("/documents/{documentId:guid}/outline", async (
             Guid documentId, IDocumentService documents, CancellationToken ct) =>
@@ -933,12 +967,14 @@ public static class GuanfuApi
             // 文档：一条查询取回候选、解析缓存成批读
             // （以前是逐任务、逐文档各查两次，一次搜索就是几百条查询）。
             // 命中数到了 take 就不再往下做内容匹配。
+            // 不挂在任务上的文档（挂在迭代版本 / 项目上的）也搜：需求文档多半在那儿。
             var scanTasks = await tasks.ListAsync(limit: SearchTaskScanLimit, includeArchived: true, cancellationToken: ct);
             var documentHits = (await documents.SearchAcrossTasksAsync(
                     new DocumentSearchScope(
                         scanTasks.Select(t => t.Id).ToList(),
                         MaxScanDocuments: SearchDocScanLimit,
-                        StopAfter: take),
+                        StopAfter: take,
+                        IncludeShared: true),
                     keyword,
                     ct))
                 .Hits
@@ -948,6 +984,8 @@ public static class GuanfuApi
                     id = hit.Document.Id,
                     fileName = hit.Document.FileName,
                     taskId = hit.TaskId,
+                    milestoneId = hit.Document.MilestoneId,
+                    projectId = hit.Document.ProjectId,
                     kind = hit.Document.Kind,
                     hits = hit.Hits
                 })

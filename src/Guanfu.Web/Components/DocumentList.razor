@@ -1,0 +1,61 @@
+@* 只读的文档清单：挂在别的层上、但这个活该照着做的文档。
+   摆在任务页的「文档」页签里 —— 需求文档多半挂在迭代版本上，
+   干活的人得在这儿看得到，但改要回到它挂的那一层去改。 *@
+<section class="wb-panel">
+    <h3>@Heading</h3>
+    <p class="wb-muted">@Note</p>
+
+    @if (Documents.Count == 0)
+    {
+        <p class="wb-muted">没有。</p>
+    }
+    else
+    {
+        <div class="wb-table-scroll">
+            <table class="wb-table">
+                <thead>
+                <tr>
+                    <th>文件名</th>
+                    <th>挂在</th>
+                    <th>类型</th>
+                    <th>大小</th>
+                    <th></th>
+                </tr>
+                </thead>
+                <tbody>
+                @foreach (var doc in Documents)
+                {
+                    <tr>
+                        <td>@doc.FileName</td>
+                        <td><a href="@OwnerHref(doc)">@OwnerLabel(doc)</a></td>
+                        <td><span class="wb-chip">@UiText.DocumentKind(doc.Kind)</span></td>
+                        <td>@FileSize(doc.SizeBytes)</td>
+                        <td><a href="/documents/@doc.Id">详情</a></td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<DocumentDto> Documents { get; set; } = [];
+
+    [Parameter, EditorRequired] public string Heading { get; set; } = string.Empty;
+
+    [Parameter] public string Note { get; set; } = string.Empty;
+
+    /// <summary>这篇文档挂在谁身上（给人看的说法）—— 摆它的页面知道那一层叫什么名字。</summary>
+    [Parameter, EditorRequired] public Func<DocumentDto, string> OwnerLabel { get; set; } = _ => string.Empty;
+
+    /// <summary>点「挂在」回到它挂的那一层。</summary>
+    [Parameter, EditorRequired] public Func<DocumentDto, string> OwnerHref { get; set; } = _ => "#";
+
+    /// <summary>文件大小 —— 小文件报字节，别让 74 字节的文件显示成「0 KB」。</summary>
+    private static string FileSize(long bytes) => bytes < 1024
+        ? $"{bytes} B"
+        : bytes < 1024 * 1024
+            ? $"{bytes / 1024} KB"
+            : $"{bytes / 1024 / 1024} MB";
+}

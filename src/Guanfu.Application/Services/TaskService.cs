@@ -603,6 +603,26 @@ public sealed class TaskService(
         return await SummaryWithPendingAsync(task, cancellationToken);
     }
 
+    /// <summary>
+    /// 这个活相关的文档：任务自己挂的在前，其次所在迭代版本上挂的，最后项目上挂的
+    /// （同一层里按上传时间）。后两类是这个活该照着做的共用材料 ——
+    /// 「先有迭代再有任务」之后，需求文档多半挂在迭代上，agent 领了活、评审时都得看得到它。
+    /// 每篇带着自己的归属（taskId / milestoneId / projectId），消费方分得清是哪一层的。
+    /// 上下文包与评审包共用这一份，别各写一套。
+    /// </summary>
+    internal static IQueryable<Document> RelatedDocumentsQuery(
+        IAppDbContext db,
+        Guid taskId,
+        Guid projectId,
+        Guid? milestoneId)
+        => db.Documents
+            .AsNoTracking()
+            .Where(d => d.TaskId == taskId
+                        || (milestoneId != null && d.MilestoneId == milestoneId)
+                        || d.ProjectId == projectId)
+            .OrderBy(d => d.TaskId == taskId ? 0 : d.MilestoneId != null ? 1 : 2)
+            .ThenBy(d => d.UploadedAt);
+
     /// <summary>标题最多 500 个字符、描述最多 8000 个 —— 与 EF 映射里的上限一致（SQLite 不替我们拦）。</summary>
     private const int TitleMaxLength = 500;
     private const int DescriptionMaxLength = 8000;
@@ -1732,10 +1752,7 @@ public sealed class TaskService(
             .OrderByDescending(p => p.Version)
             .FirstOrDefaultAsync(cancellationToken);
 
-        var documents = await db.Documents
-            .AsNoTracking()
-            .Where(d => d.TaskId == id)
-            .OrderBy(d => d.UploadedAt)
+        var documents = await RelatedDocumentsQuery(db, id, task.ProjectId, task.MilestoneId)
             .ToListAsync(cancellationToken);
 
         var artifacts = await db.Artifacts
@@ -2113,7 +2130,10 @@ public sealed class TaskService(
         d.Parsed,
         d.UploadedAt,
         d.ParseError,
-        d.StoredPath);
+        d.StoredPath,
+        d.TaskId,
+        d.MilestoneId,
+        d.ProjectId);
 
     internal static ArtifactDto ToArtifactDto(Artifact a) => new(
         a.Id,

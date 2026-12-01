@@ -69,6 +69,10 @@ def main() -> int:
             doc = owner.call("doc_upload", {
                 "taskId": other["id"], "fileName": "乙的文档.md", "content": "# 乙的文档",
             })["documents"][0]
+            # 挂在乙项目迭代版本上的文档：不挂在任何任务上，归属照样得按实际项目核对
+            milestone_doc = owner.call("doc_upload", {
+                "milestoneId": other_release, "fileName": "乙的迭代文档.md", "content": "# 乙的迭代文档",
+            })["documents"][0]
             other_connection = rest_json(url, "POST", f"/api/projects/{second}/db-connections", {
                 "name": "乙的测试连接", "server": "test.invalid", "database": "fixture",
             })["id"]
@@ -109,6 +113,8 @@ def main() -> int:
                 ("guanfu_bind_session", {"projectId": second, "repoPath": str(checkout), "agentId": "agent-first"}),
             ]:
                 expect(agent.call(tool, payload).get("ok") is False, f"{tool} 拒绝甲凭证访问乙项目")
+            expect(agent.call("doc_get_text", {"documentId": milestone_doc["id"]}).get("ok") is False,
+                   "doc_get_text 拒绝甲凭证访问挂在乙项目迭代版本上的文档")
             expect(multi_agent.call("guanfu_list_tasks", {}).get("ok") is False,
                    "多项目凭证查询任务时须选项目")
             before = agent.call("guanfu_list_tasks", {})

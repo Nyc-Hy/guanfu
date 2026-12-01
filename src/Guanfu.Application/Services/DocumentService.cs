@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Guanfu.Application.Contracts;
@@ -8,10 +9,31 @@ namespace Guanfu.Application.Services;
 
 public sealed record StoredFile(string RelativePath, long SizeBytes);
 
+/// <summary>
+/// 文档挂在谁身上：任务 / 迭代版本 / 项目，三者必填其一、也只填一个。
+/// 任务自己的文档之外，迭代和项目也能放 —— 「先有迭代再有任务」的流程里，
+/// 拆任务之前需求文档就得有地方放。
+/// </summary>
+public readonly record struct DocumentOwner(Guid? TaskId, Guid? MilestoneId, Guid? ProjectId)
+{
+    public static DocumentOwner OfTask(Guid taskId) => new(taskId, null, null);
+
+    public static DocumentOwner OfMilestone(Guid milestoneId) => new(null, milestoneId, null);
+
+    public static DocumentOwner OfProject(Guid projectId) => new(null, null, projectId);
+
+    /// <summary>恰好填一个才算数：都不填或填了两个，说不清挂在谁身上。</summary>
+    public bool IsValid => new[] { TaskId, MilestoneId, ProjectId }.Count(id => id is not null) == 1;
+
+    /// <summary>实际填着的那个归属的 id（文件按它分目录）。归属无效时为空。</summary>
+    public Guid? Id => TaskId ?? MilestoneId ?? ProjectId;
+}
+
 /// <summary>文档原件的落盘位置。相对路径相对 数据目录，换机可整体搬迁。</summary>
 public interface IDocumentStore
 {
-    Task<StoredFile> SaveAsync(Guid taskId, string fileName, Stream content, CancellationToken cancellationToken = default);
+    /// <param name="ownerId">挂在谁身上（任务 / 迭代版本 / 项目的 id）—— 只用来分目录。</param>
+    Task<StoredFile> SaveAsync(Guid ownerId, string fileName, Stream content, CancellationToken cancellationToken = default);
     string ResolveAbsolutePath(string relativePath);
     bool Exists(string relativePath);
 }
@@ -20,6 +42,14 @@ public interface IDocumentService
 {
     Task<DocumentDto> UploadAsync(
         Guid taskId,
+        string fileName,
+        Stream content,
+        string? kind = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>把文档挂到任务 / 迭代版本 / 项目上（三选一，见 <see cref="DocumentOwner"/>）。</summary>
+    Task<DocumentDto> UploadToAsync(
+        DocumentOwner owner,
         string fileName,
         Stream content,
         string? kind = null,
@@ -35,7 +65,18 @@ public interface IDocumentService
         IReadOnlyList<DocumentUploadInput> items,
         CancellationToken cancellationToken = default);
 
+    Task<DocumentBatchDto> UploadBatchToAsync(
+        DocumentOwner owner,
+        IReadOnlyList<DocumentUploadInput> items,
+        CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<DocumentDto>> ListAsync(Guid taskId, CancellationToken cancellationToken = default);
+
+    /// <summary>挂在某个迭代版本上的文档（不挂在某个任务上的那一类）。</summary>
+    Task<IReadOnlyList<DocumentDto>> ListForMilestoneAsync(Guid milestoneId, CancellationToken cancellationToken = default);
+
+    /// <summary>直接挂在某个项目上的文档（不分迭代的那一类）。</summary>
+    Task<IReadOnlyList<DocumentDto>> ListForProjectAsync(Guid projectId, CancellationToken cancellationToken = default);
 
     Task<DocumentDto?> GetAsync(Guid documentId, CancellationToken cancellationToken = default);
 
@@ -67,9 +108,12 @@ public sealed record StruckContentDto(string Text, string Context);
 
 public sealed record SearchHitDto(int BlockIndex, string Kind, string Text);
 
-/// <summary>一篇文档的搜索结果：文件名命中、内容命中，可以两者都中。</summary>
+/// <summary>
+/// 一篇文档的搜索结果：文件名命中、内容命中，可以两者都中。
+/// 挂在谁身上看 <see cref="Document"/> 里带的三个归属（任务 / 迭代版本 / 项目）。
+/// </summary>
 public sealed record DocumentSearchHitDto(
-    Guid TaskId,
+    Guid? TaskId,
     DocumentDto Document,
     bool NameMatch,
     IReadOnlyList<SearchHitDto> Hits);
@@ -88,7 +132,9 @@ public sealed record DocumentSearchScope(
     /// <summary>最多对多少篇文档做内容匹配。</summary>
     int MaxScanDocuments = int.MaxValue,
     /// <summary>文件名命中 + 内容命中到了这个数，就不再往下做内容匹配。</summary>
-    int StopAfter = int.MaxValue);
+    int StopAfter = int.MaxValue,
+    /// <summary>把不挂在任务上的文档（挂在迭代版本 / 项目上的那一类）也纳入搜索，排在任务的文档前面。</summary>
+    bool IncludeShared = false);
 
 /// <param name="Hits">按扫描顺序排好的命中。</param>
 /// <param name="Skipped">有几篇文档读不了（解析失败），没参与内容匹配。</param>
@@ -185,18 +231,22 @@ public sealed class DocumentService(
             $"不支持的文件类型: {shown}。允许的类型: {string.Join("、", AllowedExtensions.OrderBy(e => e))}");
     }
 
-    public async Task<DocumentDto> UploadAsync(
+    public Task<DocumentDto> UploadAsync(
         Guid taskId,
         string fileName,
         Stream content,
         string? kind = null,
         CancellationToken cancellationToken = default)
+        => UploadToAsync(DocumentOwner.OfTask(taskId), fileName, content, kind, cancellationToken);
+
+    public async Task<DocumentDto> UploadToAsync(
+        DocumentOwner owner,
+        string fileName,
+        Stream content,
+        string? kind = null,
+        CancellationToken cancellationToken = default)
     {
-        var taskExists = await db.Tasks.AnyAsync(t => t.Id == taskId, cancellationToken);
-        if (!taskExists)
-        {
-            throw new NotFoundException("任务", taskId);
-        }
+        var ownerId = await EnsureOwnerExistsAsync(owner, cancellationToken);
 
         var safeName = Path.GetFileName(fileName);
         if (string.IsNullOrWhiteSpace(safeName))
@@ -206,12 +256,14 @@ public sealed class DocumentService(
 
         EnsureExtensionAllowed(safeName);
 
-        var stored = await store.SaveAsync(taskId, safeName, content, cancellationToken);
+        var stored = await store.SaveAsync(ownerId, safeName, content, cancellationToken);
         var format = DetectFormat(safeName);
 
         var document = new Document
         {
-            TaskId = taskId,
+            TaskId = owner.TaskId,
+            MilestoneId = owner.MilestoneId,
+            ProjectId = owner.ProjectId,
             FileName = safeName,
             StoredPath = stored.RelativePath,
             SizeBytes = stored.SizeBytes,
@@ -229,8 +281,80 @@ public sealed class DocumentService(
         return TaskService.ToDocumentDto(document);
     }
 
-    public async Task<DocumentBatchDto> UploadBatchAsync(
+    /// <summary>
+    /// 归属得真有这个人（任务 / 迭代版本 / 项目），而且它的项目没归档 ——
+    /// 人已经不看了的项目，不该再往里放东西（与建任务同一个口径）。
+    /// 返回实际填着的那个 id，文件按它分目录。
+    /// </summary>
+    private async Task<Guid> EnsureOwnerExistsAsync(DocumentOwner owner, CancellationToken cancellationToken)
+    {
+        if (!owner.IsValid)
+        {
+            throw new GuanfuException(
+                "文档得挂在任务、迭代版本或项目三者之一上：taskId / milestoneId / projectId 恰好给一个。");
+        }
+
+        if (owner.TaskId is { } taskId)
+        {
+            var task = await db.Tasks.AsNoTracking()
+                .Where(t => t.Id == taskId)
+                .Select(t => new { t.Id, Archived = db.Projects.Any(p => p.Id == t.ProjectId && p.IsArchived) })
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (task is null)
+            {
+                throw new NotFoundException("任务", taskId);
+            }
+
+            return EnsureNotArchived(taskId, task.Archived, "这个任务所在的项目");
+        }
+
+        if (owner.MilestoneId is { } milestoneId)
+        {
+            var milestone = await db.Milestones.AsNoTracking()
+                .Where(m => m.Id == milestoneId)
+                .Select(m => new { m.Id, Archived = db.Projects.Any(p => p.Id == m.ProjectId && p.IsArchived) })
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (milestone is null)
+            {
+                throw new NotFoundException("里程碑", milestoneId);
+            }
+
+            return EnsureNotArchived(milestoneId, milestone.Archived, "这个迭代版本所在的项目");
+        }
+
+        var project = await db.Projects.AsNoTracking()
+            .Where(p => p.Id == owner.ProjectId)
+            .Select(p => new { p.Id, p.IsArchived })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (project is null)
+        {
+            throw new NotFoundException("项目", owner.ProjectId!.Value);
+        }
+
+        return EnsureNotArchived(project.Id, project.IsArchived, "这个项目");
+    }
+
+    private static Guid EnsureNotArchived(Guid ownerId, bool archived, string what)
+    {
+        if (archived)
+        {
+            throw new GuanfuException($"{what}已归档 —— 先取消归档，再往里传文档。");
+        }
+
+        return ownerId;
+    }
+
+    public Task<DocumentBatchDto> UploadBatchAsync(
         Guid taskId,
+        IReadOnlyList<DocumentUploadInput> items,
+        CancellationToken cancellationToken = default)
+        => UploadBatchToAsync(DocumentOwner.OfTask(taskId), items, cancellationToken);
+
+    public async Task<DocumentBatchDto> UploadBatchToAsync(
+        DocumentOwner owner,
         IReadOnlyList<DocumentUploadInput> items,
         CancellationToken cancellationToken = default)
     {
@@ -244,11 +368,8 @@ public sealed class DocumentService(
             throw new GuanfuException($"一次最多上传 {MaxBatchFiles} 个文件，收到 {items.Count} 个。");
         }
 
-        var taskExists = await db.Tasks.AnyAsync(t => t.Id == taskId, cancellationToken);
-        if (!taskExists)
-        {
-            throw new NotFoundException("任务", taskId);
-        }
+        // 整批先验一次归属（都不对就别白循环了）；单个文件的失败照旧不牵连其它的
+        await EnsureOwnerExistsAsync(owner, cancellationToken);
 
         var uploaded = new List<DocumentDto>();
         var failed = new List<DocumentBatchFailureDto>();
@@ -257,7 +378,7 @@ public sealed class DocumentService(
         {
             try
             {
-                uploaded.Add(await UploadAsync(taskId, item.FileName, item.Content, item.Kind, cancellationToken));
+                uploaded.Add(await UploadToAsync(owner, item.FileName, item.Content, item.Kind, cancellationToken));
             }
             catch (Exception ex)
             {
@@ -272,10 +393,21 @@ public sealed class DocumentService(
     }
 
     public async Task<IReadOnlyList<DocumentDto>> ListAsync(Guid taskId, CancellationToken cancellationToken = default)
+        => await ListOwnedByAsync(d => d.TaskId == taskId, cancellationToken);
+
+    public Task<IReadOnlyList<DocumentDto>> ListForMilestoneAsync(Guid milestoneId, CancellationToken cancellationToken = default)
+        => ListOwnedByAsync(d => d.MilestoneId == milestoneId, cancellationToken);
+
+    public Task<IReadOnlyList<DocumentDto>> ListForProjectAsync(Guid projectId, CancellationToken cancellationToken = default)
+        => ListOwnedByAsync(d => d.ProjectId == projectId, cancellationToken);
+
+    private async Task<IReadOnlyList<DocumentDto>> ListOwnedByAsync(
+        Expression<Func<Document, bool>> ownedBy,
+        CancellationToken cancellationToken)
     {
         var documents = await VisibleDocuments()
             .AsNoTracking()
-            .Where(d => d.TaskId == taskId)
+            .Where(ownedBy)
             .OrderBy(d => d.UploadedAt)
             .ToListAsync(cancellationToken);
         return documents.Select(TaskService.ToDocumentDto).ToList();
@@ -298,7 +430,11 @@ public sealed class DocumentService(
         }
 
         var taskIds = db.Tasks.VisibleTo(scope).Select(task => task.Id);
-        return db.Documents.Where(document => taskIds.Contains(document.TaskId));
+
+        // 挂在任务上的跟着任务走（普通成员只看得到自己的活）；
+        // 挂在迭代版本 / 项目上的是这一层共用的（需求文档、架构说明），谁都看得见
+        return db.Documents.Where(document => document.TaskId == null
+                                               || taskIds.Contains(document.TaskId.Value));
     }
 
     public async Task<ParsedDocDto> ParseAsync(
@@ -433,18 +569,20 @@ public sealed class DocumentService(
         string query,
         CancellationToken cancellationToken = default)
     {
-        if (scope.TaskIds.Count == 0 || string.IsNullOrWhiteSpace(query))
+        if ((scope.TaskIds.Count == 0 && !scope.IncludeShared) || string.IsNullOrWhiteSpace(query))
         {
             return new DocumentSearchResultDto([], 0);
         }
 
         var keyword = query.Trim();
 
-        // 一条查询把这些任务下看得见的文档全取出来，再按任务顺序、上传顺序排好
-        // （OrderBy 是稳定排序：同一任务里保持着查询带回来的上传顺序）。
+        // 一条查询把这些归属下看得见的文档全取回来，再按归属顺序、上传顺序排好
+        // （ThenBy 是稳定排序：同一归属里保持着查询带回来的上传顺序）。
+        // 直接挂在项目上的排最前，其次迭代版本的，最后任务自己的 —— 越共用越靠前。
         var documents = await VisibleDocuments()
             .AsNoTracking()
-            .Where(d => scope.TaskIds.Contains(d.TaskId))
+            .Where(d => (d.TaskId == null && scope.IncludeShared)
+                        || (d.TaskId != null && scope.TaskIds.Contains(d.TaskId.Value)))
             .OrderBy(d => d.UploadedAt)
             .ToListAsync(cancellationToken);
 
@@ -455,7 +593,8 @@ public sealed class DocumentService(
         }
 
         var ordered = documents
-            .OrderBy(d => taskOrder[d.TaskId])
+            .OrderBy(d => d.ProjectId != null ? 0 : d.MilestoneId != null ? 1 : 2)
+            .ThenBy(d => d.TaskId is { } taskId ? taskOrder.GetValueOrDefault(taskId, int.MaxValue) : 0)
             .ToList();
 
         var position = new Dictionary<Guid, int>();

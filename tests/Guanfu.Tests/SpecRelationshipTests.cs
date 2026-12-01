@@ -27,6 +27,26 @@ public class SpecRelationshipTests
     }
 
     [Fact]
+    public void 文档的三条归属关系各只有一条_没有影子外键()
+    {
+        using var db = NewDb();
+
+        // 文档挂在任务 / 迭代版本 / 项目三者之一上：三条一对一所属关系（对下属一对多），
+        // 每条两侧的导航都配全了 —— 少写一侧就会多出一条带影子外键的关系
+        var entity = db.Model.FindEntityType(typeof(Document))!;
+        var foreignKeys = entity.GetForeignKeys().ToList();
+
+        Assert.Equal(3, foreignKeys.Count);
+
+        Assert.Equal(
+            ["Milestone", "Project", "Task"],
+            foreignKeys.Select(k => k.DependentToPrincipal!.Name).OrderBy(name => name, StringComparer.Ordinal));
+
+        Assert.All(foreignKeys, relationship => Assert.NotNull(relationship.PrincipalToDependent));
+        Assert.Empty(entity.GetProperties().Where(p => p.IsShadowProperty()));
+    }
+
+    [Fact]
     public async Task 里程碑规约的返回里带着正确的项目()
     {
         using var host = new GuanfuTestHost();

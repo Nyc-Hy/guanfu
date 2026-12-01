@@ -2,6 +2,7 @@
 @rendermode InteractiveServer
 @inject ITaskService Tasks
 @inject IProjectService Projects
+@inject IMilestoneService Milestones
 @inject IDocumentService Documents
 @inject IArtifactService Artifacts
 @inject IDbCallService DbCalls
@@ -118,14 +119,14 @@ else
             <div class="wb-table-scroll wb-table-wide">
                 <table class="wb-table wb-task-table">
                     <thead>
-                    <tr><th>文档</th><th>所属任务</th><th>匹配</th><th>摘要</th></tr>
+                    <tr><th>文档</th><th>挂在</th><th>匹配</th><th>摘要</th></tr>
                     </thead>
                     <tbody>
                     @foreach (var hit in DocHits)
                     {
                         <tr>
                             <td><a class="wb-task-title" href="/documents/@hit.Doc.Id">@hit.Doc.FileName</a></td>
-                            <td class="wb-muted">@hit.TaskLabel</td>
+                            <td class="wb-muted"><a href="@hit.OwnerHref">@hit.OwnerLabel</a></td>
                             <td class="wb-muted">@(hit.Snippet is null ? "文件名" : "内容")</td>
                             <td class="wb-muted wb-search-snippet">@(hit.Snippet ?? "—")</td>
                         </tr>
@@ -213,7 +214,7 @@ else
     <p class="wb-hint">
         结果上限：任务 @TaskLimit 条、项目 @ProjectLimit 条、文档 @DocLimit 条、产物 @ArtifactLimit 条、
         SQL 执行记录 @DbCallLimit 条。
-        文档最多扫描 @DocScanTaskLimit 个任务下的文件，内容匹配最多解析 @DocContentScanLimit 个文档。
+        文档最多扫描 @DocScanTaskLimit 个任务下的文件（外加挂在迭代版本和项目上的），内容匹配最多解析 @DocContentScanLimit 个文档。
         @if (SkippedDocs > 0)
         {
             <span>有 @SkippedDocs 个文档解析失败，已跳过。</span>
@@ -231,7 +232,7 @@ else
     private const int DocScanTaskLimit = 100;
     private const int DocContentScanLimit = 20;
 
-    private sealed record DocHit(DocumentDto Doc, string TaskLabel, string? Snippet);
+    private sealed record DocHit(DocumentDto Doc, string OwnerLabel, string OwnerHref, string? Snippet);
 
     /// <summary>
     /// 深链带来的搜索词（`/search?q=...`）。
@@ -398,20 +399,31 @@ else
 
     private async Task SearchDocumentsAsync(string query)
     {
+        // 三份「归属叫什么」的对照表：声明在 try 外面，下面那个本地函数才拿得到
+        var taskLabels = new Dictionary<Guid, string>();
+        var projectNames = new Dictionary<Guid, string>();
+
+        // 迭代版本的名字按需查、查过就记着：一次搜索里命中的迭代就那么几个
+        var milestones = new Dictionary<Guid, MilestoneDto>();
+
         try
         {
             // 文件名匹配覆盖扫描范围内的全部任务；内容匹配只对前 DocContentScanLimit 篇做
             // （要真去读解析后的正文）。两件事都在服务里一次做完 —— 别逐任务、逐文档地查。
+            // 挂在迭代版本 / 项目上的文档也搜（需求文档多半在那儿）。
             var tasks = await Tasks.ListAsync(limit: DocScanTaskLimit, includeArchived: true);
-            var labels = tasks.ToDictionary(
+            taskLabels = tasks.ToDictionary(
                 t => t.Id,
                 t => string.IsNullOrWhiteSpace(t.Key) ? t.Title : $"{t.Key} {t.Title}");
+            projectNames = (await Projects.ListAsync())
+                .ToDictionary(p => p.Id, p => string.IsNullOrWhiteSpace(p.Name) ? "未命名项目" : p.Name);
 
             var result = await Documents.SearchAcrossTasksAsync(
                 new DocumentSearchScope(
                     tasks.Select(t => t.Id).ToList(),
                     MaxNameHits: DocLimit,
-                    MaxScanDocuments: DocContentScanLimit),
+                    MaxScanDocuments: DocContentScanLimit,
+                    IncludeShared: true),
                 query);
 
             SkippedDocs += result.Skipped;
@@ -425,7 +437,7 @@ else
                     break;
                 }
 
-                var label = labels[hit.TaskId];
+                var (ownerLabel, ownerHref) = await OwnerOfAsync(hit.Document);
 
                 // 内容命中比只有文件名的信息量大：带摘要；只有文件名的就没有摘要
                 var snippet = hit.Hits.Count == 0 ? null : hit.Hits[0].Text;
@@ -434,7 +446,7 @@ else
                     snippet = snippet[..200] + "…";
                 }
 
-                byId[hit.Document.Id] = new DocHit(hit.Document, label, snippet);
+                byId[hit.Document.Id] = new DocHit(hit.Document, ownerLabel, ownerHref, snippet);
             }
 
             DocHits = byId.Values.ToList();
@@ -442,6 +454,49 @@ else
         catch (Exception ex)
         {
             GroupErrors.Add(PageError.From(ex, "搜索文档"));
+        }
+
+        // 文档挂在任务 / 迭代版本 / 项目三者之一上：给出「挂在谁身上」和回过去的链接
+        async Task<(string Label, string Href)> OwnerOfAsync(DocumentDto doc)
+        {
+            if (doc.TaskId is { } taskId)
+            {
+                return taskLabels.TryGetValue(taskId, out var taskLabel)
+                    ? (taskLabel, $"/tasks/{taskId}")
+                    : ("任务", $"/tasks/{taskId}");
+            }
+
+            if (doc.MilestoneId is { } milestoneId)
+            {
+                var label = "迭代版本";
+                var projectId = Guid.Empty;
+                try
+                {
+                    if (!milestones.TryGetValue(milestoneId, out var milestone))
+                    {
+                        milestone = await Milestones.GetAsync(milestoneId);
+                        milestones[milestoneId] = milestone;
+                    }
+
+                    label = $"迭代版本「{milestone.Name}」";
+                    projectId = milestone.ProjectId;
+                }
+                catch (NotFoundException)
+                {
+                    // 迭代已经删了，文档跟着没了：到不了这一步，真到了就只给个名字
+                }
+
+                return projectId == Guid.Empty
+                    ? (label, $"/documents/{doc.Id}")
+                    : (label, $"/projects/{projectId}?milestone={milestoneId}&tab=docs");
+            }
+
+            if (doc.ProjectId is { } ownerId)
+            {
+                return ($"项目「{projectNames.GetValueOrDefault(ownerId, "未命名项目")}」", $"/projects/{ownerId}?tab=docs");
+            }
+
+            return ("—", $"/documents/{doc.Id}");
         }
     }
 

@@ -114,7 +114,11 @@ public sealed record DocumentDto(
     bool Parsed,
     DateTimeOffset UploadedAt,
     string? ParseError,
-    string? StoredPath);
+    string? StoredPath,
+    /// <summary>挂在任务上时的任务；挂在迭代版本 / 项目上时为空。三个归属恰好填一个。</summary>
+    Guid? TaskId = null,
+    Guid? MilestoneId = null,
+    Guid? ProjectId = null);
 
 /// <summary>批量上传里的一个文件。</summary>
 public sealed record DocumentUploadInput(string FileName, Stream Content, string? Kind = null);
@@ -305,6 +309,11 @@ public sealed record TaskContextDto(
     TaskSummaryDto Task,
     ProjectContextDto Project,
     PlanDto? Plan,
+    /// <summary>
+    /// 这个活相关的文档：任务自己挂的在前，其次所在迭代版本上挂的，最后项目上挂的 ——
+    /// 每篇带着自己的归属（taskId / milestoneId / projectId）。后两类是这个活该照着做的共用材料
+    /// （需求文档多半挂在迭代上），不能改，只能读。
+    /// </summary>
     IReadOnlyList<DocumentDto> Documents,
     IReadOnlyList<ArtifactDto> Artifacts,
     IReadOnlyList<StatusEventDto> RecentEvents,

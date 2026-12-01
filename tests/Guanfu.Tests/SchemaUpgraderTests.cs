@@ -719,6 +719,80 @@ public class SchemaUpgraderTests : IDisposable
             "SELECT [notnull] FROM pragma_table_info('documents') WHERE name = 'Kind';"));
     }
 
+    /// <summary>
+    /// 真实的升级路径：老库里文档只能挂在任务上（TaskId 必填），
+    /// 新模型里文档还能挂在迭代版本 / 项目上（TaskId 可空，多出两列）。
+    /// </summary>
+    private void CreateLegacyDatabaseWithTaskOnlyDocuments()
+    {
+        CreateLegacyDatabase();
+
+        using var connection = new SqliteConnection($"Data Source={_dbPath}");
+        connection.Open();
+
+        using var command = connection.CreateCommand();
+        command.CommandText = $"""
+            CREATE TABLE documents (
+                Id TEXT NOT NULL CONSTRAINT PK_documents PRIMARY KEY,
+                TaskId TEXT NOT NULL,
+                FileName TEXT NOT NULL,
+                StoredPath TEXT NOT NULL,
+                SizeBytes INTEGER NOT NULL,
+                ContentType TEXT NOT NULL,
+                Format TEXT NOT NULL,
+                Kind TEXT NULL,
+                Parsed INTEGER NOT NULL,
+                ParseError TEXT NULL,
+                UploadedAt TEXT NOT NULL,
+                CONSTRAINT FK_documents_tasks_TaskId FOREIGN KEY (TaskId) REFERENCES tasks (Id) ON DELETE CASCADE
+            );
+            CREATE INDEX IX_documents_TaskId ON documents (TaskId);
+            CREATE TABLE document_parses (
+                Id TEXT NOT NULL CONSTRAINT PK_document_parses PRIMARY KEY,
+                DocumentId TEXT NOT NULL,
+                Format TEXT NOT NULL,
+                ParserVersion INTEGER NOT NULL,
+                Json TEXT NOT NULL,
+                ParsedAt TEXT NOT NULL,
+                CONSTRAINT FK_document_parses_documents_DocumentId FOREIGN KEY (DocumentId) REFERENCES documents (Id) ON DELETE CASCADE
+            );
+            CREATE INDEX IX_document_parses_DocumentId ON document_parses (DocumentId);
+            INSERT INTO documents (Id, TaskId, FileName, StoredPath, SizeBytes, ContentType, Format, Kind, Parsed, UploadedAt)
+            VALUES ('{LegacyDocumentId}', '{LegacyTaskId}', '需求.md', 'documents/x/需求.md', 10, 'text/markdown', 'Markdown', 'prd', 1, '2026-11-01 00:00:00');
+            INSERT INTO document_parses (Id, DocumentId, Format, ParserVersion, Json, ParsedAt)
+            VALUES ('55555555-5555-5555-5555-555555555555', '{LegacyDocumentId}', 'Markdown', 1, '[]', '2026-11-01 00:00:00');
+            """;
+        command.ExecuteNonQuery();
+    }
+
+    [Fact]
+    public async Task 老库的文档从只能挂任务升级到也能挂迭代版本和项目()
+    {
+        CreateLegacyDatabaseWithTaskOnlyDocuments();
+
+        SchemaUpgrader.UpgradeReport report;
+        await using (var db = new GuanfuDbContext(Options()))
+        {
+            report = await SchemaUpgrader.UpgradeAsync(db);
+        }
+
+        Assert.Equal(["documents"], report.RebuiltTables);
+
+        await using var connection = OpenRaw();
+
+        // 归属那一列放宽成可空，新增的两列也在
+        Assert.Equal(0L, await ScalarAsync(connection,
+            "SELECT [notnull] FROM pragma_table_info('documents') WHERE name = 'TaskId';"));
+        Assert.Contains("MilestoneId", await ReadColumnsAsync("documents"));
+        Assert.Contains("ProjectId", await ReadColumnsAsync("documents"));
+
+        // 老文档还挂在原来的任务上，它的解析缓存也还在
+        Assert.Equal(1L, await ScalarAsync(connection,
+            $"SELECT COUNT(*) FROM documents WHERE Id = '{LegacyDocumentId}' AND TaskId = '{LegacyTaskId}' AND FileName = '需求.md';"));
+        Assert.Equal(1L, await ScalarAsync(connection,
+            $"SELECT COUNT(*) FROM document_parses WHERE DocumentId = '{LegacyDocumentId}';"));
+    }
+
     private SqliteConnection OpenRaw()
     {
         var connection = new SqliteConnection($"Data Source={_dbPath}");

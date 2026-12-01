@@ -49,6 +49,11 @@ public class EndpointClassificationTests
         "POST /api/tasks/{taskId:guid}/events",
         "POST /api/tasks/{taskId:guid}/documents",
         "POST /api/tasks/{taskId:guid}/documents/batch",
+        // 文档挂在任务 / 迭代版本 / 项目三者之一上：后两组的传文档同样是 agent / CI 的正常工作面
+        "POST /api/milestones/{milestoneId:guid}/documents",
+        "POST /api/milestones/{milestoneId:guid}/documents/batch",
+        "POST /api/projects/{projectId:guid}/documents",
+        "POST /api/projects/{projectId:guid}/documents/batch",
         "POST /api/tasks/{taskId:guid}/milestone",
         "POST /api/tasks/{taskId:guid}/review",
         "POST /api/tasks/{taskId:guid}/review/spec-verdict",

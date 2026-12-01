@@ -25,6 +25,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 DIMENSIONS = [
@@ -814,6 +815,46 @@ def main() -> int:
 
     # 收尾：这个项目用不着了，再归档一次，别让它留在后面的链路里
     rest_json(rest, "POST", f"/api/projects/{junk['id']}/archive", {"archived": True})
+
+    # ── 文档挂在迭代版本和项目上：拆任务之前需求文档就有地方放 ──────────
+    section("文档挂在迭代版本和项目上")
+
+    shared_doc = mcp.call("doc_upload", {
+        "milestoneId": milestone_id, "fileName": "12月需求.md", "content": "# 需求\n\n登录续期要做。",
+    })
+    expect(shared_doc.get("ok") and shared_doc["documents"][0].get("milestoneId") == milestone_id,
+           "doc_upload 能把文档直接挂在迭代版本上")
+    project_doc = mcp.call("doc_upload", {
+        "projectId": project_id, "fileName": "项目总览.md", "content": "# 总览",
+    })
+    expect(project_doc.get("ok") and project_doc["documents"][0].get("projectId") == project_id,
+           "doc_upload 能把文档直接挂在项目上")
+
+    no_owner = mcp.call("doc_upload", {"fileName": "a.md", "content": "a"})
+    expect(not no_owner.get("ok") and "恰好" in str(no_owner.get("error")),
+           "doc_upload 归属一个都不给应报错并说明怎么给")
+    two_owners = mcp.call("doc_upload", {
+        "taskId": task_id, "milestoneId": milestone_id, "fileName": "a.md", "content": "a",
+    })
+    expect(not two_owners.get("ok"), "doc_upload 归属给了两个应报错")
+
+    context_docs = mcp.call("guanfu_get_context", {"taskId": task_id}).get("documents") or []
+    doc_names = [d.get("fileName") for d in context_docs]
+    expect("12月需求.md" in doc_names and "项目总览.md" in doc_names,
+           "任务上下文里带着所在迭代和项目上挂的文档")
+    expect(any(d.get("milestoneId") == milestone_id for d in context_docs),
+           "带出来的文档标着自己挂在哪一层")
+
+    iteration_docs = rest_json(rest, "GET", f"/api/milestones/{milestone_id}/documents")
+    expect(any(d.get("fileName") == "12月需求.md" for d in iteration_docs),
+           "REST 能列出挂在迭代版本上的文档")
+    project_docs = rest_json(rest, "GET", f"/api/projects/{project_id}/documents")
+    expect(any(d.get("fileName") == "项目总览.md" for d in project_docs),
+           "REST 能列出直接挂在项目上的文档")
+
+    search_hits = rest_json(rest, "GET", f"/api/search?q={urllib.parse.quote('12月需求')}")
+    expect(any(d.get("fileName") == "12月需求.md" for d in search_hits.get("documents", [])),
+           "搜索能搜到挂在迭代版本上的文档")
 
     section("结果")
     if FAILURES:

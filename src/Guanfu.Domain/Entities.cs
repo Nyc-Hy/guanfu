@@ -89,6 +89,9 @@ public class Project
     public List<TaskItem> Tasks { get; set; } = [];
     public List<Milestone> Milestones { get; set; } = [];
     public List<DbConnectionConfig> DbConnections { get; set; } = [];
+
+    /// <summary>挂在这个项目上的文档（不分迭代的那一类）。</summary>
+    public List<Document> Documents { get; set; } = [];
     public ProjectSpec? Spec { get; set; }
 }
 
@@ -170,6 +173,9 @@ public class Milestone
 
     public List<TaskItem> Tasks { get; set; } = [];
     public List<Milestone> Children { get; set; } = [];
+
+    /// <summary>挂在这个迭代版本上的文档（不挂在某个任务上的那一类）。</summary>
+    public List<Document> Documents { get; set; } = [];
 
     /// <summary>这个里程碑自己的规约（叠加在项目级之上）。</summary>
     public MilestoneSpec? Spec { get; set; }
@@ -535,12 +541,28 @@ public class StatusEvent
     public DateTimeOffset? OccurredAt { get; set; }
 }
 
-/// <summary>上传的文档原件（PRD / 测试用例 / 接口文档等）。</summary>
+/// <summary>
+/// 上传的文档原件（PRD / 测试用例 / 接口文档等）。
+///
+/// 挂在谁身上，三选一：<see cref="TaskId"/>（任务）、<see cref="MilestoneId"/>（迭代版本）、
+/// <see cref="ProjectId"/>（项目），恰好填一个。任务自己的文档之外，迭代和项目也能放 ——
+/// 「先有迭代再有任务」的流程里，拆任务之前需求文档就得有地方放。
+/// </summary>
 public class Document
 {
     public Guid Id { get; set; } = Guid.NewGuid();
-    public Guid TaskId { get; set; }
+
+    /// <summary>挂在任务上时的任务；挂在迭代 / 项目上时为空。</summary>
+    public Guid? TaskId { get; set; }
     public TaskItem? Task { get; set; }
+
+    /// <summary>挂在迭代版本上时的迭代：这个版本里的活都该看到的文档。</summary>
+    public Guid? MilestoneId { get; set; }
+    public Milestone? Milestone { get; set; }
+
+    /// <summary>挂在项目上时的项目：不分迭代的那一类（整份 PRD、架构说明）。</summary>
+    public Guid? ProjectId { get; set; }
+    public Project? Project { get; set; }
 
     public string FileName { get; set; } = string.Empty;
     /// <summary>相对 数据目录 的存储路径。</summary>

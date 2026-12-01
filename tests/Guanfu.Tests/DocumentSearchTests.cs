@@ -78,7 +78,7 @@ public sealed class DocumentSearchTests : IDisposable
 
         Assert.Equal(0, result.Skipped);
         Assert.Equal(new[] { "需求.md", "接口.md" }, Names(result));
-        Assert.Equal(new[] { first.Id, second.Id }, result.Hits.Select(h => h.TaskId).ToArray());
+        Assert.Equal(new Guid?[] { first.Id, second.Id }, result.Hits.Select(h => h.TaskId).ToArray());
         Assert.All(result.Hits, hit => Assert.False(hit.NameMatch));
         Assert.Contains("续期", result.Hits[0].Hits[0].Text);
     }
