@@ -111,8 +111,10 @@ public sealed class DeliveryPackageService(
         {
             var taskIds = tasks.Select(t => t.Id).ToList();
 
+            // 候选池只收任务自己的文档与产物 —— 包里的每一样东西都要能说清「来自哪个活」
+            // （路径前缀、清单、留痕都挂在任务上）。直接挂在迭代版本上的文档不进池。
             var docs = await db.Documents.AsNoTracking()
-                .Where(d => taskIds.Contains(d.TaskId))
+                .Where(d => d.TaskId != null && taskIds.Contains(d.TaskId.Value))
                 .ToListAsync(cancellationToken);
 
             foreach (var doc in docs)
@@ -198,7 +200,7 @@ public sealed class DeliveryPackageService(
         var selected = itemIds.Distinct().ToList();
 
         var docs = await db.Documents.AsNoTracking()
-            .Where(d => selected.Contains(d.Id) && taskIds.Contains(d.TaskId))
+            .Where(d => selected.Contains(d.Id) && d.TaskId != null && taskIds.Contains(d.TaskId.Value))
             .ToListAsync(cancellationToken);
 
         var artifacts = await db.Artifacts.AsNoTracking()
@@ -228,7 +230,7 @@ public sealed class DeliveryPackageService(
 
         foreach (var doc in docs)
         {
-            var task = taskById[doc.TaskId];
+            var task = taskById[doc.TaskId!.Value];
             var bytes = await ReadDocumentBytesAsync(doc, cancellationToken);
             var entryName = EntryPath(doc.Id, task, doc.FileName, "文档");
             AddEntry("文档", doc.FileName, entryName, bytes, task);
@@ -346,7 +348,7 @@ public sealed class DeliveryPackageService(
             new MemoryStream(zipBytes, writable: false),
             cancellationToken);
 
-        var involvedTaskIds = releaseTasks?.Select(t => t.Id).ToList() ?? docs.Select(d => d.TaskId)
+        var involvedTaskIds = releaseTasks?.Select(t => t.Id).ToList() ?? docs.Select(d => d.TaskId!.Value)
             .Concat(artifacts.Where(a => !string.IsNullOrWhiteSpace(a.Content)).Select(a => a.TaskId))
             .Distinct()
             .ToList();

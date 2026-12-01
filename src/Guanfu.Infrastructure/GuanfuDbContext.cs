@@ -203,9 +203,22 @@ public sealed class GuanfuDbContext(DbContextOptions<GuanfuDbContext> options) :
             e.Property(x => x.Kind).HasMaxLength(50);
             e.Property(x => x.ParseError).HasMaxLength(2000);
 
+            // 挂在谁身上，三选一（任务 / 迭代版本 / 项目），恰好一条外键有值。
+            // 三条的两侧导航都写全：少写一侧，EF 会按约定另造一条带影子外键的关系
+            // （规约表上出过这个，见 SpecRelationshipTests）。
             e.HasOne(x => x.Task)
                 .WithMany(t => t.Documents)
                 .HasForeignKey(x => x.TaskId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            e.HasOne(x => x.Milestone)
+                .WithMany(m => m.Documents)
+                .HasForeignKey(x => x.MilestoneId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            e.HasOne(x => x.Project)
+                .WithMany(p => p.Documents)
+                .HasForeignKey(x => x.ProjectId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
 

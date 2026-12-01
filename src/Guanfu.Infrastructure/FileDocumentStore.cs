@@ -22,12 +22,13 @@ public sealed class FileDocumentStore(IOptions<GuanfuOptions> options) : IDocume
     private readonly GuanfuOptions _options = options.Value;
 
     public async Task<StoredFile> SaveAsync(
-        Guid taskId,
+        Guid ownerId,
         string fileName,
         Stream content,
         CancellationToken cancellationToken = default)
     {
-        var relativeDir = Path.Combine("documents", taskId.ToString("N"));
+        // 目录按「挂在谁身上」分：任务的 id、迭代版本的 id 或项目的 id —— GUID 不会撞
+        var relativeDir = Path.Combine("documents", ownerId.ToString("N"));
         var absoluteDir = Path.Combine(_options.HomeDirectory, relativeDir);
         Directory.CreateDirectory(absoluteDir);
 

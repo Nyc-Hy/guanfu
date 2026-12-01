@@ -84,8 +84,14 @@ internal sealed class McpProjectAuthorization(
         "projectid" => Task.FromResult<Guid?>(id),
         "taskid" or "parenttaskid" or "dependsontaskid" => db.Tasks
             .Where(t => t.Id == id).Select(t => (Guid?)t.ProjectId).SingleOrDefaultAsync(ct),
-        "documentid" => db.Documents.Where(d => d.Id == id).Join(db.Tasks,
-            d => d.TaskId, t => t.Id, (_, t) => (Guid?)t.ProjectId).SingleOrDefaultAsync(ct),
+        // 文档挂在任务 / 迭代版本 / 项目三者之一上：按实际填着的那个归属找它的项目
+        "documentid" => db.Documents
+            .Where(d => d.Id == id)
+            .Select(d => d.ProjectId
+                ?? (d.TaskId != null
+                    ? db.Tasks.Where(t => t.Id == d.TaskId).Select(t => (Guid?)t.ProjectId).FirstOrDefault()
+                    : db.Milestones.Where(m => m.Id == d.MilestoneId).Select(m => (Guid?)m.ProjectId).FirstOrDefault()))
+            .SingleOrDefaultAsync(ct),
         "milestoneid" or "parentid" => db.Milestones
             .Where(m => m.Id == id).Select(m => (Guid?)m.ProjectId).SingleOrDefaultAsync(ct),
         "approvalid" => db.Approvals

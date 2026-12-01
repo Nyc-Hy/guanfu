@@ -116,7 +116,7 @@ else
 
     @* 先有迭代再有任务：项目页落在迭代上，任务从迭代里进去建。
        页签与「在看哪个迭代」都跟着 URL 走 —— 链接能直接发人（规矩 32）。
-       进到某个迭代之后，页签换成它自己的三页（任务 / 属性 / 验收与交付）—— 一个对象一套页签，不摆右侧栏。 *@
+       进到某个迭代之后，页签换成它自己的四页（任务 / 属性 / 文档 / 验收与交付）—— 一个对象一套页签，不摆右侧栏。 *@
     @if (InIteration)
     {
         <div class="wb-tabs" role="tablist">
@@ -127,6 +127,10 @@ else
             <button class="wb-tab @(ActiveTab == "props" ? "wb-tab-active" : "")" role="tab"
                     aria-selected="@(ActiveTab == "props")" @onclick='() => GoTab("props")'>
                 属性
+            </button>
+            <button class="wb-tab @(ActiveTab == "docs" ? "wb-tab-active" : "")" role="tab"
+                    aria-selected="@(ActiveTab == "docs")" @onclick='() => GoTab("docs")'>
+                文档
             </button>
             <button class="wb-tab @(ActiveTab == "accept" ? "wb-tab-active" : "")" role="tab"
                     aria-selected="@(ActiveTab == "accept")" @onclick='() => GoTab("accept")'>
@@ -148,6 +152,10 @@ else
             <button class="wb-tab @(ActiveTab == "tasks" ? "wb-tab-active" : "")" role="tab"
                     aria-selected="@(ActiveTab == "tasks")" @onclick='() => GoTab("tasks")'>
                 任务 <span class="wb-count">@OpenTaskCount</span>
+            </button>
+            <button class="wb-tab @(ActiveTab == "docs" ? "wb-tab-active" : "")" role="tab"
+                    aria-selected="@(ActiveTab == "docs")" @onclick='() => GoTab("docs")'>
+                文档
             </button>
             <button class="wb-tab @(ActiveTab == "spec" ? "wb-tab-active" : "")" role="tab"
                     aria-selected="@(ActiveTab == "spec")" @onclick='() => GoTab("spec")'>
@@ -239,6 +247,34 @@ else
     {
         @* 项目设置：基本信息与高级两块，存在同一份配置里。改它同样要人工凭证 *@
         <ProjectSettingsPanel ProjectId="ProjectId" RequireHuman="RequireHuman" />
+    }
+    else if (ActiveTab == "docs")
+    {
+        @* 文档。挂在迭代上的，是这个版本里的活都该看的（需求文档、接口说明）——
+           拆任务之前它就有地方放了；直接挂在项目上的，是不分迭代的那一类（整份 PRD、架构说明）。
+           两处的文档都会跟着任务上下文包一起给到 agent。面板与任务页的「文档」页签是同一个组件。 *@
+        if (InIteration)
+        {
+            <section class="wb-panel">
+                <h3>文档</h3>
+                <p class="wb-muted">
+                    挂在「@ScopedMilestone!.Name」上的文档。这个迭代里的每个任务取上下文时都会带上它们 ——
+                    需求文档、接口说明放这儿，比一份份挂到任务上省事。
+                </p>
+                <DocumentPanel Owner="DocumentOwner.OfMilestone(ScopedMilestone.Id)" EmptyText="这个迭代版本上还没有文档。" />
+            </section>
+        }
+        else
+        {
+            <section class="wb-panel">
+                <h3>文档</h3>
+                <p class="wb-muted">
+                    直接挂在「@(Project?.Name ?? "未命名项目")」上的文档，不分迭代：整份需求文档、架构说明这一类。
+                    项目里所有的任务取上下文时都会带上它们。只跟某个迭代有关的，放到那个迭代自己的「文档」页签里。
+                </p>
+                <DocumentPanel Owner="DocumentOwner.OfProject(ProjectId)" EmptyText="项目上还没有文档。" />
+            </section>
+        }
     }
     else if (ActiveTab == "props")
     {
@@ -655,7 +691,7 @@ else
         {
             if (InIteration)
             {
-                return Tab == "props" || Tab == "accept" ? Tab : "tasks";
+                return Tab is "props" or "accept" or "docs" ? Tab : "tasks";
             }
 
             // 老链接「?tab=dispatch」是以前单独的「现在能干」页签 —— 落到任务页签的「建议先做」视图上
@@ -668,6 +704,7 @@ else
             {
                 "spec" => "spec",
                 "settings" => "settings",
+                "docs" => "docs",
                 _ => "milestones",
             };
         }

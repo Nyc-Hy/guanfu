@@ -538,10 +538,9 @@ public sealed class ReviewService(
             .OrderBy(a => a.CreatedAt)
             .ToListAsync(cancellationToken);
 
-        var documents = await db.Documents
-            .AsNoTracking()
-            .Where(d => d.TaskId == taskId)
-            .OrderBy(d => d.UploadedAt)
+        // 评审的人也得看得到迭代版本 / 项目上挂的文档（需求文档多半在那儿）——
+        // 与上下文包同一份查询，别各写一套
+        var documents = await TaskService.RelatedDocumentsQuery(db, taskId, task.ProjectId, task.MilestoneId)
             .ToListAsync(cancellationToken);
 
         // 任务摘要复用 TaskService 的映射 —— 别在这儿抄第二份，
