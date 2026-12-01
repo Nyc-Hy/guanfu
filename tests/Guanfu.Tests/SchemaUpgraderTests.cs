@@ -681,7 +681,7 @@ public class SchemaUpgraderTests : IDisposable
 
         Assert.Equal(["documents"], first.RebuiltTables);
         Assert.Empty(second.RebuiltTables);
-        Assert.Equal(1L, await ScalarAsync(OpenRaw(), $"SELECT COUNT(*) FROM documents WHERE Id = '{LegacyDocumentId}';"));
+        Assert.Equal(1L, await ScalarAsync($"SELECT COUNT(*) FROM documents WHERE Id = '{LegacyDocumentId}';"));
     }
 
     [Fact]
@@ -715,7 +715,7 @@ public class SchemaUpgraderTests : IDisposable
 
         // 缺的列照常补上了；类别这一列还是必填（重建没做，约束维持原样）
         Assert.Contains("FileName", await ReadColumnsAsync("documents"));
-        Assert.Equal(1L, await ScalarAsync(OpenRaw(),
+        Assert.Equal(1L, await ScalarAsync(
             "SELECT [notnull] FROM pragma_table_info('documents') WHERE name = 'Kind';"));
     }
 
@@ -798,6 +798,16 @@ public class SchemaUpgraderTests : IDisposable
         var connection = new SqliteConnection($"Data Source={_dbPath}");
         connection.Open();
         return connection;
+    }
+
+    /// <summary>
+    /// 开一条连接读一个值，读完就关。测试里的连接必须关干净：Windows 上文件被占着删不掉，
+    /// Dispose 里清临时目录那一步会炸（macOS 上文件开着也能删，所以只在它上面暴露）。
+    /// </summary>
+    private async Task<object?> ScalarAsync(string sql)
+    {
+        await using var connection = OpenRaw();
+        return await ScalarAsync(connection, sql);
     }
 
     private static async Task<object?> ScalarAsync(SqliteConnection connection, string sql)

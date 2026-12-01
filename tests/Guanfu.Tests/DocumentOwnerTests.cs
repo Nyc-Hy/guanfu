@@ -81,8 +81,9 @@ public sealed class DocumentOwnerTests : IDisposable
         Assert.Equal(milestone.Id, loaded!.MilestoneId);
 
         // 文件按归属分目录：迭代和项目各有各的目录，不和任务的混在一起
-        Assert.Equal($"documents/{milestone.Id:N}", Path.GetDirectoryName(onMilestone.StoredPath));
-        Assert.Equal($"documents/{project.Id:N}", Path.GetDirectoryName(onProject.StoredPath));
+        // （路径分隔符跟着平台走：Windows 上是反斜杠）
+        Assert.Equal(Path.Combine("documents", milestone.Id.ToString("N")), Path.GetDirectoryName(onMilestone.StoredPath));
+        Assert.Equal(Path.Combine("documents", project.Id.ToString("N")), Path.GetDirectoryName(onProject.StoredPath));
     }
 
     [Fact]
