@@ -74,6 +74,15 @@ public class Project
     /// </summary>
     public int MaxToolCallsPerTask { get; set; }
 
+    /// <summary>
+    /// 归档：收起来但不是删除 —— 侧栏、总览、项目列表里不再出现，里面的任务也默认不列出来，
+    /// 流水、产物、评审全都留着，随时能恢复。误建的项目、做完不再碰的项目用它。
+    /// </summary>
+    public bool IsArchived { get; set; }
+
+    /// <summary>归档的时间；没归档过（或已恢复）是空。</summary>
+    public DateTimeOffset? ArchivedAt { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 

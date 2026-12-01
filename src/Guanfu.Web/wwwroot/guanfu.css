@@ -433,6 +433,9 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--wb-accent); }
 
 .wb-page-head .wb-muted { max-width: 76ch; }
 
+/* 任务页标题下面的描述：纯文本、保留换行，宽度跟上面那行对齐 */
+.wb-page-head .wb-task-desc { max-width: 76ch; margin: var(--wb-gap-1) 0 0; white-space: pre-wrap; word-break: break-word; }
+
 /* 页头右侧的操作按钮：别被左边那段长描述挤成竖排 */
 .wb-page-head > .wb-form-row,
 .wb-page-head > .wb-btn { flex: 0 0 auto; white-space: nowrap; }
@@ -961,6 +964,12 @@ a.wb-chip:hover { text-decoration: none; border-color: var(--wb-accent-line); ba
    任务列占大头。 */
 .wb-col-key { width: 120px; white-space: nowrap; }
 .wb-col-title { width: 60%; }
+
+/* 「未排期」视图里的「归到迭代」列：放下拉，迭代名字长也别把它挤成竖条 */
+.wb-col-assign { min-width: 170px; }
+
+/* 多了一列之后表头容易被挤成两行（「最后动 / 静」）：给它一个下限、不许折 */
+.wb-col-activity { min-width: 88px; white-space: nowrap; }
 
 /* 任务状态的展示色。映射在 UiText.StatusClass —— 各页面别各写一套。
    放在 .wb-chip 之后：同特异度下后者才生效，放前面会被 .wb-chip 的颜色盖掉。 */

@@ -63,6 +63,11 @@ else
                     <span> · 当前提交 @Context.Project.HeadSha[..Math.Min(8, Context.Project.HeadSha.Length)]</span>
                 }
             </p>
+            @* 描述跟着标题走：每个页签上都看得见这个活要做什么（纯文本，保留换行） *@
+            @if (!string.IsNullOrWhiteSpace(Context.Task.Description))
+            {
+                <p class="wb-task-desc">@Context.Task.Description</p>
+            }
         </div>
         <div class="wb-form-row">
             <button class="wb-btn" disabled="@Loading" @onclick="() => ReloadAsync(syncInputs: true)">刷新</button>
@@ -765,6 +770,28 @@ else
             <section class="wb-panel">
                 <h3>任务属性</h3>
 
+                @* 建完之后标题和描述也能改 —— agent 起错名字不用归档重建 *@
+                <h4>标题与描述</h4>
+                <div class="wb-field-row">
+                    <label class="wb-label" for="task-title">标题</label>
+                    <input id="task-title" class="wb-input" @bind="TitleInput" @bind:event="oninput" />
+                </div>
+                <div class="wb-field-row">
+                    <label class="wb-label" for="task-description">描述</label>
+                    <textarea id="task-description" class="wb-input wb-textarea" rows="5"
+                              @bind="DescriptionInput" @bind:event="oninput"></textarea>
+                </div>
+                <div class="wb-field-row wb-field-row-act">
+                    <div class="wb-field-ctl">
+                        <button class="wb-btn" disabled="@(Busy || string.IsNullOrWhiteSpace(TitleInput))"
+                                @onclick="SaveDetailsAsync">保存标题与描述</button>
+                        @if (string.IsNullOrWhiteSpace(TitleInput))
+                        {
+                            <span class="wb-muted">标题不能是空的</span>
+                        }
+                    </div>
+                </div>
+
                 <h4>用量</h4>
                 @if (Usage is not null)
                 {
@@ -937,6 +964,8 @@ else
     private bool Loading { get; set; }
     private bool NotFound { get; set; }
     private bool Busy { get; set; }
+    private string TitleInput { get; set; } = string.Empty;
+    private string DescriptionInput { get; set; } = string.Empty;
     private string SelectedMilestoneId { get; set; } = string.Empty;
     private string SelectedType { get; set; } = "requirement";
     private string AssigneeInput { get; set; } = string.Empty;
@@ -1213,6 +1242,8 @@ else
             return;
         }
 
+        TitleInput = Context.Task.Title;
+        DescriptionInput = Context.Task.Description ?? string.Empty;
         SelectedMilestoneId = Context.Task.MilestoneId?.ToString() ?? string.Empty;
         SelectedType = Context.Task.Type switch
         {
@@ -1582,6 +1613,32 @@ else
     }
 
     // ---- 既有操作 ----
+
+    private async Task SaveDetailsAsync()
+    {
+        if (Busy || Context is null)
+        {
+            return;
+        }
+
+        Busy = true;
+        StateHasChanged();
+
+        try
+        {
+            await Tasks.UpdateDetailsAsync(TaskId, TitleInput, DescriptionInput);
+            Error = null;
+            await RefreshContextAndEventsAsync();
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, "保存标题与描述");
+        }
+        finally
+        {
+            Busy = false;
+        }
+    }
 
     private async Task AssignMilestoneAsync()
     {
@@ -2069,6 +2126,7 @@ else
         TaskEventTypes.AgentExited => "agent 退出",
         TaskEventTypes.MilestoneAssigned => "迭代",
         TaskEventTypes.TypeChanged => "类型",
+        TaskEventTypes.DetailsChanged => "标题/描述",
         TaskEventTypes.BranchBound => "分支",
         _ => eventType ?? "事件"
     };
@@ -2090,6 +2148,7 @@ else
         TaskEventTypes.AgentExited => "■",
         TaskEventTypes.MilestoneAssigned => "▤",
         TaskEventTypes.TypeChanged => "✎",
+        TaskEventTypes.DetailsChanged => "✎",
         TaskEventTypes.BranchBound => "⎇",
         _ => "·"
     };
@@ -2107,7 +2166,7 @@ else
         TaskEventTypes.PlanSaved => "wb-ev-purple",
         TaskEventTypes.ArtifactAdded => "wb-ev-cyan",
         TaskEventTypes.TestReported => "wb-ev-green",
-        TaskEventTypes.Assigned or TaskEventTypes.MilestoneAssigned or TaskEventTypes.TypeChanged => "wb-ev-amber",
+        TaskEventTypes.Assigned or TaskEventTypes.MilestoneAssigned or TaskEventTypes.TypeChanged or TaskEventTypes.DetailsChanged => "wb-ev-amber",
         TaskEventTypes.ReviewRoundOpened or TaskEventTypes.ReviewDimensionResult or TaskEventTypes.ReviewRoundClosed => "wb-ev-purple",
         TaskEventTypes.AgentLaunched => "wb-ev-green",
         TaskEventTypes.BranchBound or TaskEventTypes.Claimed or TaskEventTypes.Released => "wb-ev-cyan",

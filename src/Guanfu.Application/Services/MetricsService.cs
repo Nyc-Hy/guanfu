@@ -88,7 +88,11 @@ public sealed class MetricsService(
 
     public async Task<IReadOnlyList<ProjectMetricsDto>> GetAllAsync(CancellationToken cancellationToken = default)
     {
-        var projects = await db.Projects.AsNoTracking().OrderBy(p => p.CreatedAt).ToListAsync(cancellationToken);
+        // 归档的项目不出现在总览的度量看板上（它已经从人的眼前收起来了）
+        var projects = await db.Projects.AsNoTracking()
+            .Where(p => !p.IsArchived)
+            .OrderBy(p => p.CreatedAt)
+            .ToListAsync(cancellationToken);
         if (projects.Count == 0)
         {
             return [];

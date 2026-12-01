@@ -20,6 +20,7 @@ public class HumanTokenTests
     [Theory]
     [InlineData("POST", "/api/approvals/11111111-1111-1111-1111-111111111111/decide")]
     [InlineData("PUT", "/api/projects/11111111-1111-1111-1111-111111111111/config")]
+    [InlineData("POST", "/api/projects/11111111-1111-1111-1111-111111111111/archive")]
     [InlineData("POST", "/api/projects/11111111-1111-1111-1111-111111111111/db-connections")]
     [InlineData("POST", "/api/tasks/11111111-1111-1111-1111-111111111111/launch-agent")]
     [InlineData("POST", "/api/workspace/export")]

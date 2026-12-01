@@ -1,0 +1,219 @@
+@page "/projects/archived"
+@rendermode InteractiveServer
+@using Microsoft.AspNetCore.Http
+@inject HumanTokenAccessor Tokens
+@inject IJSRuntime JS
+@inject IServiceScopeFactory ScopeFactory
+@inject SidebarRefresh Sidebar
+
+<PageTitle>已归档的项目 · 观复</PageTitle>
+
+<div class="wb-page-head">
+    <div>
+        <a class="wb-back" href="/?tab=projects">← 项目</a>
+        <h1>已归档的项目</h1>
+        <p class="wb-muted">
+            归档不是删除：这些项目从侧栏、总览和项目列表里收起来了，里面的任务、流水、产物、评审全都还在。
+            恢复之后原样回来。
+        </p>
+    </div>
+</div>
+
+<ErrorNotice Error="Error" />
+<ErrorNotice Error="LoadError" />
+
+@* 门禁面板只在真要用到它的时候才出现（规矩 67）：点了「恢复」才亮出来 *@
+@if (ShowGate)
+{
+    <PageTokenGate @bind-Authorized="Authorized" />
+}
+
+@if (Loading)
+{
+    <div class="wb-empty">加载中…</div>
+}
+else if (LoadError is null)
+{
+    @if (Items.Count == 0)
+    {
+        <div class="wb-empty">没有已归档的项目。</div>
+    }
+    else
+    {
+        <div class="wb-table-scroll">
+            <table class="wb-table">
+                <thead>
+                    <tr>
+                        <th>项目</th>
+                        <th>归档时间</th>
+                        <th>任务</th>
+                        <th>完成</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var project in Items)
+                    {
+                        <tr>
+                            <td><a class="wb-link-title" href="/projects/@project.Id">@project.Name</a></td>
+                            <td>
+                                @* 相对时间后面跟 title 给绝对时间 *@
+                                @if (project.ArchivedAt is { } archivedAt)
+                                {
+                                    <span title="@UiText.AbsoluteTime(archivedAt)">@Relative(archivedAt)</span>
+                                }
+                            </td>
+                            <td>@project.TotalTasks</td>
+                            <td>@project.DoneTasks</td>
+                            <td>
+                                <button class="wb-btn" disabled="@(BusyId == project.Id)"
+                                        @onclick="() => RestoreAsync(project)">
+                                    @(BusyId == project.Id ? "恢复中…" : "恢复")
+                                </button>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+}
+
+@code {
+    [CascadingParameter] public HttpContext? RequestContext { get; set; }
+
+    private List<ProjectSummaryDto> Items { get; set; } = [];
+    private bool Loading { get; set; } = true;
+    private PageError? LoadError { get; set; }
+    private PageError? Error { get; set; }
+    private bool Authorized { get; set; }
+    private bool ShowGate { get; set; }
+
+    /// <summary>正在恢复的那个项目。</summary>
+    private Guid? BusyId { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        // 服务端渲染阶段能看到请求本身（Cookie / Header）：带着凭证就不用再亮门禁面板
+        Authorized = ApprovalUiGuard.CanDecide(RequestContext?.Request, Tokens.Token);
+        await ReloadAsync();
+    }
+
+    /// <summary>
+    /// 本机打开时让浏览器自己取一次人工凭证 —— 这一页唯一能做的动作（恢复）要凭证，
+    /// 而人多半是从侧栏点进来的（客户端导航，电路里拿不到请求本身）：不先取，
+    /// 第一次点「恢复」就只会红一行「需要人工凭证」，得点第二次。
+    /// 取不到（远程访问）也不摆面板：等真要点那一下时再说（规矩 67）。
+    /// 必须由浏览器发起：服务端自己调会把「请求来自本机」洗白。与项目页同一个做法。
+    /// </summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || Authorized)
+        {
+            return;
+        }
+
+        string? payload = null;
+
+        try
+        {
+            payload = await JS.InvokeAsync<string>("eval", ApprovalUiGuard.FetchTokenScript);
+        }
+        catch (JSException)
+        {
+            // 取不到就等用户粘贴，不影响页面其它功能
+        }
+        catch (InvalidOperationException)
+        {
+            // 预渲染阶段没有 JS 运行时
+        }
+
+        var token = ApprovalUiGuard.ExtractToken(payload);
+
+        if (token is not null && ApprovalUiGuard.CanDecide(token, Tokens.Token))
+        {
+            Authorized = true;
+            StateHasChanged();
+        }
+    }
+
+    private async Task ReloadAsync()
+    {
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var all = await scope.ServiceProvider.GetRequiredService<IProjectService>()
+                .ListAsync(includeArchived: true);
+
+            Items = all.Where(p => p.IsArchived).ToList();
+            LoadError = null;
+        }
+        catch (Exception ex)
+        {
+            // 别让异常从初始化方法冒出去 —— 冒出去就是整页白屏
+            LoadError = PageError.From(ex, "加载已归档的项目");
+        }
+        finally
+        {
+            Loading = false;
+        }
+    }
+
+    /// <summary>要人工凭证的动作：没凭证就摆出门禁面板，动作不做（与项目页同一个做法）。</summary>
+    private bool RequireHuman(string what)
+    {
+        if (Authorized)
+        {
+            return true;
+        }
+
+        ShowGate = true;
+        Error = PageError.Simple($"{what}需要人工凭证 —— 请先验证身份。");
+        return false;
+    }
+
+    private async Task RestoreAsync(ProjectSummaryDto project)
+    {
+        // 连点两次：第二个事件到达时第一个可能还没跑完
+        if (BusyId is not null || !RequireHuman("恢复项目"))
+        {
+            return;
+        }
+
+        BusyId = project.Id;
+        Error = null;
+
+        // 立刻把按钮置灰：Blazor 在 await 期间不重绘
+        StateHasChanged();
+
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            await scope.ServiceProvider.GetRequiredService<IProjectService>()
+                .SetArchivedAsync(project.Id, false);
+
+            // 侧栏的项目列表立刻跟上
+            Sidebar.Notify();
+
+            await ReloadAsync();
+            Error = PageError.Notice($"「{project.Name}」已恢复：侧栏和项目列表里又能看到它了。");
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, "恢复项目");
+        }
+        finally
+        {
+            BusyId = null;
+        }
+    }
+
+    private static string Relative(DateTimeOffset time)
+    {
+        var delta = DateTimeOffset.UtcNow - time;
+        if (delta.TotalMinutes < 1) return "刚刚";
+        if (delta.TotalHours < 1) return $"{(int)delta.TotalMinutes} 分钟前";
+        if (delta.TotalDays < 1) return $"{(int)delta.TotalHours} 小时前";
+        return $"{(int)delta.TotalDays} 天前";
+    }
+}

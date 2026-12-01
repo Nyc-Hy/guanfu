@@ -153,6 +153,15 @@ public static class HumanTokenPolicy
             return IsPost(method);
         }
 
+        // POST /api/projects/{id}/archive —— 归档 / 取消归档项目。把一个项目从所有人眼前
+        // 收起来是人的决定；agent 没有这个工具，REST 这条路也不留给它。
+        if (segments.Length == 4
+            && segments[1].Equals("projects", StringComparison.OrdinalIgnoreCase)
+            && segments[3].Equals("archive", StringComparison.OrdinalIgnoreCase))
+        {
+            return !IsRead(method);
+        }
+
         // /api/workspaces/{id}/spec —— 改工作区标准规约（所有项目通用的底线）。
         if (segments.Length == 4
             && segments[1].Equals("workspaces", StringComparison.OrdinalIgnoreCase)

@@ -355,10 +355,27 @@ MCP 是「agent」那一侧**；CLI 该做 MCP 够不到的事（本地文件、
 
 验证：编译 0 警告；单测 1001 条全过；端到端七条链路 218 条断言全过；新流程在浏览器里从头走了一遍。
 
+### 2026-11-30 晚做了什么（单人形态第三步：三个基础缺口）
+
+评估了一遍「一个人用的时候会直接撞上什么」，挑出三件当天做完。都不动状态机与评审，
+补的是「建完之后」的那几步：改、收、归。
+
+| 变化 | 现在的样子 |
+|---|---|
+| **任务标题与描述可改** | 以前建完就改不了：`PATCH /tasks/{id}` 只处理类型，MCP 没有对应工具，agent 起错名字只能归档重建。现在三条路走同一个服务方法 `UpdateDetailsAsync`：任务页「属性」页签里能改，`PATCH /tasks/{id}` 认标题和描述，MCP 多了 `guanfu_update_task`（认编号，绑了会话连 projectId 都不用传）。标题不能改成空的，描述传空等于清空，改了在流水里留一笔（`task.details_changed`，带操作人），内容没变就什么都不记 |
+| **描述终于看得见了** | 顺带补的老缺口：描述以前「只进不出」—— 建任务时能填、搜索能命中，但哪个返回里都没有它，任务页上也不显示，agent 取上下文也拿不到。现在随任务一起返回（`TaskSummaryDto.Description`），任务页标题下面摆着 |
+| **项目能收起来** | 以前误建的项目永久挂在侧栏（任务能归档、迭代能删，项目没有出口）。现在做的是**归档**：项目页「设置」页签最下面（默认收起），归档后侧栏、总览、项目列表里不再出现，里面的任务也默认不列出来，流水、产物、评审全都留着。侧栏多一个「已归档的项目」入口（有归档过的才出现），那一页点「恢复」就回来。agent 不能再往归档的项目里建任务（会被拒并说明原因），REST 的归档接口要人工凭证，MCP 刻意没有这个工具（AGENTS.md 规矩 75）。真删除另议 |
+| **未排期的任务在列表里归迭代** | agent 建任务可以不带迭代，这些活落在「未排期」，以前只能一个个打开任务到「属性」页签里改。现在「未排期」视图每行多一个「归到迭代」下拉，选完这一行就离开未排期；筛选条上还能把筛出来的一次全归进去（一条不行不牵连其它的）。已验收的迭代是灰的，归不进去 |
+
+验证：编译 0 警告；单测 1023 条全过（新增 22 条：`TaskDetailsTests` 12、`ProjectArchiveTests` 10）；
+端到端七条链路 236 条断言全过（新增 18 条：按编号改标题、空标题被拒、REST 改标题、
+归档不带凭证 401、归档后各处不再出现、agent 建不进任务、恢复后原样回来）。
+
 ### 接下来该往哪儿长
 
 现在的方向是单人形态（2026-11-29 起，见 AGENTS.md「当前方向」）。当前要做的三件事记在
-AGENTS.md「现在往哪儿长」里：任务标题与描述可改、项目能收起来、未排期的任务在列表里就能归迭代。
+AGENTS.md「现在往哪儿长」里：任务标题与描述可改、项目能收起来、未排期的任务在列表里归迭代
+（这三件 2026-11-30 当天就做完了，见上面「2026-11-30 晚做了什么」）。
 
 下面这三步是 2026-11 之前的路线，已经全部走完，留作记录：
 
@@ -408,10 +425,10 @@ Guanfu.sln
 │  ├─ Guanfu.Application     用例服务、DTO、事件、审批编排
 │  ├─ Guanfu.Documents       文档解析引擎（MD/DOCX/PDF/diff → 统一模型）
 │  ├─ Guanfu.Infrastructure  EF Core/SQLite、文档存储、Git 只读检视（分支与 HEAD）、SQL Server 执行器、密钥加密
-│  ├─ Guanfu.Mcp             MCP 工具集（68 个工具）+ 注册
+│  ├─ Guanfu.Mcp             MCP 工具集（69 个工具）+ 注册
 │  └─ Guanfu.Web             Blazor UI + REST API + /mcp 端点（宿主进程）、人工凭证、定时备份
 │     （Guanfu.Cli —— 命令行 + stdio↔HTTP 桥接 —— 已于 2026-11-29 移除）
-└─ tests/Guanfu.Tests        1001 项测试（`dotnet test` 的口径，理论用例的每一行各算一项；其中 13 项只在类 Unix 上跑）
+└─ tests/Guanfu.Tests        1023 项测试（`dotnet test` 的口径，理论用例的每一行各算一项；其中 13 项只在类 Unix 上跑）
 ```
 
 **唯一数据通路**：Web 独占 SQLite（唯一写者）。MCP 工具集跑在 Web 宿主进程里（`/mcp` 端点），没有第二个进程碰库
@@ -562,10 +579,10 @@ agent 拿到上下文就知道现在能不能开跑。
 
 ---
 
-## 4. MCP 工具（68 个，下划线命名）
+## 4. MCP 工具（69 个，下划线命名）
 
-**观复组（54）**：`guanfu_list_projects` / `get_project` / `create_project` / `get_project_config` /
-`get_project_spec` / `create_task` / `list_tasks` / `get_task` / **`get_task_by_key`**（按编号找任务）/
+**观复组（55）**：`guanfu_list_projects` / `get_project` / `create_project` / `get_project_config` /
+`get_project_spec` / `create_task` / `update_task` / `list_tasks` / `get_task` / **`get_task_by_key`**（按编号找任务）/
 `claim_task` / `release_task` / **`get_context`**（一次取全上下文）/ `get_my_work` / `get_handoff_pack` /
 `set_plan` / `update_status` / `add_artifact` / `report_test_result` / `post_event` /
 **`list_events`**（事件流水）/ **`list_audit`**（工具调用审计）/ **`archive_task`**（归档，不是删除）/

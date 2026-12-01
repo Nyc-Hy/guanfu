@@ -34,13 +34,25 @@ else
             {
                 <a class="wb-back" href="/projects/@ProjectId">← @(Project.Name + " 的所有迭代")</a>
                 <h1>未排期</h1>
-                <p class="wb-muted">还没归到任何迭代的任务。打开任务，在「属性」页签里给它选一个迭代。</p>
+                <p class="wb-muted">还没归到任何迭代的任务。右边「归到迭代」里选一个就行；要一次全归进去，用上面那个「把这里的都归到」。</p>
             }
             else
             {
                 <a class="wb-back" href="/?tab=projects">← 项目</a>
-                <h1>@Project.Name</h1>
+                <h1>
+                    @Project.Name
+                    @if (Project.IsArchived)
+                    {
+                        <span class="wb-tag">已归档</span>
+                    }
+                </h1>
                 <p class="wb-muted">@Percent(Project.Progress) · @Project.DoneTasks/@Project.TotalTasks 完成</p>
+                @if (Project.IsArchived)
+                {
+                    <p class="wb-muted">
+                        这个项目已归档：侧栏、总览和项目列表里不再出现，agent 也不能再往里面建任务。到「设置」页签里可以恢复。
+                    </p>
+                }
             }
         </div>
         <div class="wb-form-row">
@@ -371,6 +383,18 @@ else
                         <option value="@m.Id">@m.Name（@m.DoneTasks/@m.TotalTasks）</option>
                     }
                 </select>
+                @if (UnscheduledOnly && MilestoneItems.Count > 0 && FilteredItems.Count > 0)
+                {
+                    @* agent 建的活默认落在未排期：一次把它们都归到一个迭代里，不用一条条点 *@
+                    <select class="wb-input" value="" aria-label="把这里的任务都归到某个迭代"
+                            @key='($"bulk-assign-{_assignTick}")' @onchange="AssignAllUnscheduledAsync" disabled="@Busy">
+                        <option value="">把这里的 @FilteredItems.Count 条都归到…</option>
+                        @foreach (var m in MilestoneItems)
+                        {
+                            <option value="@m.Id" disabled="@(m.AcceptedAt is not null)">@m.Name@(m.AcceptedAt is not null ? "（已验收）" : "")</option>
+                        }
+                    </select>
+                }
                 <label class="wb-label wb-check">
                     <input type="checkbox" @bind="IncludeArchived" @bind:after="ReloadFromFilterAsync" />
                     显示归档
@@ -420,7 +444,11 @@ else
                         {
                             <th>卡在哪</th>
                         }
-                        <th>状态</th>@if (Team) { <th>负责人</th> }<th>最后动静</th>
+                        @if (UnscheduledOnly)
+                        {
+                            <th class="wb-col-assign">归到迭代</th>
+                        }
+                        <th>状态</th>@if (Team) { <th>负责人</th> }<th class="wb-col-activity">最后动静</th>
                     </tr>
                     </thead>
                     <tbody>
@@ -480,9 +508,31 @@ else
                             {
                                 <td>
                                     <span class="wb-muted">@(blockedBy is null || blockedBy.BlockedBy.Count == 0 ? "—" : string.Join("、", blockedBy.BlockedBy))</span>
-                                    @if (blockedBy is { BlockDepth: > 0 })
+                                @if (blockedBy is { BlockDepth: > 0 })
+                                {
+                                    <span class="wb-chip wb-chip-warn">@blockedBy.BlockDepth 层</span>
+                                }
+                                </td>
+                            }
+                            @if (UnscheduledOnly)
+                            {
+                                <td class="wb-col-assign">
+                                    @if (MilestoneItems.Count == 0)
                                     {
-                                        <span class="wb-chip wb-chip-warn">@blockedBy.BlockDepth 层</span>
+                                        <span class="wb-muted">先建迭代版本</span>
+                                    }
+                                    else
+                                    {
+                                        @* 选完这一行就离开「未排期」，不用再点保存。没归上时靠 key 重建控件，把它拨回提示项 *@
+                                        <select class="wb-input" value="" aria-label="归到迭代"
+                                                @key="@(task.Id + "-" + _assignTick)" disabled="@Busy"
+                                                @onchange="e => AssignMilestoneFromListAsync(task, e)">
+                                            <option value="">选一个迭代…</option>
+                                            @foreach (var m in MilestoneItems)
+                                            {
+                                                <option value="@m.Id" disabled="@(m.AcceptedAt is not null)">@m.Name@(m.AcceptedAt is not null ? "（已验收）" : "")</option>
+                                            }
+                                        </select>
                                     }
                                 </td>
                             }
@@ -626,7 +676,7 @@ else
     private string PageHeading => ScopedMilestone is { } titleMilestone ? titleMilestone.Name : UnscheduledOnly ? "未排期" : Project?.Name ?? "项目";
 
     /// <summary>「新建任务」只跟着列任务的那两个页签走。</summary>
-    private bool ShowCreateButton => ActiveTab is "milestones" or "tasks";
+    private bool ShowCreateButton => (ActiveTab is "milestones" or "tasks") && Project?.IsArchived != true;
 
     /// <summary>筛选条上的迭代下拉框：值就是 URL 上的范围。</summary>
     private string ScopeValue => MilestoneScope ?? string.Empty;
@@ -726,6 +776,9 @@ else
 
     // ---- 里程碑删除确认 ----
     private Guid? _confirmDeleteMilestoneId;
+
+    /// <summary>每归一次迭代加一：让「归到迭代」的下拉重建，拨回提示项。</summary>
+    private int _assignTick;
 
     /// <summary>一次最多从库里拉多少个任务。表格翻页兜着渲染，拉取这步也得有上限。</summary>
     private const int MaxTasks = 500;
@@ -1304,6 +1357,94 @@ else
     }
 
     /// <summary>状态菜单里点一个目标状态：直接流转过去。</summary>
+    /// <summary>
+    /// 「未排期」视图里一行一个下拉：选完就走，这一行随即离开未排期。
+    /// agent 建的活默认落在未排期，以前只能一个个打开任务到「属性」页签里改。
+    /// </summary>
+    private async Task AssignMilestoneFromListAsync(TaskSummaryDto task, ChangeEventArgs args)
+    {
+        if (Busy || !Guid.TryParse(args.Value?.ToString(), out var milestoneId))
+        {
+            return;
+        }
+
+        Busy = true;
+        StateHasChanged();
+
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            await scope.ServiceProvider.GetRequiredService<IMilestoneService>().AssignTaskAsync(task.Id, milestoneId);
+            Error = null;
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, "归到迭代");
+        }
+        finally
+        {
+            // 让下拉重建一次：没归上时它才会拨回提示项，而不是停在那个没选成的迭代上
+            _assignTick++;
+            Busy = false;
+        }
+    }
+
+    /// <summary>筛选条上那个「把这里的 N 条都归到…」：对当前筛出来的未排期任务逐条归，一条不行不牵连其它的。</summary>
+    private async Task AssignAllUnscheduledAsync(ChangeEventArgs args)
+    {
+        if (Busy || !Guid.TryParse(args.Value?.ToString(), out var milestoneId))
+        {
+            return;
+        }
+
+        var targets = FilteredItems.Where(t => t.MilestoneId is null).ToList();
+        if (targets.Count == 0)
+        {
+            return;
+        }
+
+        Busy = true;
+        StateHasChanged();
+
+        var moved = 0;
+        var failures = new List<string>();
+
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var milestones = scope.ServiceProvider.GetRequiredService<IMilestoneService>();
+
+            foreach (var task in targets)
+            {
+                try
+                {
+                    await milestones.AssignTaskAsync(task.Id, milestoneId);
+                    moved++;
+                }
+                catch (Exception ex) when (ex is GuanfuException or NotFoundException)
+                {
+                    failures.Add($"「{task.Title}」：{ex.Message}");
+                }
+            }
+
+            Error = failures.Count == 0
+                ? PageError.Notice($"已把 {moved} 条任务归到「{MilestoneName(milestoneId)}」。")
+                : PageError.Simple($"归了 {moved} 条，{failures.Count} 条没归上：{string.Join("；", failures)}");
+
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, "归到迭代");
+        }
+        finally
+        {
+            _assignTick++;
+            Busy = false;
+        }
+    }
+
     private async Task FlowAsync(TaskSummaryDto task, TaskStatus target)
     {
         if (Busy || task.Status == target)

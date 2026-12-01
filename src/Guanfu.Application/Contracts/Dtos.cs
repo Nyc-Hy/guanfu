@@ -22,7 +22,10 @@ public sealed record ProjectSummaryDto(
     /// 规范化后的仓库根（绑定键）。为空表示项目还没绑仓库 ——
     /// agent 在这个仓库里干活就落不到本项目上。
     /// </summary>
-    string? RepoRoot = null);
+    string? RepoRoot = null,
+    /// <summary>归档了：从侧栏、总览、项目列表里收起来了，但什么都没删，随时能恢复。</summary>
+    bool IsArchived = false,
+    DateTimeOffset? ArchivedAt = null);
 
 public sealed record TaskSummaryDto(
     Guid Id,
@@ -50,7 +53,9 @@ public sealed record TaskSummaryDto(
     /// <summary>在项目进度里的权重。</summary>
     double Weight = 1d,
     /// <summary>还没完成的前置任务数。大于 0 表示这任务现在动不了。</summary>
-    int PendingDependencies = 0);
+    int PendingDependencies = 0,
+    /// <summary>描述（需求说明）。以前只进不出：能填、能搜到，但哪儿都不显示 —— 现在随任务一起带出来。</summary>
+    string? Description = null);
 
 /// <summary>项目配置。跟概览分开：概览是给人看的汇总，配置是给人和 agent 改的字段集合。</summary>
 public sealed record ProjectConfigDto(
@@ -81,7 +86,9 @@ public sealed record ProjectConfigDto(
     /// <summary>同时最多几个 agent 能领活（0 = 不限）。</summary>
     int MaxConcurrentAgents = 0,
     /// <summary>每个任务最多能调多少次工具（0 = 不限）。</summary>
-    int MaxToolCallsPerTask = 0);
+    int MaxToolCallsPerTask = 0,
+    /// <summary>归档了：从侧栏、总览、项目列表里收起来了，但什么都没删。</summary>
+    bool IsArchived = false);
 
 public sealed record StatusEventDto(
     Guid Id,

@@ -55,8 +55,10 @@ public static class GuanfuApi
         });
 
         // ---- 项目 ----
-        api.MapGet("/projects", async (IProjectService projects, CancellationToken ct) =>
-            Results.Ok(await projects.ListAsync(ct)));
+        // 归档了的项目默认不列；?includeArchived=true 才带上（「已归档的项目」那一页要靠它找回它们）
+        api.MapGet("/projects", async (
+            IProjectService projects, CancellationToken ct, bool? includeArchived = false) =>
+            Results.Ok(await projects.ListAsync(ct, null, includeArchived ?? false)));
 
         api.MapPost("/projects", async (IProjectService projects, CreateProjectRequest request, CancellationToken ct) =>
         {
@@ -130,7 +132,7 @@ public static class GuanfuApi
             return Results.Created($"/api/tasks/{task.Id}", task);
         });
 
-        // 改类型。编号不变 —— 编号已经被引用了，不能说变就变。
+        // 改类型 / 标题 / 描述。编号不变 —— 编号已经被引用了，不能说变就变。
         api.MapPatch("/tasks/{taskId:guid}", async (
             Guid taskId, UpdateTaskRequest request, ITaskService tasks, CancellationToken ct) =>
         {
@@ -148,6 +150,15 @@ public static class GuanfuApi
             if (!string.IsNullOrWhiteSpace(request.Type) && TaskTypes.TryParse(request.Type, out var type))
             {
                 updated = await tasks.SetTypeAsync(taskId, type, ct);
+            }
+
+            if (request.Title is not null || request.Description is not null)
+            {
+                var source = Enum.TryParse<TaskEventSource>(request.Source, ignoreCase: true, out var parsedSource)
+                    ? parsedSource
+                    : TaskEventSource.Human;
+
+                updated = await tasks.UpdateDetailsAsync(taskId, request.Title, request.Description, request.Actor, source, ct);
             }
 
             return Results.Ok(updated);
@@ -591,6 +602,13 @@ public static class GuanfuApi
                 request.AgentCommand,
                 request.NotificationWebhookUrl, request.NotificationFormat, ct,
                 request.MaxConcurrentAgents, request.MaxToolCallsPerTask)));
+
+        // 归档 / 取消归档项目。归档不是删除 —— 项目从侧栏、总览和列表里收起来，随时能恢复。
+        // 要人工凭证：把一个项目从所有人眼前收起来是人的决定；agent 没有这个工具，
+        // REST 这条路也不留给它。
+        api.MapPost("/projects/{projectId:guid}/archive", async (
+            Guid projectId, ArchiveProjectRequest request, IProjectService projects, CancellationToken ct) =>
+            Results.Ok(await projects.SetArchivedAsync(projectId, request.Archived, ct)));
 
         // ---- 项目级规约 ----
         // 读：agent 也要读（跟 MCP 工具同一条信息），所以开放。
@@ -1206,7 +1224,19 @@ public sealed record CreateTaskRequest(
     string? Type = null, string? Key = null);
 
 /// <summary>改任务。Type 传了才改。</summary>
-public sealed record UpdateTaskRequest(string? Type = null);
+/// <summary>
+/// 改任务。三样都是可选的，传了的才改：类型（编号不变）、标题（不能是空的）、描述（空字符串 = 清空）。
+/// Actor / Source 记在流水上，不给就记成人工操作。
+/// </summary>
+public sealed record UpdateTaskRequest(
+    string? Type = null,
+    string? Title = null,
+    string? Description = null,
+    string? Actor = null,
+    string? Source = null);
+
+/// <summary>归档 / 取消归档项目。Archived 不给就当归档。</summary>
+public sealed record ArchiveProjectRequest(bool Archived = true);
 public sealed record ChangeStatusRequest(string Status, string? Note, string? Actor, string? Source);
 /// <summary>领任务。</summary>
 /// <summary>签发一把凭证。</summary>
