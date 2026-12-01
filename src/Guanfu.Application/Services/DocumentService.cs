@@ -78,6 +78,24 @@ public interface IDocumentService
     /// <summary>直接挂在某个项目上的文档（不分迭代的那一类）。</summary>
     Task<IReadOnlyList<DocumentDto>> ListForProjectAsync(Guid projectId, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// 给 agent 用的「列文档」：按归属筛（任务 / 迭代版本 / 项目，不给就列全部看得见的），
+    /// 按文件名筛，有上限。拆任务之前 agent 靠它拿到迭代版本上的需求文档 ——
+    /// 那时候任务还不存在，取任务上下文那条路走不通。
+    /// </summary>
+    /// <param name="owner">挂在谁身上；null（或什么都不填）= 不限。给了两个说不清才拒。</param>
+    /// <param name="keyword">文件名包含（不分大小写）；空 = 不限。</param>
+    /// <param name="limit">最多列几篇（1 ~ <see cref="MaxListCount"/>）。</param>
+    /// <param name="allowedProjectIds">
+    /// 只列这些项目里的文档（凭证的项目范围）；null 或空 = 不限。
+    /// </param>
+    Task<IReadOnlyList<DocumentDto>> ListDocumentsAsync(
+        DocumentOwner? owner,
+        string? keyword,
+        int limit,
+        IReadOnlyList<Guid>? allowedProjectIds,
+        CancellationToken cancellationToken = default);
+
     Task<DocumentDto?> GetAsync(Guid documentId, CancellationToken cancellationToken = default);
 
     Task<ParsedDocDto> ParseAsync(Guid documentId, bool force = false, CancellationToken cancellationToken = default);
@@ -394,6 +412,69 @@ public sealed class DocumentService(
 
     public async Task<IReadOnlyList<DocumentDto>> ListAsync(Guid taskId, CancellationToken cancellationToken = default)
         => await ListOwnedByAsync(d => d.TaskId == taskId, cancellationToken);
+
+    /// <summary>「列文档」一次最多列几篇 —— 列表接口必须有上限（AGENTS.md 规矩 31）。</summary>
+    public const int MaxListCount = 500;
+
+    public async Task<IReadOnlyList<DocumentDto>> ListDocumentsAsync(
+        DocumentOwner? owner,
+        string? keyword,
+        int limit,
+        IReadOnlyList<Guid>? allowedProjectIds,
+        CancellationToken cancellationToken = default)
+    {
+        if (limit is < 1 or > MaxListCount)
+        {
+            throw new GuanfuException($"limit 必须在 1~{MaxListCount} 之间，收到 {limit}。");
+        }
+
+        // 列文档不要求挂在谁身上：什么都不给就是不限；给了两个说不清才拒
+        var target = owner is { IsValid: true } ? owner : null;
+
+        if (owner is { IsValid: false, Id: not null })
+        {
+            throw new GuanfuException(
+                "文档得挂在任务、迭代版本或项目三者之一上：taskId / milestoneId / projectId 恰好给一个。");
+        }
+
+        var query = VisibleDocuments().AsNoTracking();
+
+        if (target is { } owned)
+        {
+            query = owned.TaskId is { } taskId ? query.Where(d => d.TaskId == taskId)
+                : owned.MilestoneId is { } milestoneId ? query.Where(d => d.MilestoneId == milestoneId)
+                : query.Where(d => d.ProjectId == owned.ProjectId);
+        }
+        else if (allowedProjectIds is { Count: > 0 })
+        {
+            // 凭证只授权了几个项目：三层的归属都要按**实际所属的项目**滤 ——
+            // 挂在任务 / 迭代上的文档，项目要从它们的主人那里问出来
+            query = query.Where(d =>
+                (d.ProjectId != null && allowedProjectIds.Contains(d.ProjectId.Value))
+                || (d.MilestoneId != null && db.Milestones.Any(m =>
+                    m.Id == d.MilestoneId && allowedProjectIds.Contains(m.ProjectId)))
+                || (d.TaskId != null && db.Tasks.Any(t =>
+                    t.Id == d.TaskId && allowedProjectIds.Contains(t.ProjectId))));
+        }
+
+        if (!string.IsNullOrWhiteSpace(keyword))
+        {
+            // 两边都转小写再比（与任务搜索同一个写法）：数据库里的「包含」是区分大小写的，
+            // agent 搜 prd 得找得到 PRD-架构.md
+            var name = keyword.Trim().ToLowerInvariant();
+            query = query.Where(d => d.FileName.ToLower().Contains(name));
+        }
+
+        // 直接挂在项目上的排最前，其次迭代版本上的，最后任务自己的 —— 越共用越靠前；
+        // 同一层里新传的在前（找「刚放上去的需求文档」不用翻到底）
+        var documents = await query
+            .OrderBy(d => d.ProjectId != null ? 0 : d.MilestoneId != null ? 1 : 2)
+            .ThenByDescending(d => d.UploadedAt)
+            .Take(limit)
+            .ToListAsync(cancellationToken);
+
+        return documents.Select(TaskService.ToDocumentDto).ToList();
+    }
 
     public Task<IReadOnlyList<DocumentDto>> ListForMilestoneAsync(Guid milestoneId, CancellationToken cancellationToken = default)
         => ListOwnedByAsync(d => d.MilestoneId == milestoneId, cancellationToken);

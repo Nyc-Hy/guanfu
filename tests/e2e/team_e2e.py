@@ -115,6 +115,10 @@ def main() -> int:
                 expect(agent.call(tool, payload).get("ok") is False, f"{tool} 拒绝甲凭证访问乙项目")
             expect(agent.call("doc_get_text", {"documentId": milestone_doc["id"]}).get("ok") is False,
                    "doc_get_text 拒绝甲凭证访问挂在乙项目迭代版本上的文档")
+            # 不限定归属的「列全部」也受凭证的项目范围约束：乙项目的文档（挂任务的、挂迭代的）都不该出现
+            listed_names = [item["fileName"] for item in agent.call("doc_list", {}).get("documents", [])]
+            expect("乙的文档.md" not in listed_names and "乙的迭代文档.md" not in listed_names,
+                   "doc_list 不限定归属时也受凭证的项目范围约束")
             expect(multi_agent.call("guanfu_list_tasks", {}).get("ok") is False,
                    "多项目凭证查询任务时须选项目")
             before = agent.call("guanfu_list_tasks", {})

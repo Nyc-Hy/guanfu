@@ -856,6 +856,17 @@ def main() -> int:
     expect(any(d.get("fileName") == "12月需求.md" for d in search_hits.get("documents", [])),
            "搜索能搜到挂在迭代版本上的文档")
 
+    # 拆任务之前任务还不存在：agent 得有一条不靠任务就能列出文档的路
+    by_milestone = mcp.call("doc_list", {"milestoneId": milestone_id})
+    expect(by_milestone.get("ok") and [d.get("fileName") for d in by_milestone.get("documents", [])] == ["12月需求.md"],
+           "doc_list 能按迭代版本列出拆任务前放上去的需求文档")
+    by_name = mcp.call("doc_list", {"keyword": "总览"})
+    expect(by_name.get("ok") and [d.get("fileName") for d in by_name.get("documents", [])] == ["项目总览.md"],
+           "doc_list 不限定归属、按文件名筛时找得到挂在项目上的文档")
+    bad_list = mcp.call("doc_list", {"taskId": task_id, "projectId": project_id})
+    expect(not bad_list.get("ok") and "恰好" in str(bad_list.get("error")),
+           "doc_list 归属给了两个应报错并说明怎么给")
+
     section("结果")
     if FAILURES:
         print(f"❌ 失败 {len(FAILURES)} 项:")
