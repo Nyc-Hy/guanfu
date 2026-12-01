@@ -769,7 +769,8 @@ dotnet run --project src/Guanfu.Web          # 起服务（UI + REST + /mcp）�
 ```
 
 CI 分两条：`verify.yml` 在 ubuntu 上每次推送与 PR 都跑 `verify.sh`（编译 → 单测 → 端到端）；
-`ci.yml` 在 macOS 上跑编译与单测，在 Windows 上连端到端一起跑（编译 → 单测 → 端到端）。
+`ci.yml` 在 macOS 和 Windows 上都是编译 → 单测 → 端到端（macOS 2026-12-01 起也跑端到端 ——
+它自带的 bash 3.2 上 `run.sh` 的坑只在它上面出现，以前 macOS 不跑所以没人撞）。
 SDK 由根目录的 `global.json` 钉在 8.0 这一代 —— 本机装了更新的 SDK 也会选 8.0，与 CI 一致。
 仓库里没有 `.dotnet/` 时脚本会退回用 PATH 上的 dotnet —— **别把 SDK 重新塞回仓库**。
 
