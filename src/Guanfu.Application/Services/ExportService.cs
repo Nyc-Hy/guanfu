@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Guanfu.Application.Contracts;
 using Guanfu.Domain;
@@ -214,7 +215,7 @@ public sealed class ExportService(
 
         return format.ToLowerInvariant() switch
         {
-            "json" => GuanfuJson.Serialize(target),
+            "json" => ToReviewJson(target),
             _ => ToReviewMarkdown(target)
         };
     }
@@ -283,6 +284,13 @@ public sealed class ExportService(
         return sb.ToString();
     }
 
+    private static string ToReviewJson(ReviewRoundDto round)
+    {
+        var document = JsonSerializer.SerializeToNode(round, GuanfuJson.Options)!.AsObject();
+        document["reportFindings"] = JsonSerializer.SerializeToNode(ReviewReportFinding.Collect(round), GuanfuJson.Options);
+        return GuanfuJson.Serialize(document);
+    }
+
     private static string ToReviewMarkdown(ReviewRoundDto round)
     {
         var sb = new StringBuilder();
@@ -309,6 +317,38 @@ public sealed class ExportService(
             sb.AppendLine();
             sb.AppendLine(round.Summary);
             sb.AppendLine();
+        }
+
+        var findings = ReviewReportFinding.Collect(round);
+        if (findings.Count > 0)
+        {
+            sb.AppendLine("## 评审发现项");
+            sb.AppendLine();
+            sb.AppendLine(ReviewReportFinding.Summary(findings));
+            sb.AppendLine();
+            sb.AppendLine("| 编号 | 分类 | 等级 | 状态 | 问题 | 位置 | 说明 | 报告证据 | 报告复验 |");
+            sb.AppendLine("|---|---|---|---|---|---|---|---|---|");
+            foreach (var finding in findings)
+            {
+                string?[] cells =
+                [
+                    finding.Key, finding.CategoryLabel, finding.SeverityLabel, finding.StatusLabel, finding.Title,
+                    finding.Location, finding.Description, finding.OriginalEvidence?.Evidence, finding.OriginalEvidence?.Verification
+                ];
+                sb.AppendLine($"| {string.Join(" | ", cells.Select(EscapeFindingCell))} |");
+            }
+            sb.AppendLine();
+
+            foreach (var finding in findings.Where(f => f.Decisions.Count > 0))
+            {
+                sb.AppendLine($"### 裁决记录 · {EscapeFindingCell(finding.Key)}");
+                sb.AppendLine();
+                foreach (var decision in finding.Decisions)
+                {
+                    sb.AppendLine($"- {EscapeFindingCell(decision.ToDisplayText())}");
+                }
+                sb.AppendLine();
+            }
         }
 
         sb.AppendLine("## 维度结论");
@@ -344,6 +384,19 @@ public sealed class ExportService(
 
         return sb.ToString();
     }
+
+    private static string EscapeFindingCell(string? text) =>
+        EscapeCell(text?
+            .Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("&", "&amp;", StringComparison.Ordinal)
+            .Replace("<", "&lt;", StringComparison.Ordinal)
+            .Replace(">", "&gt;", StringComparison.Ordinal)
+            .Replace("[", "\\[", StringComparison.Ordinal)
+            .Replace("]", "\\]", StringComparison.Ordinal)
+            .Replace("`", "\\`", StringComparison.Ordinal)
+            .Replace("*", "\\*", StringComparison.Ordinal)
+            .Replace("_", "\\_", StringComparison.Ordinal)
+            .Replace("\r", " ", StringComparison.Ordinal));
 
     private static string EscapeCell(string? text)
     {

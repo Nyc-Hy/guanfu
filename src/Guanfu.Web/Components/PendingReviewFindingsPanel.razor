@@ -1,0 +1,84 @@
+@inject IServiceScopeFactory ScopeFactory
+
+<section class="wb-panel">
+    <div class="wb-card-head">
+        <h3>待裁决或复核的发现项</h3>
+        <button class="wb-btn" disabled="@Loading" @onclick="() => LoadAsync(Page)">刷新</button>
+    </div>
+    <ErrorNotice Error="Error" />
+    @if (Loading)
+    {
+        <p class="wb-muted">正在加载…</p>
+    }
+    else if (Rows.Count == 0 && Error is null)
+    {
+        <p class="wb-muted">当前页没有待处理的发现项。</p>
+    }
+    else if (Rows.Count > 0)
+    {
+        <div class="wb-table-scroll">
+            <table class="wb-table">
+                <thead><tr><th>任务</th><th>轮次</th><th>编号</th><th class="wb-col-finding">发现</th><th>等级</th><th>状态</th></tr></thead>
+                <tbody>
+                    @foreach (var row in Rows)
+                    {
+                        @foreach (var item in row.Ledger.Items)
+                        {
+                            <tr>
+                                <td><a href="/tasks/@row.TaskId?tab=review" title="@row.TaskTitle">@row.TaskKey</a></td>
+                                <td>@row.Round</td>
+                                <td><a href="/tasks/@row.TaskId?tab=review#@UiText.ReviewFindingAnchor(row.Round, item.Finding.Key)">@item.Finding.Key</a></td>
+                                <td>@item.Finding.Title</td>
+                                <td>@(row.Ledger.Taxonomy.Severities.First(o => o.Key == item.Finding.Severity).Label)</td>
+                                <td>@(row.Ledger.Taxonomy.Statuses.First(o => o.Key == item.Status).Label)</td>
+                            </tr>
+                        }
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+    @if (Page > 0 || HasNext)
+    {
+        <div class="wb-form-row wb-mt-3">
+            <button class="wb-btn" disabled="@(Loading || Page == 0)" @onclick="() => LoadAsync(Page - 1)">上一页</button>
+            <button class="wb-btn" disabled="@(Loading || !HasNext)" @onclick="() => LoadAsync(Page + 1)">下一页</button>
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter] public Guid MilestoneId { get; set; }
+
+    private const int PageSize = 10;
+    private IReadOnlyList<PendingReviewFindings> Rows { get; set; } = [];
+    private int Page { get; set; }
+    private bool HasNext { get; set; }
+    private bool Loading { get; set; }
+    private PageError? Error { get; set; }
+
+    protected override Task OnInitializedAsync() => LoadAsync(0);
+
+    private async Task LoadAsync(int page)
+    {
+        Loading = true;
+        Error = null;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var rows = await scope.ServiceProvider.GetRequiredService<IReviewService>()
+                .ListPendingFindingsAsync(MilestoneId, page * PageSize, PageSize + 1);
+            Rows = rows.Take(PageSize).ToList();
+            Page = page;
+            HasNext = rows.Count > PageSize;
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, "加载待裁决发现项");
+        }
+        finally
+        {
+            Loading = false;
+        }
+    }
+}

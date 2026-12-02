@@ -68,7 +68,9 @@ public interface IProjectService
         /// <summary>
         /// 每个任务最多能调多少次工具（0 = 不限）。
         /// </summary>
-        int? maxToolCallsPerTask = null);
+        int? maxToolCallsPerTask = null,
+        ReviewFindingTaxonomy? reviewFindingTaxonomy = null,
+        ReleaseScriptTaxonomy? releaseScriptTaxonomy = null);
 }
 
 public sealed class ProjectService(
@@ -402,8 +404,12 @@ public sealed class ProjectService(
         string? notificationFormat = null,
         CancellationToken cancellationToken = default,
         int? maxConcurrentAgents = null,
-        int? maxToolCallsPerTask = null)
+        int? maxToolCallsPerTask = null,
+        ReviewFindingTaxonomy? reviewFindingTaxonomy = null,
+        ReleaseScriptTaxonomy? releaseScriptTaxonomy = null)
     {
+        reviewFindingTaxonomy?.Validate();
+        releaseScriptTaxonomy?.Validate();
         var project = await db.Projects.FirstOrDefaultAsync(p => p.Id == id, cancellationToken)
                       ?? throw new NotFoundException("项目", id);
 
@@ -478,6 +484,15 @@ public sealed class ProjectService(
             project.MaxToolCallsPerTask = Math.Max(0, maxToolCallsPerTask.Value);
         }
 
+        if (reviewFindingTaxonomy is not null)
+        {
+            project.ReviewFindingTaxonomyJson = GuanfuJson.Serialize(reviewFindingTaxonomy);
+        }
+        if (releaseScriptTaxonomy is not null)
+        {
+            project.ReleaseScriptTaxonomyJson = GuanfuJson.Serialize(releaseScriptTaxonomy);
+        }
+
         project.UpdatedAt = clock.UtcNow;
         await db.SaveChangesAsync(cancellationToken);
 
@@ -533,7 +548,9 @@ public sealed class ProjectService(
         repoWarning,
         project.MaxConcurrentAgents,
         project.MaxToolCallsPerTask,
-        project.IsArchived);
+        project.IsArchived,
+        ReviewFindingTaxonomy.Read(project.ReviewFindingTaxonomyJson),
+        ReleaseScriptTaxonomy.Read(project.ReleaseScriptTaxonomyJson));
 
     /// <summary>算项目卡片。任务是只取了统计列的窄行（<see cref="ISummaryTask"/>）。</summary>
     private ProjectSummaryDto BuildSummary<T>(Project project, IReadOnlyList<T> tasks)

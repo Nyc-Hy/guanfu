@@ -43,6 +43,74 @@ public class ReviewGateTests
         }
     }
 
+    [Fact]
+    public async Task 二十项发现可重导且保留裁决并在末项复核后只结轮一次()
+    {
+        var (host, projectId, taskId) = await SetupAsync();
+        using var scope = host;
+        var milestone = await host.Milestones.CreateAsync(projectId, "评审验收");
+        await host.Milestones.AssignTaskAsync(taskId, milestone.Id);
+        var taxonomy = new ReviewFindingTaxonomy([new("major", "重要")],
+            [new("unread", "待看"), new("fixed", "待复核"), new("closed", "已关闭", true)], "unread");
+        await host.Projects.UpdateConfigAsync(projectId, reviewFindingTaxonomy: taxonomy);
+        await MoveToReviewAsync(host, taskId);
+        var round = await host.Reviews.StartAsync(taskId);
+        var findings = Enumerable.Range(1, 20)
+            .Select(n => new ReviewFindingInput($"F-{n:00}", "major", $"发现 {n}", "来自外部报告", "Sample.cs", n))
+            .ToList();
+
+        await host.Reviews.ImportFindingsAsync(taskId, round.Round, findings.Take(12).ToList());
+        for (var n = 0; n < 8; n++)
+        {
+            await host.Reviews.DecideFindingAsync(taskId, round.Round, findings[n].Key, "closed", "已处置");
+        }
+
+        // 同轮固定使用首次导入时的配置，项目调整后重导仍能延续原来的裁决口径。
+        await host.Projects.UpdateConfigAsync(projectId, reviewFindingTaxonomy: ReviewFindingTaxonomy.Default);
+        var imported = await host.Reviews.ImportFindingsAsync(taskId, round.Round, findings);
+        var items = imported.FindingLedger!.Items;
+        Assert.Equal(20, items.Count);
+        Assert.Equal(8, items.Count(i => i.Decisions.Count == 1 && i.Status == "closed"));
+        Assert.Equal(12, Assert.Single(await host.Reviews.ListPendingFindingsAsync(milestone.Id)).Ledger.Items.Count);
+
+        await PassAllAsync(host, taskId);
+        Assert.Null((await host.Reviews.GetCurrentAsync(taskId))!.FinishedAt);
+        await Assert.ThrowsAsync<ReviewGateException>(() => host.Tasks.ChangeStatusAsync(taskId, TaskStatus.Done));
+        await Assert.ThrowsAsync<GuanfuException>(() => host.Reviews.StartAsync(taskId));
+
+        for (var n = 8; n < 19; n++)
+        {
+            await host.Reviews.DecideFindingAsync(taskId, round.Round, findings[n].Key, "closed", "已处置");
+        }
+        var last = findings[^1].Key;
+        await host.Reviews.DecideFindingAsync(taskId, round.Round, last, "fixed", "已修复", "abc123",
+            "reviewer", expectedDecisionCount: 0);
+        Assert.Null((await host.Reviews.GetCurrentAsync(taskId))!.FinishedAt);
+        await Assert.ThrowsAsync<GuanfuException>(() => host.Reviews.DecideFindingAsync(
+            taskId, round.Round, last, "closed", "旧版本的请求", expectedDecisionCount: 0));
+
+        var closed = await host.Reviews.DecideFindingAsync(taskId, round.Round, last, "closed", "已复核",
+            "abc123", "reviewer", expectedDecisionCount: 1);
+        await host.Reviews.DecideFindingAsync(taskId, round.Round, last, "closed", "已复核", "abc123", "reviewer",
+            expectedDecisionCount: 1);
+        var retried = await host.Reviews.ImportFindingsAsync(taskId, round.Round, findings);
+
+        Assert.NotNull(closed.FinishedAt);
+        Assert.Equal(closed.FinishedAt, retried.FinishedAt);
+        Assert.Equal("Passed", retried.Verdict);
+        Assert.Collection(retried.FindingLedger!.Items[^1].Decisions,
+            d => Assert.Equal("fixed", d.Status),
+            d =>
+            {
+                Assert.Equal("reviewer", d.DecidedBy);
+                Assert.Equal("abc123", d.CommitHash);
+                Assert.Equal("已复核", d.Reason);
+            });
+        Assert.Equal(1, await host.Db.StatusEvents.CountAsync(e => e.EventType == TaskEventTypes.ReviewRoundClosed));
+        Assert.Empty(await host.Reviews.ListPendingFindingsAsync(milestone.Id));
+        await host.Tasks.ChangeStatusAsync(taskId, TaskStatus.Done);
+    }
+
     // ---- 17. 评审包里的任务摘要字段要全 ----
 
     [Fact]

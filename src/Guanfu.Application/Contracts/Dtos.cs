@@ -88,7 +88,9 @@ public sealed record ProjectConfigDto(
     /// <summary>每个任务最多能调多少次工具（0 = 不限）。</summary>
     int MaxToolCallsPerTask = 0,
     /// <summary>归档了：从侧栏、总览、项目列表里收起来了，但什么都没删。</summary>
-    bool IsArchived = false);
+    bool IsArchived = false,
+    ReviewFindingTaxonomy? ReviewFindingTaxonomy = null,
+    ReleaseScriptTaxonomy? ReleaseScriptTaxonomy = null);
 
 public sealed record StatusEventDto(
     Guid Id,
@@ -172,6 +174,9 @@ public sealed record ArtifactRevisionDto(
 ///
 /// <see cref="ItemId"/> 是条目 id（文档 id 或产物 id），
 /// <see cref="Kind"/> 区分它是文档还是产物（"document" / "artifact"）。
+/// 任务自己的东西带 <see cref="TaskKey"/>；直接挂在迭代版本上的文档没有任务，
+/// <see cref="TaskKey"/> 是「—」，改带 <see cref="MilestoneName"/>。两者怎么说法走
+/// <see cref="UiText.DeliverySource"/>。
 /// </summary>
 public sealed record DeliveryCandidateDto(
     Guid ItemId,
@@ -184,14 +189,16 @@ public sealed record DeliveryCandidateDto(
     string TaskTitle,
     bool HasContent,
     bool IsSql = false,
-    int? ArtifactVersion = null);
+    int? ArtifactVersion = null,
+    string? MilestoneName = null);
 
 /// <summary>一个迭代版本下能打包的东西（候选项 + 已打过的包）。</summary>
 public sealed record DeliveryCandidatesDto(
     Guid MilestoneId,
     string MilestoneName,
     string ProjectName,
-    IReadOnlyList<DeliveryCandidateDto> Candidates);
+    IReadOnlyList<DeliveryCandidateDto> Candidates,
+    ReleaseScriptTaxonomy? ScriptTaxonomy = null);
 
 /// <summary>一次交付打包的分享链接。明文只在签发那一次出现。</summary>
 public sealed record DeliveryShareDto(
@@ -218,7 +225,11 @@ public sealed record DeliveryPackageDto(
     /// <summary>分享链接被撤销的时刻。非空 = 链接已作废。</summary>
     DateTimeOffset? ShareRevokedAt = null);
 
-/// <summary>清单里的一条。</summary>
+/// <summary>
+/// 清单里的一条。<see cref="TaskKey"/> / <see cref="TaskTitle"/> 是它来自哪个活；
+/// 直接挂在迭代版本上的文档不属于哪个活，这两格是「—」，改带 <see cref="MilestoneName"/>。
+/// 这条记录会整份存进库里的 JSON，新字段只能往后加、带默认值 —— 老包读出来没有它。
+/// </summary>
 public sealed record DeliveryPackageItemDto(
     string Kind,
     string Title,
@@ -227,7 +238,9 @@ public sealed record DeliveryPackageItemDto(
     string TaskTitle,
     long SizeBytes,
     int? ArtifactVersion = null,
-    string? Sha256 = null);
+    string? Sha256 = null,
+    string? MilestoneName = null,
+    string? ScriptCategory = null);
 
 public sealed record PlanDto(
     Guid Id,
@@ -425,7 +438,8 @@ public sealed record ReviewRoundDto(
     int PendingCount = 0,
     /// <summary>不通过的维度数。</summary>
     int FailedCount = 0,
-    ReviewEvidenceSnapshot? ReportEvidence = null);
+    ReviewEvidenceSnapshot? ReportEvidence = null,
+    ReviewFindingLedger? FindingLedger = null);
 
 /// <summary>评审维度的定义（检查清单）。</summary>
 public sealed record ReviewDimensionDto(

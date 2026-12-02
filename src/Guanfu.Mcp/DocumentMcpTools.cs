@@ -48,11 +48,22 @@ public sealed record DocTextToolResult(
     string? Error = null);
 
 /// <summary>
+/// 「列文档」的结果。ok=false 时 error 给出原因（归属给得不对、上限越界），不抛异常。
+/// </summary>
+public sealed record DocListToolResult(
+    bool Ok,
+    IReadOnlyList<DocumentDto>? Documents,
+    string? Error = null);
+
+/// <summary>
 /// 文档解读 MCP 工具。核心价值是把「删除线」和「修订（补丁）」这类语义还原出来，
 /// 让 agent 知道哪些内容已被废弃、谁在什么时候改了什么。
 /// </summary>
 [McpServerToolType]
-public sealed class DocumentMcpTools(IDocumentService docs, ILocalFileAccess? localFiles = null)
+public sealed class DocumentMcpTools(
+    IDocumentService docs,
+    ILocalFileAccess? localFiles = null,
+    IAgentSessionAccessor? sessions = null)
 {
     /// <summary>一次批量上传的文件数上限（按内容传的和按本地路径传的合起来算）。</summary>
     private const int MaxBatchDocuments = 50;
@@ -280,6 +291,50 @@ public sealed class DocumentMcpTools(IDocumentService docs, ILocalFileAccess? lo
         string query,
         CancellationToken cancellationToken = default)
         => await docs.SearchAsync(documentId, query, cancellationToken);
+
+    /// <summary>「列文档」默认最多列几篇。</summary>
+    private const int DefaultListCount = 100;
+
+    [McpServerTool(Name = "doc_list")]
+    [Description(
+        "列出文档（文件名、大小、类别、挂在谁身上、什么时候传的）。挂在谁身上三选一：" +
+        "taskId（任务）/ milestoneId（迭代版本）/ projectId（项目）；都不给就列当前看得见的全部。" +
+        "**拆任务之前先用它**：需求文档多半挂在迭代版本上（先有迭代再有任务），那时候任务还不存在，" +
+        "取任务上下文那条路走不通 —— 先 doc_list 拿到清单，再用 doc_parse / doc_get_text 读。" +
+        "keyword 按文件名筛（不分大小写）；limit 是上限（默认 100，最多 500）。" +
+        "直接挂在项目上的排最前，其次挂在迭代版本上的，最后任务自己的；同一层里新传的在前。" +
+        "返回 ok=true 与清单；归属给得不对（比如给了两个）或上限越界时 ok=false，error 说明怎么改。" +
+        "一篇都没有时清单是空的，不是失败。")]
+    public async Task<DocListToolResult> ListAsync(
+        Guid? taskId = null,
+        Guid? milestoneId = null,
+        Guid? projectId = null,
+        string? keyword = null,
+        int limit = DefaultListCount,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            // 凭证只授权了几个项目时，不限归属的「列全部」要收窄到这些项目 ——
+            // 与 guanfu_list_projects 同一个口径；授权了全部（或单人形态没有凭证）就是 null
+            var credential = sessions?.CurrentCredential;
+            var allowed = credential is { ProjectScope.Count: > 0 } ? credential.ProjectScope : null;
+
+            var documents = await docs.ListDocumentsAsync(
+                new DocumentOwner(taskId, milestoneId, projectId),
+                keyword,
+                limit,
+                allowed,
+                cancellationToken);
+
+            return new DocListToolResult(true, documents);
+        }
+        catch (Exception ex)
+        {
+            // 不抛异常：MCP 会把异常吞成一句泛化信息，agent 就看不到「归属该怎么给」了
+            return new DocListToolResult(false, null, ex.Message);
+        }
+    }
 
     [McpServerTool(Name = "doc_list_formats")]
     [Description("列出支持的文档格式，以及各格式是否支持删除线 / 修订还原")]

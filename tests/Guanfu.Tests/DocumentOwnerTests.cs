@@ -7,6 +7,7 @@ using Guanfu.Application.Services;
 using Guanfu.Domain;
 using Guanfu.Documents;
 using Guanfu.Infrastructure;
+using Guanfu.Mcp;
 
 namespace Guanfu.Tests;
 
@@ -282,6 +283,218 @@ public sealed class DocumentOwnerTests : IDisposable
             new DocumentSearchScope([], IncludeShared: true), "续期");
 
         Assert.Equal(["迭代的续期.md"], Names(result.Hits.Select(h => h.Document).ToList()));
+    }
+
+    // ── 给 agent 列出来（doc_list） ────────────────────────────────────
+
+    /// <summary>
+    /// 拆任务之前，迭代上可能一篇文档都还没被任何任务「带出去」过 ——
+    /// agent 得有一条不靠任务就能列出文档的路。
+    /// </summary>
+    [Fact]
+    public async Task 不限定归属时三层都列出来_项目在前迭代其次任务最后_同层新的在前()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("P");
+        var milestone = await host.Milestones.CreateAsync(project.Id, "12月版本");
+        var task = await host.Tasks.CreateAsync(project.Id, "一");
+        var documents = NewService(host);
+
+        await UploadAsync(documents, DocumentOwner.OfTask(task.Id), "任务的老文档.md", "# 老");
+        host.Clock.Advance(TimeSpan.FromMinutes(1));
+        await UploadAsync(documents, DocumentOwner.OfMilestone(milestone.Id), "迭代的老文档.md", "# 老");
+        host.Clock.Advance(TimeSpan.FromMinutes(1));
+        await UploadAsync(documents, DocumentOwner.OfMilestone(milestone.Id), "迭代的新文档.md", "# 新");
+        host.Clock.Advance(TimeSpan.FromMinutes(1));
+        await UploadAsync(documents, DocumentOwner.OfProject(project.Id), "项目文档.md", "# 项目");
+
+        var listed = await documents.ListDocumentsAsync(null, null, 100, null);
+
+        Assert.Equal(
+            ["项目文档.md", "迭代的新文档.md", "迭代的老文档.md", "任务的老文档.md"],
+            Names(listed));
+    }
+
+    [Fact]
+    public async Task 按归属列_任务_迭代_项目各列各的()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("P");
+        var milestone = await host.Milestones.CreateAsync(project.Id, "12月版本");
+        var task = await host.Tasks.CreateAsync(project.Id, "一");
+        var documents = NewService(host);
+        await UploadAsync(documents, DocumentOwner.OfTask(task.Id), "任务的.md", "# 任务");
+        await UploadAsync(documents, DocumentOwner.OfMilestone(milestone.Id), "迭代的.md", "# 迭代");
+        await UploadAsync(documents, DocumentOwner.OfProject(project.Id), "项目的.md", "# 项目");
+
+        Assert.Equal(["迭代的.md"], Names(await documents.ListDocumentsAsync(
+            DocumentOwner.OfMilestone(milestone.Id), null, 100, null)));
+        Assert.Equal(["项目的.md"], Names(await documents.ListDocumentsAsync(
+            DocumentOwner.OfProject(project.Id), null, 100, null)));
+        Assert.Equal(["任务的.md"], Names(await documents.ListDocumentsAsync(
+            DocumentOwner.OfTask(task.Id), null, 100, null)));
+
+        // 这个迭代上一篇都没有：空的清单，不是报错
+        var other = await host.Milestones.CreateAsync(project.Id, "1月版本");
+        Assert.Empty(await documents.ListDocumentsAsync(DocumentOwner.OfMilestone(other.Id), null, 100, null));
+    }
+
+    [Fact]
+    public async Task 按文件名筛_不分大小写()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("P");
+        var documents = NewService(host);
+        await UploadAsync(documents, DocumentOwner.OfProject(project.Id), "十二月需求.md", "# 需求");
+        await UploadAsync(documents, DocumentOwner.OfProject(project.Id), "PRD-架构.md", "# 架构");
+
+        Assert.Equal(["十二月需求.md"], Names(await documents.ListDocumentsAsync(null, "需求", 100, null)));
+        Assert.Equal(["PRD-架构.md"], Names(await documents.ListDocumentsAsync(null, "prd", 100, null)));
+        Assert.Empty(await documents.ListDocumentsAsync(null, "没有这个词", 100, null));
+    }
+
+    [Fact]
+    public async Task 列文档有上限_越界报错()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("P");
+        var documents = NewService(host);
+        await UploadAsync(documents, DocumentOwner.OfProject(project.Id), "一.md", "# 一");
+        await UploadAsync(documents, DocumentOwner.OfProject(project.Id), "二.md", "# 二");
+
+        Assert.Single(await documents.ListDocumentsAsync(null, null, 1, null));
+        await Assert.ThrowsAsync<GuanfuException>(
+            () => documents.ListDocumentsAsync(null, null, 0, null));
+        await Assert.ThrowsAsync<GuanfuException>(
+            () => documents.ListDocumentsAsync(null, null, DocumentService.MaxListCount + 1, null));
+    }
+
+    [Fact]
+    public async Task 列文档时归属给得不对报错()
+    {
+        using var host = new GuanfuTestHost();
+        var documents = NewService(host);
+
+        await Assert.ThrowsAsync<GuanfuException>(
+            () => documents.ListDocumentsAsync(new DocumentOwner(Guid.NewGuid(), Guid.NewGuid(), null), null, 10, null));
+    }
+
+    [Fact]
+    public async Task 凭证只授权了部分项目时_三层的文档都按实际项目收窄()
+    {
+        using var host = new GuanfuTestHost();
+        var allowed = await host.Projects.CreateAsync("甲");
+        var secret = await host.Projects.CreateAsync("乙");
+        var allowedMilestone = await host.Milestones.CreateAsync(allowed.Id, "甲的迭代");
+        var secretMilestone = await host.Milestones.CreateAsync(secret.Id, "乙的迭代");
+        var allowedTask = await host.Tasks.CreateAsync(allowed.Id, "甲的活");
+        var secretTask = await host.Tasks.CreateAsync(secret.Id, "乙的活");
+        var documents = NewService(host);
+
+        await UploadAsync(documents, DocumentOwner.OfProject(allowed.Id), "甲的项目文档.md", "# 甲");
+        await UploadAsync(documents, DocumentOwner.OfProject(secret.Id), "乙的项目文档.md", "# 乙");
+        await UploadAsync(documents, DocumentOwner.OfMilestone(allowedMilestone.Id), "甲的迭代文档.md", "# 甲");
+        await UploadAsync(documents, DocumentOwner.OfMilestone(secretMilestone.Id), "乙的迭代文档.md", "# 乙");
+        await UploadAsync(documents, DocumentOwner.OfTask(allowedTask.Id), "甲的任务文档.md", "# 甲");
+        await UploadAsync(documents, DocumentOwner.OfTask(secretTask.Id), "乙的任务文档.md", "# 乙");
+
+        // 挂在任务 / 迭代上的文档，项目要从它们的主人那里问出来 —— 只看文档自己那一列会漏
+        Assert.Equal(
+            ["甲的项目文档.md", "甲的迭代文档.md", "甲的任务文档.md"],
+            Names(await documents.ListDocumentsAsync(null, null, 100, [allowed.Id])));
+
+        // 授权了全部（空清单）就是不收窄
+        Assert.Equal(6, (await documents.ListDocumentsAsync(null, null, 100, [])).Count);
+    }
+
+    [Fact]
+    public async Task 普通成员列文档时_别人任务上的文档不出现()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("P");
+        var members = new MemberService(host.Db, host.Clock);
+        var alice = await members.CreateAsync("alice", "爱丽丝", "password-1");
+        var bobsTask = await host.Tasks.CreateAsync(project.Id, "鲍勃的活");
+        (await host.Db.Tasks.FirstAsync(t => t.Id == bobsTask.Id)).AssigneeMemberId =
+            (await members.CreateAsync("bob", "鲍勃", "password-2")).Id;
+        await host.Db.SaveChangesAsync();
+        var documents = NewService(host);
+        await UploadAsync(documents, DocumentOwner.OfTask(bobsTask.Id), "鲍勃的.md", "# 鲍勃");
+        await UploadAsync(documents, DocumentOwner.OfProject(project.Id), "共用的.md", "# 共用");
+
+        var asAlice = NewService(
+            host, new FakeScope(new MemberScope(alice.Id, "alice", "爱丽丝", MemberRole.Member)));
+
+        Assert.Equal(["共用的.md"], Names(await asAlice.ListDocumentsAsync(null, null, 100, null)));
+    }
+
+    // ── MCP 工具 ──────────────────────────────────────────────────────
+
+    private sealed class FakeCaller(CredentialIdentity? credential) : IAgentSessionAccessor
+    {
+        public CredentialIdentity? CurrentCredential { get; } = credential;
+
+        public string? CurrentAgentId => null;
+
+        public string? CurrentMcpSessionId => null;
+
+        public Task<AgentSessionDto?> CurrentAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult<AgentSessionDto?>(null);
+    }
+
+    [Fact]
+    public async Task MCP的doc_list_按迭代列得出拆任务前放上去的需求文档()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("P");
+        var milestone = await host.Milestones.CreateAsync(project.Id, "12月版本");
+        await UploadAsync(NewService(host), DocumentOwner.OfMilestone(milestone.Id), "需求.md", "# 需求");
+
+        // 这个迭代里一个任务都没有 —— 取任务上下文那条路走不通，只有 doc_list 到得了
+        var tools = new DocumentMcpTools(NewService(host));
+        var result = await tools.ListAsync(milestoneId: milestone.Id);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal(["需求.md"], Names(result.Documents!));
+    }
+
+    [Fact]
+    public async Task MCP的doc_list_出错时给ok加error不抛异常()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("P");
+        var milestone = await host.Milestones.CreateAsync(project.Id, "12月版本");
+        var tools = new DocumentMcpTools(NewService(host));
+
+        var twoOwners = await tools.ListAsync(projectId: project.Id, milestoneId: milestone.Id);
+        Assert.False(twoOwners.Ok);
+        Assert.Contains("恰好", twoOwners.Error);
+
+        var tooMany = await tools.ListAsync(limit: DocumentService.MaxListCount + 1);
+        Assert.False(tooMany.Ok);
+        Assert.Contains("limit", tooMany.Error);
+    }
+
+    [Fact]
+    public async Task MCP的doc_list_凭证只授权一个项目时不限归属的清单也只有这个项目的()
+    {
+        using var host = new GuanfuTestHost();
+        var allowed = await host.Projects.CreateAsync("甲");
+        var secret = await host.Projects.CreateAsync("乙");
+        var documents = NewService(host);
+        await UploadAsync(documents, DocumentOwner.OfProject(allowed.Id), "甲.md", "# 甲");
+        await UploadAsync(documents, DocumentOwner.OfProject(secret.Id), "乙.md", "# 乙");
+
+        var credential = new CredentialIdentity(
+            CredentialKind.Agent, "agent-first", [allowed.Id], "fingerprint");
+
+        var scoped = await new DocumentMcpTools(NewService(host), sessions: new FakeCaller(credential)).ListAsync();
+        var unscoped = await new DocumentMcpTools(NewService(host)).ListAsync();
+
+        Assert.True(scoped.Ok, scoped.Error);
+        Assert.True(unscoped.Ok, unscoped.Error);
+        Assert.Equal(["甲.md"], Names(scoped.Documents!));
+        Assert.Equal(["甲.md", "乙.md"], Names(unscoped.Documents!));
     }
 
     // ── 可见性（团队形态） ────────────────────────────────────────────

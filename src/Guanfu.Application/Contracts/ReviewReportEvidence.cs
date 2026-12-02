@@ -32,7 +32,8 @@ public sealed record ReviewTestCase(
 public sealed record ReviewEvidenceSnapshot(
     int Version, ReviewReportEvidence Evidence, DateTimeOffset RecordedAt, string? RecordedBy = null);
 
-/// <summary>SQL 清单按数组顺序记录执行步骤。各阶段独立编号。</summary>
+/// <summary>SQL 按项目分类顺序编排，同类使用数组顺序。各阶段独立编号。</summary>
 public sealed record ReleasePackageOptions(IReadOnlyList<ReleaseSqlStep>? SqlSteps = null, string? Notes = null);
 
-public sealed record ReleaseSqlStep(Guid ItemId, string Phase, string Target, int? ArtifactVersion = null);
+public sealed record ReleaseSqlStep(
+    Guid ItemId, string Phase, string Target, int? ArtifactVersion = null, string? Category = null);

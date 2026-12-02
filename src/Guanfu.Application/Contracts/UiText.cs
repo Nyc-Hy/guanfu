@@ -19,6 +19,9 @@ public static class UiText
         "一个人带 agent 干活：活是 agent 干的，做到哪一步、产出了什么，记在这儿，不用回头翻对话去问。";
 
     /// <summary>任务状态。</summary>
+    public static string ReviewFindingAnchor(int round, string key) =>
+        $"finding-{round}-{Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(key))}";
+
     public static string Status(TaskStatus status) => status switch
     {
         TaskStatus.Draft => "草稿",
@@ -233,6 +236,8 @@ public static class UiText
         "guanfu_start_review" => "开评审轮",
         "guanfu_get_review_pack" => "取评审包",
         "guanfu_submit_review" => "回写评审结论",
+        "guanfu_import_review_findings" => "导入评审发现项",
+        "guanfu_decide_review_finding" => "裁决评审发现项",
         "guanfu_record_review_evidence" => "登记评审报告证据",
         "guanfu_list_reviews" => "查看评审历史",
         "guanfu_get_review" => "查看评审汇总",
@@ -370,6 +375,20 @@ public static class UiText
         null or "" => "其它",
         _ => kind
     };
+
+    /// <summary>
+    /// 交付清单上「来源」那一格：任务自己的写任务编号；直接挂在迭代版本上的文档没有任务，
+    /// 写「迭代版本 · 名称」—— 它不属于哪个活，但得说清是哪个版本的。都不是就是「—」。
+    /// </summary>
+    public static string DeliverySource(string? taskKey, string? milestoneName)
+    {
+        if (!string.IsNullOrWhiteSpace(milestoneName))
+        {
+            return $"迭代版本 · {milestoneName}";
+        }
+
+        return string.IsNullOrWhiteSpace(taskKey) ? "—" : taskKey;
+    }
 
     /// <summary>成员角色的中文说法。</summary>
     public static string MemberRole(string? role) => role switch

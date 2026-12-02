@@ -1,0 +1,193 @@
+using Guanfu.Application.Contracts;
+using Guanfu.Domain;
+using Microsoft.EntityFrameworkCore;
+
+namespace Guanfu.Application.Services;
+
+public sealed partial class ReviewService
+{
+    private const int MaxFindings = 200;
+
+    public async Task<ReviewRoundDto> ImportFindingsAsync(
+        Guid taskId, int round, IReadOnlyList<ReviewFindingInput> findings, string? actor = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (findings is not { Count: >= 1 and <= MaxFindings } ||
+            findings.Any(f => f is null || string.IsNullOrWhiteSpace(f.Key) || f.Key.Length > 100))
+        {
+            throw new GuanfuException($"每次请提供 1 至 {MaxFindings} 条发现项，每条都要有编号（最多 100 字符）。");
+        }
+
+        await using var transaction = await db.BeginWriteTransactionAsync(cancellationToken);
+        var current = await GetFindingRoundAsync(taskId, round, cancellationToken);
+        var ledger = ReadFindingLedger(current);
+        if (ledger is null)
+        {
+            var settings = await (from task in db.Tasks
+                                  join project in db.Projects on task.ProjectId equals project.Id
+                                  where task.Id == taskId
+                                  select project.ReviewFindingTaxonomyJson).SingleAsync(cancellationToken);
+            ledger = new ReviewFindingLedger(ReviewFindingTaxonomy.Read(settings), []);
+        }
+
+        var items = ledger.Items.ToList();
+        var knownKeys = items.Select(i => i.Finding.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var added = new List<string>();
+        foreach (var input in findings)
+        {
+            var key = input.Key.Trim();
+            if (!knownKeys.Add(key))
+            {
+                continue;
+            }
+
+            var status = input.Status ?? ledger.Taxonomy.InitialStatus;
+            if (!ledger.Taxonomy.Severities.Any(o => o.Key == input.Severity) ||
+                !ledger.Taxonomy.Statuses.Any(o => o.Key == status && !o.Terminal) ||
+                string.IsNullOrWhiteSpace(input.Title) || input.Title.Length > 250 ||
+                string.IsNullOrWhiteSpace(input.Description) || input.Description.Length > 4_000 ||
+                input.File?.Length > 1_000 || input.Line is <= 0 ||
+                (input.Line.HasValue && string.IsNullOrWhiteSpace(input.File)))
+            {
+                throw new GuanfuException($"发现项「{key}」的等级、初始状态、标题、描述或文件位置无效。请使用本轮配置的等级和非终态。");
+            }
+
+            added.Add(key);
+            items.Add(new ReviewLedgerFinding(input with { Key = key, Status = status }, status, []));
+        }
+
+        if (added.Count == 0)
+        {
+            return ToDto(current);
+        }
+        if (items.Count > MaxFindings)
+        {
+            throw new GuanfuException($"每轮最多可登记 {MaxFindings} 条发现项。");
+        }
+
+        var who = FindingActor(actor, "agent");
+        WriteFindingLedger(current, ledger with { Items = items });
+        UpdateRoundConclusion(current, who, TaskEventSource.Agent);
+        AddFindingEvent(current, who, TaskEventSource.Agent, TaskEventTypes.ReviewFindingsImported,
+            $"登记 {added.Count} 条发现项", new { round, keys = added });
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return ToDto(current);
+    }
+
+    public async Task<ReviewRoundDto> DecideFindingAsync(
+        Guid taskId, int round, string key, string status, string reason, string? commitHash = null,
+        string? actor = null, TaskEventSource source = TaskEventSource.Agent,
+        CancellationToken cancellationToken = default, int? expectedDecisionCount = null)
+    {
+        if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(reason) ||
+            reason.Length > 2_000 || commitHash?.Length > 200)
+        {
+            throw new GuanfuException("填写发现项编号和裁决理由（最多 2000 字符），提交哈希最多 200 字符。");
+        }
+
+        await using var transaction = await db.BeginWriteTransactionAsync(cancellationToken);
+        var current = await GetFindingRoundAsync(taskId, round, cancellationToken);
+        var ledger = ReadFindingLedger(current) ?? throw new GuanfuException("本轮还没有导入发现项。");
+        var items = ledger.Items.ToList();
+        var index = items.FindIndex(i => string.Equals(i.Finding.Key, key.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (index < 0)
+        {
+            throw new GuanfuException($"本轮找不到发现项「{key}」。");
+        }
+
+        var option = ledger.Taxonomy.Statuses.FirstOrDefault(o => o.Key == status)
+                     ?? throw new GuanfuException("请选择本轮配置中的发现项状态。");
+        var item = items[index];
+        var who = FindingActor(actor, source == TaskEventSource.Human ? "human" : "agent");
+        var decision = new ReviewFindingDecision(status, who, reason.Trim(), clock.UtcNow,
+            string.IsNullOrWhiteSpace(commitHash) ? null : commitHash.Trim());
+        if (item.Decisions.LastOrDefault() is { } last && last == (decision with { DecidedAt = last.DecidedAt }))
+        {
+            return ToDto(current);
+        }
+
+        if (expectedDecisionCount.HasValue && expectedDecisionCount != item.Decisions.Count)
+        {
+            throw new GuanfuException("这条发现项已被更新，请重新读取当前裁决后再提交。");
+        }
+
+        items[index] = item with { Status = status, Decisions = [.. item.Decisions, decision] };
+        WriteFindingLedger(current, ledger with { Items = items });
+        AddFindingEvent(current, who, source, TaskEventTypes.ReviewFindingDecided,
+            $"裁决发现项「{item.Finding.Key}」为「{option.Label}」",
+            new { round, key = item.Finding.Key, decision });
+        UpdateRoundConclusion(current, who, source);
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return ToDto(current);
+    }
+
+    public async Task<IReadOnlyList<PendingReviewFindings>> ListPendingFindingsAsync(
+        Guid milestoneId, int offset = 0, int limit = 20, CancellationToken cancellationToken = default)
+    {
+        var tasks = db.Tasks.VisibleTo(currentMember?.Current).AsNoTracking()
+            .Where(t => t.MilestoneId == milestoneId && !t.IsArchived &&
+                        t.Status != TaskStatus.Done && t.Status != TaskStatus.Cancelled);
+        var rounds = db.ReviewRounds.AsNoTracking();
+        var rows = await (from round in rounds
+                          join task in tasks on round.TaskId equals task.Id
+                          where round.PendingFindingCount > 0 &&
+                                !rounds.Any(next => next.TaskId == task.Id && next.Round > round.Round)
+                          orderby task.CreatedAt, task.Id
+                          select new { task.Id, task.Key, task.Title, round.Round, round.FindingLedgerJson })
+            .Skip(Math.Max(0, offset)).Take(Math.Clamp(limit, 1, 40)).ToListAsync(cancellationToken);
+
+        return rows.Select(row =>
+        {
+            var ledger = GuanfuJson.Deserialize<ReviewFindingLedger>(row.FindingLedgerJson!)!;
+            return new PendingReviewFindings(row.Id, row.Key ?? row.Title, row.Title, row.Round,
+                ledger with { Items = ledger.Items.Where(i => !ledger.IsTerminal(i.Status)).ToList() });
+        }).ToList();
+    }
+
+    private async Task<ReviewRound> GetFindingRoundAsync(Guid taskId, int round, CancellationToken ct)
+    {
+        var current = await LoadRoundAsync(taskId, null, ct) ?? throw new NotFoundException("评审轮次", taskId);
+        if (current.Round != round)
+        {
+            throw new GuanfuException("请在当前评审轮次更新发现项。");
+        }
+
+        var active = await db.Tasks.AsNoTracking().AnyAsync(
+            t => t.Id == taskId && t.Status != TaskStatus.Done && t.Status != TaskStatus.Cancelled, ct);
+        if (!active)
+        {
+            throw new GuanfuException("任务已经结束，请恢复任务后再更新发现项。");
+        }
+
+        return current;
+    }
+
+    private static ReviewFindingLedger? ReadFindingLedger(ReviewRound round) =>
+        round.FindingLedgerJson is { } json ? GuanfuJson.Deserialize<ReviewFindingLedger>(json) : null;
+
+    private static void WriteFindingLedger(ReviewRound round, ReviewFindingLedger ledger)
+    {
+        var json = GuanfuJson.Serialize(ledger);
+        if (json.Length > 2_000_000)
+        {
+            throw new GuanfuException("本轮发现项内容过大，请把长报告或日志登记为产物并引用。");
+        }
+        round.FindingLedgerJson = json;
+        round.PendingFindingCount = ledger.Items.Count(i => !ledger.IsTerminal(i.Status));
+    }
+
+    private string FindingActor(string? actor, string fallback) =>
+        currentMember?.Current?.DisplayName ?? (string.IsNullOrWhiteSpace(actor) ? fallback : actor.Trim());
+
+    private void AddFindingEvent(
+        ReviewRound round, string? actor, TaskEventSource source, string type, string note, object payload)
+    {
+        db.StatusEvents.Add(new StatusEvent
+        {
+            TaskId = round.TaskId, Actor = actor, Source = source, EventType = type,
+            Note = note, Payload = GuanfuJson.Serialize(payload), CreatedAt = clock.UtcNow
+        });
+    }
+}

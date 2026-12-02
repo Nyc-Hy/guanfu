@@ -47,7 +47,8 @@ public static class McpServiceCollectionExtensions
                     "guanfu_set_plan 回写需求理解与开发计划 → 开发 → " +
                     "guanfu_report_test_result 回写测试 → guanfu_update_status 推进状态 → " +
                     "guanfu_get_review_pack 取评审上下文，在本机按变更范围检查与跑测试，" +
-                    "guanfu_submit_review 逐维度回写结论，再用 guanfu_record_review_evidence 登记比较基线、" +
+                    "外部发现项通过 guanfu_import_review_findings 登记，再逐项调用 guanfu_decide_review_finding 裁决。" +
+                    "guanfu_submit_review 逐维度回写结论，guanfu_record_review_evidence 登记比较基线、" +
                     "按需求拆分的 diff、PRD 对照、测试和问题证据，guanfu_export_review 以 html 导出。" +
                     "要点：① 状态迁移过状态机，非法迁移会带回「当前允许的迁移列表」，照着它改；" +
                     "② 任务编号（REQ-001）就是给人看的 id，不要用 GUID；" +
