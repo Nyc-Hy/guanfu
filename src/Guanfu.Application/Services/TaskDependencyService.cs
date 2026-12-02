@@ -372,6 +372,9 @@ public static class TaskEventTypes
     public const string ReviewRoundOpened = "review.round_opened";
     public const string ReviewDimensionResult = "review.dimension_result";
     public const string ReviewRoundClosed = "review.round_closed";
+    public const string ReviewRoundReopened = "review.round_reopened";
+    public const string ReviewFindingsImported = "review.findings_imported";
+    public const string ReviewFindingDecided = "review.finding_decided";
 
     /// <summary>项目规约（DoD）某一条的判定结果。</summary>
     public const string SpecVerdictResult = "review.spec_verdict";

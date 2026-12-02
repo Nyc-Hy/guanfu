@@ -1,6 +1,7 @@
 @page "/projects/{ProjectId:guid}/milestones/{MilestoneId:guid}/delivery"
 @rendermode InteractiveServer
 @using Microsoft.Extensions.DependencyInjection
+@using Microsoft.AspNetCore.Http
 @inject IDeliveryPackageService DeliveryService
 @inject IMilestoneService Milestones
 @inject IServiceScopeFactory ScopeFactory
@@ -29,7 +30,7 @@ else
             <a class="wb-back" href="/projects/@ProjectId">← @Candidates.ProjectName</a>
             <h1>打包交付 · @Candidates.MilestoneName</h1>
             <p class="wb-muted">
-                这个迭代版本要发出去的东西：勾选文档与产物，打成一个 zip + 一份清单。
+                这个迭代版本要发出去的东西：挂在迭代版本上的文档，和任务里的文档与产物，勾一勾打成一个 zip + 一份清单。
                 清单会随包一起带走，事后也查得到「发出去的是哪一版」。
             </p>
         </div>
@@ -46,7 +47,7 @@ else
         @if (Candidates.Candidates.Count == 0)
         {
             <p class="wb-muted">
-                这个迭代版本下面还没有可交付的内容。文档与产物登记到它底下的任务里，这里才会出现。
+                这个迭代版本下面还没有可交付的内容。挂在迭代版本上的文档，和任务里登记的文档与产物，会出现在这里。
             </p>
         }
         else
@@ -58,7 +59,7 @@ else
                             <th></th>
                             <th>类别</th>
                             <th>名称</th>
-                            <th>来自任务</th>
+                            <th>来源</th>
                             <th>大小</th>
                         </tr>
                     </thead>
@@ -68,12 +69,13 @@ else
                             <tr>
                                 <td>
                                     <input type="checkbox"
-                                           checked="@_selected.Contains(item.ItemId)"
+                                           checked="@(_selected.Contains(item.ItemId) || (ReleaseMode && IsIncludedSqlArtifact(item)))"
+                                           disabled="@(ReleaseMode && IsIncludedSqlArtifact(item))"
                                            @onchange="() => ToggleItem(item.ItemId)" />
                                 </td>
                                 <td><span class="wb-chip">@ItemKindLabel(item)</span></td>
                                 <td>@item.Title</td>
-                                <td class="wb-muted">@item.TaskKey</td>
+                                <td class="wb-muted">@UiText.DeliverySource(item.TaskKey, item.MilestoneName)</td>
                                 <td class="wb-muted">@FormatSize(item.SizeBytes)</td>
                             </tr>
                         }
@@ -89,24 +91,26 @@ else
 
         <div class="wb-form-row wb-mt-3">
             <label><input type="checkbox" @bind="ReleaseMode" /> 生成发版工具包</label>
-            <span class="wb-muted">汇总该版本的任务、评审、测试和选中的 SQL。</span>
+            <span class="wb-muted">汇总任务、评审和测试，自动收集任务中的 SQL 产物，并纳入勾选的 SQL 文档。</span>
         </div>
 
         @if (ReleaseMode)
         {
             var selectedSql = SelectedSql();
+            var taxonomy = Candidates.ScriptTaxonomy ?? ReleaseScriptTaxonomy.Default;
             @if (selectedSql.Count > 0)
             {
+                <p class="wb-hint">按项目配置的分类顺序生成清单。未填写同类顺序时按脚本在表中出现的先后执行。@(taxonomy.ReverseRollback ? "回滚按反向顺序生成。" : "")</p>
                 <div class="wb-table-scroll wb-mt-3">
                     <table class="wb-table">
-                        <thead><tr><th>SQL 脚本</th><th>阶段</th><th>阶段内顺序</th><th>目标数据库</th></tr></thead>
+                        <thead><tr><th>SQL 脚本</th><th>阶段</th><th>分类</th><th>同类顺序</th><th>目标数据库</th></tr></thead>
                         <tbody>
                             @foreach (var script in selectedSql)
                             {
                                 var draft = SqlDraftFor(script.ItemId);
                                 <tr @key="script.ItemId">
                                     <td>
-                                        @script.Title · @script.TaskKey
+                                        @script.Title · @UiText.DeliverySource(script.TaskKey, script.MilestoneName)
                                         @if (script.ArtifactVersion is int version)
                                         {
                                             <span class="wb-muted">· 第 @version 版</span>
@@ -119,7 +123,16 @@ else
                                             <option value="rollback">回滚</option>
                                         </select>
                                     </td>
-                                    <td><input class="wb-input" type="number" min="1" aria-label="阶段内顺序" @bind="draft.Order" /></td>
+                                    <td>
+                                        <select class="wb-input" aria-label="脚本分类" @bind="draft.Category">
+                                            <option value="">请选择分类</option>
+                                            @foreach (var category in taxonomy.Categories)
+                                            {
+                                                <option value="@category.Key">@category.Label</option>
+                                            }
+                                        </select>
+                                    </td>
+                                    <td><input class="wb-input" type="number" min="1" aria-label="同类顺序" @bind="draft.Order" /></td>
                                     <td><input class="wb-input" maxlength="200" aria-label="目标数据库" @bind="draft.Target" /></td>
                                 </tr>
                             }
@@ -159,9 +172,9 @@ else
                 <p class="wb-muted">
                     在本机打开观复时会自动获取；远程访问请从启动观复的控制台复制人工 token，粘贴到上面。
                 </p>
-                @if (!string.IsNullOrWhiteSpace(TokenHint))
+                @if (!string.IsNullOrWhiteSpace(Gate.Hint))
                 {
-                    <p class="wb-hint">@TokenHint</p>
+                    <p class="wb-hint">@Gate.Hint</p>
                 }
             }
             else if (!Authorized)
@@ -277,6 +290,9 @@ else
     /// <summary>当前登录的人（谁打的包要写进账里）。</summary>
     [CascadingParameter] private Task<AuthenticationState>? AuthStateTask { get; set; }
 
+    /// <summary>服务端渲染阶段能看到请求本身；交互阶段拿不到（电路里没有 HttpContext）。</summary>
+    [CascadingParameter] public HttpContext? RequestContext { get; set; }
+
     private DeliveryCandidatesDto? Candidates { get; set; }
     private IReadOnlyList<DeliveryPackageDto> Packages { get; set; } = [];
     private readonly HashSet<Guid> _selected = new();
@@ -291,10 +307,24 @@ else
 
     /// <summary>链接有没有复制成功。</summary>
     private bool Copied { get; set; }
+
+    /// <summary>
+    /// 人工凭证门禁：打包是要**发出去**的东西，与导出同级，得有人在场。
+    /// 判定统一走 <see cref="UiTokenGate"/>，与审批页 / 项目设置是同一把尺。
+    /// </summary>
+    private UiTokenGate Gate { get; set; } = default!;
+
+    /// <summary>没登录（owner 本人在本机用）。</summary>
+    private bool LocalOwner { get; set; }
+
+    /// <summary>登录的是管理员 —— 管理员用自己的身份打包，不用凭证。</summary>
+    private bool Admin { get; set; }
+
+    /// <summary>管理员，或者持有有效的人工凭证。</summary>
+    private bool Authorized => Admin || Gate?.Authorized == true;
+
     private bool Loading { get; set; } = true;
     private bool Busy { get; set; }
-    private bool Authorized { get; set; }
-    private bool LocalOwner { get; set; }
     private bool ReleaseMode { get; set; }
     private string? ReleaseNotes { get; set; }
     private readonly Dictionary<Guid, SqlDraft> _sqlDrafts = new();
@@ -303,11 +333,16 @@ else
     {
         public string Phase { get; set; } = "deploy";
         public int? Order { get; set; }
+        public string Category { get; set; } = "";
         public string Target { get; set; } = "";
     }
 
+    private static bool IsIncludedSqlArtifact(DeliveryCandidateDto item) =>
+        item.IsSql && item.ArtifactVersion.HasValue;
+
     private List<DeliveryCandidateDto> SelectedSql() =>
-        Candidates?.Candidates.Where(item => item.IsSql && _selected.Contains(item.ItemId)).ToList() ?? [];
+        Candidates?.Candidates.Where(item => item.IsSql &&
+            (IsIncludedSqlArtifact(item) || _selected.Contains(item.ItemId))).ToList() ?? [];
 
     private SqlDraft SqlDraftFor(Guid id)
     {
@@ -328,25 +363,21 @@ else
         }
 
         var scripts = SelectedSql().Select(item => (Item: item, Draft: SqlDraftFor(item.ItemId))).ToList();
-        if (scripts.Any(s => s.Draft.Order is null or <= 0 || string.IsNullOrWhiteSpace(s.Draft.Target)))
+        var incomplete = scripts.Where(s => string.IsNullOrWhiteSpace(s.Draft.Category) ||
+            string.IsNullOrWhiteSpace(s.Draft.Target) || s.Draft.Order is <= 0).ToList();
+        if (incomplete.Count > 0)
         {
-            throw new GuanfuException("请为每个 SQL 脚本填写阶段内顺序和目标数据库。");
-        }
-        if (scripts.Select(s => (s.Draft.Phase, s.Draft.Order)).Distinct().Count() != scripts.Count)
-        {
-            throw new GuanfuException("同一阶段内，SQL 脚本顺序不能重复。");
+            throw new GuanfuException($"请为这些 SQL 选择分类、填写目标数据库并检查顺序：{string.Join("、", incomplete.Select(s => s.Item.Title))}。");
         }
 
-        return new ReleasePackageOptions(scripts.OrderBy(s => s.Draft.Order)
-            .Select(s => new ReleaseSqlStep(s.Item.ItemId, s.Draft.Phase, s.Draft.Target, s.Item.ArtifactVersion))
+        return new ReleasePackageOptions(scripts.OrderBy(s => s.Draft.Order ?? int.MaxValue)
+            .Select(s => new ReleaseSqlStep(s.Item.ItemId, s.Draft.Phase, s.Draft.Target, s.Item.ArtifactVersion,
+                s.Draft.Category))
             .ToList(), ReleaseNotes);
     }
 
     /// <summary>粘贴的人工凭证。</summary>
     private string TokenInput { get; set; } = string.Empty;
-
-    /// <summary>凭证验证的提示。</summary>
-    private string? TokenHint { get; set; }
 
     private void OnTokenInputChanged(ChangeEventArgs args) =>
         TokenInput = args.Value?.ToString() ?? string.Empty;
@@ -354,24 +385,63 @@ else
     /// <summary>验证粘贴的人工凭证（owner 本人在场）。</summary>
     private void VerifyTokenAsync()
     {
-        if (LocalOwner && ApprovalUiGuard.CanDecide(TokenInput, Tokens.Token))
+        if (Gate.TryVerify(TokenInput))
         {
+            // token 是观复唯一的门禁钥匙：验证完就从输入框里抹掉
             TokenInput = string.Empty;
-            TokenHint = null;
-            Authorized = true;
-            return;
         }
-
-        TokenHint = ApprovalUiGuard.InvalidTokenMessage;
     }
+
     private PageError? Error { get; set; }
     private PageError? LoadError { get; set; }
 
     protected override async Task OnInitializedAsync()
     {
         LocalOwner = CurrentMember.Current is null;
-        Authorized = CurrentMember.Current?.IsAdmin == true;
+        Admin = CurrentMember.Current?.IsAdmin == true;
+
+        // 整页加载时看得到请求本身：带着凭证（Cookie / 请求头）就算已验证
+        Gate = new UiTokenGate(Tokens.Token);
+        Gate.AuthorizeFromRequest(RequestContext?.Request);
+
         await LoadAsync();
+    }
+
+    /// <summary>
+    /// 人多半是从迭代页点进来的（客户端导航，电路里拿不到请求本身）：让浏览器自己取一次凭证，
+    /// 不然本机用的人每次打包都得去控制台复制 token 再贴回来（规矩 67）。
+    /// 必须由浏览器发起：服务端自己调会把「请求来自本机」洗白。
+    /// 取不到（远程访问）就退回「粘贴控制台里的 token」，与别的页同一个做法。
+    /// </summary>
+    protected override Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender && LocalOwner && !Authorized)
+        {
+            _ = AcquireTokenAsync();
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private async Task AcquireTokenAsync()
+    {
+        string? payload = null;
+
+        try
+        {
+            payload = await JS.InvokeAsync<string>("eval", ApprovalUiGuard.FetchTokenScript);
+        }
+        catch (JSException)
+        {
+            // 取不到就走粘贴流程
+        }
+        catch (InvalidOperationException)
+        {
+            // 预渲染阶段没有 JS 运行时
+        }
+
+        Gate.ApplyFetchResult(payload);
+        StateHasChanged();
     }
 
     private async Task LoadAsync()

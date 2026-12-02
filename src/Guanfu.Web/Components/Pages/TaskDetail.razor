@@ -360,6 +360,12 @@ else
                     </div>
                     <p class="wb-hint">跳过 = 该维度不适用，必须写理由，每轮最多跳 2 个。</p>
 
+                    <div id="review-findings">
+                        <ReviewFindingPanel @key="CurrentReview.Id" Review="CurrentReview"
+                                            CanDecide="@(!TaskStatusMachine.IsTerminal(Context.Task.Status))"
+                                            Changed="RefreshReviewsAndEventsAsync" />
+                    </div>
+
                     @if (SpecItems.Count > 0)
                     {
                         <h4>项目规约（完成定义）逐条判定</h4>
@@ -444,7 +450,7 @@ else
                     {
                         <h4>历史轮次</h4>
                         <div class="wb-form-row">
-                            @foreach (var round in ReviewHistory.Skip(1).Reverse())
+                            @foreach (var round in ReviewHistory.Where(r => r.Id != CurrentReview.Id).OrderByDescending(r => r.Round))
                             {
                                 <span class="wb-chip">
                                     第 @round.Round 轮 · @(round.Verdict == "Passed" ? "通过" : round.Verdict == "Failed" ? "不通过" : "评审中")
@@ -455,6 +461,14 @@ else
                                 </span>
                             }
                         </div>
+                        @foreach (var round in ReviewHistory.Where(r => r.Id != CurrentReview.Id && r.FindingLedger is not null)
+                            .OrderByDescending(r => r.Round))
+                        {
+                            <details @key="round.Id">
+                                <summary>第 @round.Round 轮发现项</summary>
+                                <ReviewFindingPanel Review="round" />
+                            </details>
+                        }
                     }
                 }
             </section>
@@ -1905,6 +1919,9 @@ else
         TaskEventTypes.ReviewRoundOpened => "评审开轮",
         TaskEventTypes.ReviewDimensionResult => "维度结论",
         TaskEventTypes.ReviewRoundClosed => "评审结轮",
+        TaskEventTypes.ReviewRoundReopened => "评审重开",
+        TaskEventTypes.ReviewFindingsImported => "导入发现项",
+        TaskEventTypes.ReviewFindingDecided => "发现项裁决",
         TaskEventTypes.AgentLaunched => "agent 启动",
         TaskEventTypes.AgentExited => "agent 退出",
         TaskEventTypes.MilestoneAssigned => "迭代",

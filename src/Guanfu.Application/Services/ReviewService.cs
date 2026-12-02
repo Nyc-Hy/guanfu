@@ -100,6 +100,18 @@ public interface IReviewService : IReviewGate
         int? round = null,
         CancellationToken cancellationToken = default);
 
+    Task<ReviewRoundDto> ImportFindingsAsync(
+        Guid taskId, int round, IReadOnlyList<ReviewFindingInput> findings, string? actor = null,
+        CancellationToken cancellationToken = default);
+
+    Task<ReviewRoundDto> DecideFindingAsync(
+        Guid taskId, int round, string key, string status, string reason, string? commitHash = null,
+        string? actor = null, TaskEventSource source = TaskEventSource.Agent,
+        CancellationToken cancellationToken = default, int? expectedDecisionCount = null);
+
+    Task<IReadOnlyList<PendingReviewFindings>> ListPendingFindingsAsync(
+        Guid milestoneId, int offset = 0, int limit = 20, CancellationToken cancellationToken = default);
+
     /// <summary>列出全部历史轮次。</summary>
     Task<IReadOnlyList<ReviewRoundDto>> ListAsync(Guid taskId, CancellationToken cancellationToken = default);
 
@@ -157,7 +169,7 @@ public class ReviewGateException(ReviewGateDto gate)
     }
 }
 
-public sealed class ReviewService(
+public sealed partial class ReviewService(
     IAppDbContext db,
     IClock clock,
     IGitInspector git,
@@ -187,73 +199,63 @@ public sealed class ReviewService(
         // 结项门禁才能判断「评完之后代码是不是又变了」。
         var commitHash = await ReadHeadShaAsync(project, cancellationToken);
 
-        // 轮次号可能撞车：并发开轮时两个请求会算出同一个号。
-        // 唯一索引挡得住，撞了就重算一个再来。
-        ReviewRound round = null!;
-
-        for (var attempt = 0; ; attempt++)
+        await using var transaction = await db.BeginWriteTransactionAsync(cancellationToken);
+        var latest = await db.ReviewRounds.AsNoTracking().Where(r => r.TaskId == taskId)
+            .OrderByDescending(r => r.Round)
+            .Select(r => new { r.Round, r.PendingFindingCount }).FirstOrDefaultAsync(cancellationToken);
+        if (latest?.PendingFindingCount > 0)
         {
-            var nextRound = await db.ReviewRounds
-                .Where(r => r.TaskId == taskId)
-                .Select(r => (int?)r.Round)
-                .MaxAsync(cancellationToken) ?? 0;
+            throw new GuanfuException("请先裁决本轮待处理的发现项，再开始新一轮评审。");
+        }
+        var nextRound = latest?.Round ?? 0;
 
-            round = new ReviewRound
+        var round = new ReviewRound
+        {
+            TaskId = taskId,
+            Round = nextRound + 1,
+            Verdict = ReviewVerdict.Pending,
+            Reviewer = reviewer,
+            CommitHash = commitHash,
+            StartedAt = clock.UtcNow
+        };
+
+        var order = 0;
+        foreach (var dimension in ReviewDimensions.All)
+        {
+            round.Items.Add(new ReviewItem
             {
                 TaskId = taskId,
-                Round = nextRound + 1,
-                Verdict = ReviewVerdict.Pending,
-                Reviewer = reviewer,
-                CommitHash = commitHash,
-                StartedAt = clock.UtcNow
-            };
-
-            var order = 0;
-            foreach (var dimension in ReviewDimensions.All)
-            {
-                round.Items.Add(new ReviewItem
-                {
-                    TaskId = taskId,
-                    Dimension = dimension.Key,
-                    DimensionName = dimension.Name,
-                    Order = order++,
-                    Status = ReviewStatus.Pending
-                });
-            }
-
-            db.ReviewRounds.Add(round);
-
-            db.StatusEvents.Add(new StatusEvent
-            {
-                TaskId = taskId,
-                // 这不是状态迁移 —— from/to 留空
-                FromStatus = null,
-                ToStatus = null,
-                Source = TaskEventSource.Agent,
-                Actor = reviewer,
-                Note = $"开始第 {round.Round} 轮评审（{round.Items.Count} 个维度）",
-                EventType = TaskEventTypes.ReviewRoundOpened,
-                Payload = GuanfuJson.Serialize(new
-                {
-                    round = round.Round,
-                    dimensions = round.Items.Count,
-                    commitHash,
-                    reviewer
-                }),
-                CreatedAt = clock.UtcNow
+                Dimension = dimension.Key,
+                DimensionName = dimension.Name,
+                Order = order++,
+                Status = ReviewStatus.Pending
             });
-
-            try
-            {
-                await db.SaveChangesAsync(cancellationToken);
-                break;
-            }
-            catch (DbUpdateException) when (attempt < 2)
-            {
-                db.ClearTracking();
-            }
         }
 
+        db.ReviewRounds.Add(round);
+
+        db.StatusEvents.Add(new StatusEvent
+        {
+            TaskId = taskId,
+            // 这不是状态迁移 —— from/to 留空
+            FromStatus = null,
+            ToStatus = null,
+            Source = TaskEventSource.Agent,
+            Actor = reviewer,
+            Note = $"开始第 {round.Round} 轮评审（{round.Items.Count} 个维度）",
+            EventType = TaskEventTypes.ReviewRoundOpened,
+            Payload = GuanfuJson.Serialize(new
+            {
+                round = round.Round,
+                dimensions = round.Items.Count,
+                commitHash,
+                reviewer
+            }),
+            CreatedAt = clock.UtcNow
+        });
+
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return ToDto(round);
     }
 
@@ -587,6 +589,7 @@ public sealed class ReviewService(
                          ?? throw new GuanfuException(
                              $"未知评审维度: {dimension}。合法值: {string.Join(", ", ReviewDimensions.Keys)}");
 
+        await using var transaction = await db.BeginWriteTransactionAsync(cancellationToken);
         var current = await LoadRoundAsync(taskId, round, cancellationToken)
                       ?? throw new NotFoundException("评审轮次", round?.ToString() ?? taskId.ToString());
 
@@ -640,19 +643,6 @@ public sealed class ReviewService(
         item.ClaimedBy = null;
         item.ClaimedUntil = null;
 
-        // 汇总：全部维度都有结论才算结束
-        var (decided, allPassed) = EvaluateDimensions(current.Items);
-
-        current.Verdict = !decided ? ReviewVerdict.Pending : (allPassed ? ReviewVerdict.Passed : ReviewVerdict.Failed);
-
-        if (decided)
-        {
-            current.FinishedAt = clock.UtcNow;
-            current.Summary ??= allPassed
-                ? "全部维度通过。"
-                : $"不通过: {string.Join("、", current.Items.Where(i => i.Status == ReviewStatus.Failed).Select(i => i.DimensionName))}";
-        }
-
         db.StatusEvents.Add(new StatusEvent
         {
             TaskId = taskId,
@@ -674,40 +664,9 @@ public sealed class ReviewService(
             CreatedAt = clock.UtcNow
         });
 
-        if (decided)
-        {
-            // 轮次收尾也要留痕：消费方按 EventType 就能 replay 出「第几轮什么时候定的什么结论」
-            db.StatusEvents.Add(new StatusEvent
-            {
-                TaskId = taskId,
-                FromStatus = null,
-                ToStatus = null,
-                Source = TaskEventSource.Agent,
-                Actor = item.Reviewer,
-                Note = $"第 {current.Round} 轮评审结束：{current.Verdict}",
-                EventType = TaskEventTypes.ReviewRoundClosed,
-                Payload = GuanfuJson.Serialize(new
-                {
-                    round = current.Round,
-                    verdict = current.Verdict.ToString(),
-                    skipped = current.Items.Count(i => i.Status == ReviewStatus.Skipped),
-                    commitHash = current.CommitHash,
-                    // 分工也留一份：事后翻账本就知道每条是谁说的
-                    judgements = current.Items
-                        .OrderBy(i => i.Order)
-                        .Select(i => new
-                        {
-                            dimension = i.Dimension,
-                            result = i.Status.ToString(),
-                            reviewer = i.Reviewer
-                        })
-                        .ToList()
-                }),
-                CreatedAt = clock.UtcNow
-            });
-        }
-
+        UpdateRoundConclusion(current, item.Reviewer, TaskEventSource.Agent);
         await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
 
         return ToItemDto(item);
     }
@@ -1076,7 +1035,9 @@ public sealed class ReviewService(
             current.Verdict.ToString(),
             failed,
             pending,
-            await CheckCommitAsync(taskId, current, cancellationToken),
+            current.PendingFindingCount > 0
+                ? $"本轮还有 {current.PendingFindingCount} 条发现项待裁决或复核。"
+                : await CheckCommitAsync(taskId, current, cancellationToken),
             pendingSpec,
             failedSpec);
     }
@@ -1255,7 +1216,49 @@ public sealed class ReviewService(
                 i.Reviewer)).ToList(),
             all.Count(i => i.Status == ReviewStatus.Pending),
             all.Count(i => i.Status == ReviewStatus.Failed),
-            ReadEvidence(round));
+            ReadEvidence(round),
+            ReadFindingLedger(round));
+    }
+
+    private void UpdateRoundConclusion(ReviewRound round, string? actor, TaskEventSource source)
+    {
+        var (dimensionsDecided, allPassed) = EvaluateDimensions(round.Items);
+        var previousVerdict = round.Verdict;
+        var finished = dimensionsDecided && round.PendingFindingCount == 0;
+        round.Verdict = !finished ? ReviewVerdict.Pending : allPassed ? ReviewVerdict.Passed : ReviewVerdict.Failed;
+
+        if (!finished)
+        {
+            if (round.FinishedAt is not null)
+            {
+                round.FinishedAt = null;
+                round.Summary = null;
+                AddFindingEvent(round, actor, source, TaskEventTypes.ReviewRoundReopened,
+                    $"第 {round.Round} 轮评审重新打开", new { round = round.Round });
+            }
+            return;
+        }
+
+        if (round.FinishedAt is not null && previousVerdict == round.Verdict)
+        {
+            return;
+        }
+
+        round.FinishedAt = clock.UtcNow;
+        round.Summary = allPassed ? "全部维度通过。" :
+            $"不通过: {string.Join("、", round.Items.Where(i => i.Status == ReviewStatus.Failed).Select(i => i.DimensionName))}";
+
+        AddFindingEvent(round, actor, source, TaskEventTypes.ReviewRoundClosed, $"第 {round.Round} 轮评审结束", new
+        {
+            round = round.Round,
+            verdict = round.Verdict.ToString(),
+            skipped = round.Items.Count(i => i.Status == ReviewStatus.Skipped),
+            commitHash = round.CommitHash,
+            judgements = round.Items.OrderBy(i => i.Order).Select(i => new
+            {
+                dimension = i.Dimension, result = i.Status.ToString(), reviewer = i.Reviewer
+            }).ToList()
+        });
     }
 
     private static ReviewEvidenceSnapshot? ReadEvidence(ReviewRound round) =>

@@ -541,6 +541,26 @@ def main() -> int:
     round_dto = started.get("round") or {}
     expect(started.get("ok") and len(round_dto.get("items") or []) == 7, "应开出 7 个维度的待办")
 
+    finding_inputs = [
+        {"key": f"OBS-{i:02d}", "severity": "medium", "title": f"发现 {i}", "description": "外部报告"}
+        for i in range(1, 21)
+    ]
+    finding_scope = {"taskId": task_id, "round": round_dto["round"]}
+    imported = mcp.call("guanfu_import_review_findings", {**finding_scope, "findings": finding_inputs[:12]})
+    expect(imported.get("ok") and len(imported["round"]["findingLedger"]["items"]) == 12, "MCP 能批量导入发现项")
+
+    def decide_finding(finding):
+        return mcp.call("guanfu_decide_review_finding", {
+            **finding_scope, "key": finding["key"], "status": "verified",
+            "reason": "已复核", "actor": "e2e-agent", "commitHash": "abc123", "expectedDecisionCount": 0,
+        })
+
+    expect(all(decide_finding(f).get("ok") for f in finding_inputs[:8]), "MCP 能逐项裁决")
+    retried = mcp.call("guanfu_import_review_findings", {**finding_scope, "findings": finding_inputs})
+    reimported_items = ((retried.get("round") or {}).get("findingLedger") or {}).get("items") or []
+    expect(len(reimported_items) == 20 and sum(bool(i["decisions"]) for i in reimported_items) == 8,
+           "中断后重导保留 8 条裁决并补齐到 20 项")
+
     pack = (mcp.call("guanfu_get_review_pack", {"taskId": task_id}).get("pack")) or {}
     dimensions = pack.get("dimensions") or []
     expect(len(dimensions) == 7, "评审包应有 7 个维度")
@@ -612,6 +632,13 @@ def main() -> int:
     )
     expect(current.get("pendingCount") == 0, "七条都评完了，不该还有待评")
     expect(current.get("failedCount") == 0, "七条都通过，不该有不通过")
+
+    expect(current.get("finishedAt") is None, "七个维度已完成时，仍待处理的发现项会延迟闭轮")
+    blocked = mcp.call("guanfu_update_status", {"taskId": task_id, "status": "Done"})
+    expect(not blocked.get("ok") and "发现项" in (blocked.get("error") or ""), "待处理发现项拦住任务结项")
+    expect(all(decide_finding(f).get("ok") for f in finding_inputs[8:]), "剩余发现项可全部裁决")
+    closed = mcp.call("guanfu_get_review", {"taskId": task_id}).get("round") or {}
+    expect(bool(closed.get("finishedAt")) and closed.get("verdict") == "Passed", "最后一项裁决后自动闭轮")
 
     print("\n-- 逐条判定完成定义 --")
     for item in spec_items:
@@ -851,6 +878,16 @@ def main() -> int:
     project_docs = rest_json(rest, "GET", f"/api/projects/{project_id}/documents")
     expect(any(d.get("fileName") == "项目总览.md" for d in project_docs),
            "REST 能列出直接挂在项目上的文档")
+
+    # 交付候选池：挂在迭代版本上的文档进池并带着版本名；挂在项目上的不进（不分迭代的不属于某个版本）
+    pool = rest_json(rest, "GET", f"/api/milestones/{milestone_id}/delivery/candidates")
+    pooled = pool.get("candidates", [])
+    expect("12月需求.md" in [c.get("title") for c in pooled]
+           and "项目总览.md" not in [c.get("title") for c in pooled],
+           "交付候选池收挂在迭代版本上的文档，不收挂在项目上的")
+    expect(any(c.get("title") == "12月需求.md" and c.get("milestoneName") == pool.get("milestoneName")
+               and c.get("taskKey") == "—" for c in pooled),
+           "候选池里挂在迭代版本上的文档带着版本名、不冒充哪个任务的")
 
     search_hits = rest_json(rest, "GET", f"/api/search?q={urllib.parse.quote('12月需求')}")
     expect(any(d.get("fileName") == "12月需求.md" for d in search_hits.get("documents", [])),

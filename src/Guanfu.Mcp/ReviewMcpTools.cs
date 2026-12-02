@@ -197,6 +197,45 @@ public sealed class ReviewMcpTools(IReviewService reviews, IAgentSessionAccessor
         }
     }
 
+    [McpServerTool(Name = "guanfu_import_review_findings")]
+    [Description("把外部报告的发现项批量登记到当前评审轮次。按编号去重，重复导入保留已有裁决。"
+        + "status 可省略或使用项目配置的非终态。等级、状态见项目配置或本轮 findingLedger.taxonomy。")]
+    public async Task<ReviewToolResult> ImportReviewFindingsAsync(
+        Guid taskId, int round, IReadOnlyList<ReviewFindingInput> findings, string? actor = null,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var result = await reviews.ImportFindingsAsync(taskId, round, findings,
+                actor ?? sessionAccessor?.CurrentAgentId, cancellationToken);
+            return new ReviewToolResult { Ok = true, Round = result };
+        }
+        catch (Exception ex) when (ex is GuanfuException or InvalidOperationException)
+        {
+            return ReviewToolResult.Fail(ex.Message);
+        }
+    }
+
+    [McpServerTool(Name = "guanfu_decide_review_finding")]
+    [Description("逐项裁决、记录修复或复核。status 使用本轮配置的状态键，reason 必填。"
+        + "commitHash 可登记外部提交。建议带 expectedDecisionCount 防止覆盖别人刚做的裁决。")]
+    public async Task<ReviewToolResult> DecideReviewFindingAsync(
+        Guid taskId, int round, string key, string status, string reason, string? commitHash = null,
+        string? actor = null, int? expectedDecisionCount = null, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var result = await reviews.DecideFindingAsync(taskId, round, key, status, reason, commitHash,
+                actor ?? sessionAccessor?.CurrentAgentId, cancellationToken: cancellationToken,
+                expectedDecisionCount: expectedDecisionCount);
+            return new ReviewToolResult { Ok = true, Round = result };
+        }
+        catch (Exception ex) when (ex is GuanfuException or InvalidOperationException)
+        {
+            return ReviewToolResult.Fail(ex.Message);
+        }
+    }
+
     [McpServerTool(Name = "guanfu_list_reviews")]
     [Description("列出任务的所有评审轮次与历史（每轮每个维度的结论都留痕）")]
     public async Task<ReviewToolResult> ListReviewsAsync(

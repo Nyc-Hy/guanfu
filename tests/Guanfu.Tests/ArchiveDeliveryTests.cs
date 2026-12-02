@@ -1,6 +1,8 @@
 using System.IO.Compression;
 using System.Text;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Guanfu.Application;
 using Guanfu.Application.Contracts;
 using Guanfu.Application.Services;
 using Guanfu.Domain;
@@ -80,6 +82,16 @@ public sealed class ArchiveDeliveryTests : IDisposable
     }
 
     private static Stream Text(string value) => new MemoryStream(Encoding.UTF8.GetBytes(value));
+
+    private DocumentService NewDocuments(GuanfuTestHost host, IDocumentStore store) =>
+        new(host.Db, new Documents.DocumentParserRegistry([new Documents.MarkdownDocumentParser()]), store, host.Clock);
+
+    private static async Task<DocumentDto> UploadAsync(
+        DocumentService documents, DocumentOwner owner, string fileName, string content)
+    {
+        using var stream = Text(content);
+        return await documents.UploadToAsync(owner, fileName, stream);
+    }
 
     // ---- 产物：能改，改完留版本 ----
 
@@ -272,6 +284,238 @@ public sealed class ArchiveDeliveryTests : IDisposable
     }
 
     [Fact]
+    public async Task 挂在迭代版本上的文档进候选池也能打包()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("测试项目");
+        var milestone = await host.Milestones.CreateAsync(project.Id, "12 月版本");
+        var sub = await host.Milestones.CreateAsync(project.Id, "登录功能", parentId: milestone.Id);
+        var other = await host.Milestones.CreateAsync(project.Id, "1 月版本");
+
+        var task = await host.Tasks.CreateAsync(project.Id, "写脚本的活", milestoneId: milestone.Id);
+        await host.Tasks.AddArtifactAsync(task.Id, ArtifactType.SqlScript, "建表.sql", "CREATE TABLE t(id int);");
+
+        var store = new TempDocumentStore(_root);
+        var documents = NewDocuments(host, store);
+        await UploadAsync(documents, DocumentOwner.OfMilestone(milestone.Id), "需求文档.md", "# 需求\n\n要做登录。");
+        await UploadAsync(documents, DocumentOwner.OfMilestone(sub.Id), "接口说明.md", "# 接口\n\nPOST /login");
+        var projectDoc = await UploadAsync(documents, DocumentOwner.OfProject(project.Id), "架构说明.md", "# 架构");
+        await UploadAsync(documents, DocumentOwner.OfMilestone(other.Id), "别的版本.md", "# 别的");
+        await UploadAsync(documents, DocumentOwner.OfTask(task.Id), "发布说明.md", "# 发布说明");
+
+        var delivery = new DeliveryPackageService(host.Db, store, new TempPackageStore(_root), host.Clock);
+
+        // 候选池：迭代版本上的（含子里程碑）排最前，任务自己的在后；
+        // 挂在项目上的（不分迭代）和别的版本上的都不在。
+        // 两篇是同一时刻传上去的（测试里的时钟不走），先后按文件名定 —— 只按时间排的话并列的几篇是随机的
+        var candidates = await delivery.ListCandidatesAsync(milestone.Id);
+        Assert.Equal(
+            ["接口说明.md", "需求文档.md", "发布说明.md", "建表.sql"],
+            candidates.Candidates.Select(c => c.Title).ToList());
+
+        var byTitle = candidates.Candidates.ToDictionary(c => c.Title);
+        var shared = byTitle["需求文档.md"];
+        Assert.Equal("—", shared.TaskKey);
+        Assert.Equal("—", shared.TaskTitle);
+        Assert.Equal("12 月版本", shared.MilestoneName);
+        Assert.Equal("登录功能", byTitle["接口说明.md"].MilestoneName);
+        Assert.Equal(task.Key, byTitle["发布说明.md"].TaskKey);
+        Assert.Null(byTitle["发布说明.md"].MilestoneName);
+
+        // 挂在项目上的文档勾了也不算 —— 它不属于任何一个版本的交付包
+        var refused = await Assert.ThrowsAsync<GuanfuException>(
+            () => delivery.CreateAsync(milestone.Id, [projectDoc.Id], "李四"));
+        Assert.Contains("不属于这个迭代版本", refused.Message);
+        Assert.Empty(await host.Db.DeliveryPackages.ToListAsync());
+
+        // 勾上迭代版本上的、子里程碑上的和任务自己的
+        var package = await delivery.CreateAsync(
+            milestone.Id,
+            candidates.Candidates.Select(c => c.ItemId).ToList(),
+            "李四");
+
+        Assert.Equal(4, package.ItemCount);
+        Assert.Contains("| 类别 | 名称 | 包内路径 | 来源 | 大小（字节） |", package.Manifest);
+        Assert.Contains("| 文档 | 需求文档.md | 文档/12 月版本-需求文档.md | 迭代版本 · 12 月版本 |", package.Manifest);
+        Assert.Contains("| 文档 | 接口说明.md | 文档/登录功能-接口说明.md | 迭代版本 · 登录功能 |", package.Manifest);
+        Assert.Contains($"| {task.Key} |", package.Manifest);
+
+        var path = await delivery.ResolvePathAsync(package);
+        using (var archive = ZipFile.OpenRead(path))
+        {
+            var names = archive.Entries.Select(e => e.FullName).ToList();
+            Assert.Contains("文档/12 月版本-需求文档.md", names);
+            Assert.Contains("文档/登录功能-接口说明.md", names);
+            Assert.Contains(names, n => n.StartsWith("文档/", StringComparison.Ordinal) && n.EndsWith("-发布说明.md", StringComparison.Ordinal));
+            Assert.Contains(names, n => n.StartsWith("产物/", StringComparison.Ordinal) && n.EndsWith("-建表.sql", StringComparison.Ordinal));
+
+            // 机器清单：挂在迭代版本上的文档没有任务，改带 milestone；任务自己的那格是 null
+            using var reader = new StreamReader(archive.GetEntry("manifest.json")!.Open());
+            using var json = JsonDocument.Parse(await reader.ReadToEndAsync());
+            var items = json.RootElement.GetProperty("items").EnumerateArray().ToList();
+
+            var sharedItem = items.Single(i => i.GetProperty("title").GetString() == "需求文档.md");
+            Assert.Equal("—", sharedItem.GetProperty("taskKey").GetString());
+            Assert.Equal("12 月版本", sharedItem.GetProperty("milestone").GetString());
+
+            var taskItem = items.Single(i => i.GetProperty("title").GetString() == "发布说明.md");
+            Assert.Equal(task.Key, taskItem.GetProperty("taskKey").GetString());
+            Assert.Equal(JsonValueKind.Null, taskItem.GetProperty("milestone").ValueKind);
+        }
+
+        // 来源任务只有那一个：挂在迭代版本上的文档不是哪个活的，不往任何任务的流水里写
+        var stored = host.Db.DeliveryPackages.Single();
+        Assert.Equal([task.Id], GuanfuJson.Deserialize<Guid[]>(stored.TaskIds!) ?? []);
+
+        var events = host.Db.StatusEvents
+            .Where(e => e.EventType == TaskEventTypes.DeliveryPacked)
+            .ToList();
+
+        Assert.Single(events);
+        Assert.Equal(task.Id, events[0].TaskId);
+
+        // 清单与包同时生成：之后列出来的包，条目还认得自己挂在哪个迭代版本上
+        var listed = Assert.Single(await delivery.ListAsync(milestone.Id));
+        Assert.Equal("12 月版本", listed.Items.Single(i => i.Title == "需求文档.md").MilestoneName);
+    }
+
+    [Fact]
+    public async Task 只有迭代版本上的文档没有任务也能打包()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("测试项目");
+        var milestone = await host.Milestones.CreateAsync(project.Id, "12 月版本");
+
+        var store = new TempDocumentStore(_root);
+        var documents = NewDocuments(host, store);
+        await UploadAsync(documents, DocumentOwner.OfMilestone(milestone.Id), "需求文档.md", "# 需求\n\n还没拆任务。");
+
+        var delivery = new DeliveryPackageService(host.Db, store, new TempPackageStore(_root), host.Clock);
+
+        // 任务还没拆出来，候选池里就只有迭代版本上的文档
+        var candidate = Assert.Single((await delivery.ListCandidatesAsync(milestone.Id)).Candidates);
+        Assert.Equal("需求文档.md", candidate.Title);
+
+        var package = await delivery.CreateAsync(milestone.Id, [candidate.ItemId], "李四");
+
+        Assert.Equal(1, package.ItemCount);
+        var item = Assert.Single(package.Items);
+        Assert.Equal("文档/12 月版本-需求文档.md", item.FileName);
+        Assert.Equal("迭代版本 · 12 月版本", UiText.DeliverySource(item.TaskKey, item.MilestoneName));
+
+        // 没有任务就没有留痕可写
+        var stored = host.Db.DeliveryPackages.Single();
+        Assert.Empty(GuanfuJson.Deserialize<Guid[]>(stored.TaskIds!) ?? []);
+        Assert.Empty(host.Db.StatusEvents.Where(e => e.EventType == TaskEventTypes.DeliveryPacked).ToList());
+    }
+
+    [Fact]
+    public async Task 发版包里挂在迭代版本上的SQL脚本能排进清单()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("测试项目");
+        var milestone = await host.Milestones.CreateAsync(project.Id, "12 月版本");
+        await host.Tasks.CreateAsync(project.Id, "迁移任务", milestoneId: milestone.Id);
+
+        var store = new TempDocumentStore(_root);
+        var documents = NewDocuments(host, store);
+        var script = await UploadAsync(
+            documents, DocumentOwner.OfMilestone(milestone.Id), "升级脚本.sql", "ALTER TABLE t ADD c int;");
+
+        var delivery = new DeliveryPackageService(host.Db, store, new TempPackageStore(_root), host.Clock);
+
+        var candidate = Assert.Single((await delivery.ListCandidatesAsync(milestone.Id)).Candidates);
+        Assert.True(candidate.IsSql);
+
+        var package = await delivery.CreateAsync(
+            milestone.Id,
+            [script.Id],
+            "李四",
+            release: new ReleasePackageOptions([new ReleaseSqlStep(script.Id, "deploy", "测试库", Category: "ddl")]));
+
+        var path = await delivery.ResolvePathAsync(package);
+        using var archive = ZipFile.OpenRead(path);
+        var names = archive.Entries.Select(e => e.FullName).ToList();
+        Assert.Contains(names, n => n.StartsWith("sql/deploy/", StringComparison.Ordinal) && n.EndsWith("-升级脚本.sql", StringComparison.Ordinal));
+
+        // 发布说明和机器清单里都说得清它是哪个版本的
+        using (var reader = new StreamReader(archive.GetEntry("发布说明.md")!.Open()))
+        {
+            Assert.Contains("| 上线 | 1 | 结构变更 | 测试库 | 迭代版本 · 12 月版本 |", await reader.ReadToEndAsync());
+        }
+
+        using (var reader = new StreamReader(archive.GetEntry("manifest.json")!.Open()))
+        {
+            using var json = JsonDocument.Parse(await reader.ReadToEndAsync());
+            var step = json.RootElement.GetProperty("release").GetProperty("sql")[0];
+            Assert.Equal(JsonValueKind.Null, step.GetProperty("taskId").ValueKind);
+            Assert.Equal("12 月版本", step.GetProperty("milestoneName").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task 发版自动收集SQL并按自定义分类生成正反顺序和清单()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("测试项目");
+        await host.Projects.UpdateConfigAsync(project.Id, releaseScriptTaxonomy:
+            new ReleaseScriptTaxonomy([new("schema", "架构升级"), new("seed", "初始数据")]));
+        var milestone = await host.Milestones.CreateAsync(project.Id, "12 月版本");
+        var task = await host.Tasks.CreateAsync(project.Id, "迁移", milestoneId: milestone.Id);
+
+        var deploySchema = await host.Tasks.AddArtifactAsync(task.Id, ArtifactType.SqlScript, "建表.sql", "CREATE TABLE t (id int);");
+        var deploySeed = await host.Tasks.AddArtifactAsync(task.Id, ArtifactType.SqlScript, "插入.sql", "INSERT INTO t VALUES (1);");
+        var rollbackSchema = await host.Tasks.AddArtifactAsync(task.Id, ArtifactType.SqlScript, "删表.sql", "DROP TABLE t;");
+        var rollbackSeed = await host.Tasks.AddArtifactAsync(task.Id, ArtifactType.SqlScript, "撤数据.sql", "DELETE FROM t WHERE id = 1;");
+        var delivery = new DeliveryPackageService(
+            host.Db, new TempDocumentStore(_root), new TempPackageStore(_root), host.Clock);
+
+        ReleaseSqlStep[] steps =
+        [
+            new(deploySeed.Id, "deploy", "测试库", Category: "seed"),
+            new(deploySchema.Id, "deploy", "测试库", Category: "schema"),
+            new(rollbackSchema.Id, "rollback", "测试库", Category: "schema"),
+            new(rollbackSeed.Id, "rollback", "测试库", Category: "seed")
+        ];
+        var missing = await Assert.ThrowsAsync<GuanfuException>(() =>
+            delivery.CreateAsync(milestone.Id, [], release: new ReleasePackageOptions(steps[..^1])));
+        Assert.Contains("撤数据.sql", missing.Message);
+        var unclassified = steps.ToArray();
+        unclassified[0] = unclassified[0] with { Category = null };
+        var invalid = await Assert.ThrowsAsync<GuanfuException>(() =>
+            delivery.CreateAsync(milestone.Id, [], release: new ReleasePackageOptions(unclassified)));
+        Assert.Contains("分类", invalid.Message);
+        Assert.Empty(await host.Db.DeliveryPackages.ToListAsync());
+
+        var package = await delivery.CreateAsync(milestone.Id, [], release: new ReleasePackageOptions(steps));
+        using var archive = ZipFile.OpenRead(await delivery.ResolvePathAsync(package));
+        using var reader = new StreamReader(archive.GetEntry("manifest.json")!.Open());
+        using var json = JsonDocument.Parse(await reader.ReadToEndAsync());
+        using var notesReader = new StreamReader(archive.GetEntry("发布说明.md")!.Open());
+        var notes = await notesReader.ReadToEndAsync();
+        var scripts = json.RootElement.GetProperty("release").GetProperty("sql").EnumerateArray().ToArray();
+        var manifestItems = json.RootElement.GetProperty("items").EnumerateArray().ToArray();
+
+        Assert.Equal(new[] { "schema", "seed", "seed", "schema" },
+            scripts.Select(s => s.GetProperty("category").GetString()));
+        Assert.Equal(new[] { 1, 2, 1, 2 }, scripts.Select(s => s.GetProperty("order").GetInt32()));
+        var previousPosition = -1;
+        foreach (var script in scripts)
+        {
+            var path = script.GetProperty("path").GetString()!;
+            var category = script.GetProperty("category").GetString();
+            Assert.StartsWith($"sql/{script.GetProperty("phase").GetString()}/{category}/", path);
+            Assert.NotNull(archive.GetEntry(path));
+            Assert.Equal(task.Key, script.GetProperty("taskKey").GetString());
+            var item = Assert.Single(manifestItems.Where(i => i.GetProperty("path").GetString() == path));
+            Assert.Equal(category, item.GetProperty("scriptCategory").GetString());
+            var position = notes.IndexOf(path, StringComparison.Ordinal);
+            Assert.True(position > previousPosition);
+            previousPosition = position;
+        }
+    }
+
+    [Fact]
     public async Task 没勾东西打不出包()
     {
         using var host = new GuanfuTestHost();
@@ -300,7 +544,7 @@ public sealed class ArchiveDeliveryTests : IDisposable
 
         var error = await Assert.ThrowsAsync<GuanfuException>(() =>
             delivery.CreateAsync(milestone.Id, [document.Id], release: new ReleasePackageOptions(
-                [new ReleaseSqlStep(document.Id, "deploy", "测试库")])));
+                [new ReleaseSqlStep(document.Id, "deploy", "测试库", Category: "ddl")])));
 
         Assert.Contains("迁移.sql", error.Message);
         Assert.Empty(await host.Db.DeliveryPackages.ToListAsync());
@@ -320,15 +564,22 @@ public sealed class ArchiveDeliveryTests : IDisposable
 
         await host.Tasks.AddArtifactAsync(task.Id, ArtifactType.SqlScript, "建表.sql", "SELECT 1;");
 
-        var delivery = new DeliveryPackageService(
-            host.Db, new TempDocumentStore(_root), new TempPackageStore(_root), host.Clock);
+        var store = new TempDocumentStore(_root);
+        await UploadAsync(
+            NewDocuments(host, store), DocumentOwner.OfMilestone(other.Id), "别的版本的需求.md", "# 别的");
+
+        var delivery = new DeliveryPackageService(host.Db, store, new TempPackageStore(_root), host.Clock);
 
         var candidates = await delivery.ListCandidatesAsync(milestone.Id);
         Assert.Empty(candidates.Candidates);
 
         var artifactId = host.Db.Artifacts.Single().Id;
+        var otherDocId = host.Db.Documents.Single(d => d.MilestoneId == other.Id).Id;
 
+        // 勾了别的版本的文档也一样：混着勾的时候，不是这个版本的条目悄悄不算；
+        // 一个都不是就明说
         await Assert.ThrowsAsync<GuanfuException>(
-            () => delivery.CreateAsync(milestone.Id, [artifactId], "李四"));
+            () => delivery.CreateAsync(milestone.Id, [artifactId, otherDocId], "李四"));
+        Assert.Empty(await host.Db.DeliveryPackages.ToListAsync());
     }
 }

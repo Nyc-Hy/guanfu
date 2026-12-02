@@ -1,0 +1,145 @@
+@inject IServiceScopeFactory ScopeFactory
+
+<section class="wb-panel">
+    <h3>发现项</h3>
+    @if (Review.FindingLedger is not { } ledger || ledger.Items.Count == 0)
+    {
+        <p class="wb-muted">本轮还没有导入发现项。</p>
+    }
+    else
+    {
+        <p class="wb-muted">@ledger.Items.Count 项 · @ledger.Items.Count(i => !ledger.IsTerminal(i.Status)) 项待处理</p>
+        <div class="wb-table-scroll">
+            <table class="wb-table">
+                <thead><tr><th>编号</th><th class="wb-col-finding">发现</th><th>等级</th><th>状态</th><th>裁决</th></tr></thead>
+                <tbody>
+                    @foreach (var item in ledger.Items)
+                    {
+                        <tr @key="item.Finding.Key" id="@UiText.ReviewFindingAnchor(Review.Round, item.Finding.Key)">
+                            <td>@item.Finding.Key</td>
+                            <td>
+                                <strong>@item.Finding.Title</strong>
+                                <div>@item.Finding.Description</div>
+                                @if (!string.IsNullOrWhiteSpace(item.Finding.File))
+                                {
+                                    <code>@item.Finding.File@(item.Finding.Line is int line ? $":{line}" : "")</code>
+                                }
+                            </td>
+                            <td>@(ledger.Taxonomy.Severities.First(o => o.Key == item.Finding.Severity).Label)</td>
+                            <td>@StatusLabel(ledger, item.Status)</td>
+                            <td>
+                                @if (item.Decisions.Count > 0)
+                                {
+                                    <details>
+                                        <summary>查看 @item.Decisions.Count 条裁决</summary>
+                                        @foreach (var decision in item.Decisions.Reverse())
+                                        {
+                                            <p>@StatusLabel(ledger, decision.Status) · @decision.DecidedBy · @decision.DecidedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</p>
+                                            <div>@decision.Reason</div>
+                                            @if (decision.CommitHash is not null)
+                                            {
+                                                <code>@decision.CommitHash</code>
+                                            }
+                                        }
+                                    </details>
+                                }
+                                @if (CanDecide)
+                                {
+                                    <button class="wb-btn wb-btn-link" disabled="@Busy" @onclick="() => Begin(item)">裁决</button>
+                                }
+                            </td>
+                        </tr>
+                        @if (CanDecide && Selected is { } selected && selected.Finding.Key == item.Finding.Key)
+                        {
+                            <tr>
+                                <td colspan="5">
+                                    <h4>裁决 @selected.Finding.Key · @selected.Finding.Title</h4>
+                                    <label class="wb-field-row">
+                                        <span>结果</span>
+                                        <select class="wb-input" @bind="Status">
+                                            @foreach (var option in ledger.Taxonomy.Statuses)
+                                            {
+                                                <option value="@option.Key">@option.Label</option>
+                                            }
+                                        </select>
+                                    </label>
+                                    <label class="wb-field-row">
+                                        <span>理由</span>
+                                        <textarea class="wb-input" maxlength="2000" @bind="Reason" @bind:event="oninput"></textarea>
+                                    </label>
+                                    <label class="wb-field-row">
+                                        <span>提交哈希（可选）</span>
+                                        <input class="wb-input" maxlength="200" @bind="CommitHash" />
+                                    </label>
+                                    <div class="wb-form-row">
+                                        <button class="wb-btn wb-btn-primary" disabled="@(Busy || string.IsNullOrWhiteSpace(Reason))" @onclick="SaveAsync">保存裁决</button>
+                                        <button class="wb-btn" disabled="@Busy" @onclick="Cancel">取消</button>
+                                    </div>
+                                    <ErrorNotice Error="Error" />
+                                </td>
+                            </tr>
+                        }
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public ReviewRoundDto Review { get; set; } = null!;
+    [Parameter] public bool CanDecide { get; set; }
+    [Parameter] public EventCallback Changed { get; set; }
+
+    private ReviewLedgerFinding? Selected { get; set; }
+    private string Status { get; set; } = "";
+    private string Reason { get; set; } = "";
+    private string? CommitHash { get; set; }
+    private bool Busy { get; set; }
+    private PageError? Error { get; set; }
+
+    private static string StatusLabel(ReviewFindingLedger ledger, string status) =>
+        ledger.Taxonomy.Statuses.First(o => o.Key == status).Label;
+
+    private void Begin(ReviewLedgerFinding item)
+    {
+        Selected = item;
+        Status = item.Status;
+        Reason = "";
+        CommitHash = null;
+        Error = null;
+    }
+
+    private void Cancel()
+    {
+        Selected = null;
+        Error = null;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (Busy || Selected is not { } selected)
+        {
+            return;
+        }
+        Busy = true;
+        Error = null;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            await scope.ServiceProvider.GetRequiredService<IReviewService>().DecideFindingAsync(
+                Review.TaskId, Review.Round, selected.Finding.Key, Status, Reason, CommitHash,
+                source: TaskEventSource.Human, expectedDecisionCount: selected.Decisions.Count);
+            Selected = null;
+            await Changed.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, "保存发现项裁决");
+        }
+        finally
+        {
+            Busy = false;
+        }
+    }
+}

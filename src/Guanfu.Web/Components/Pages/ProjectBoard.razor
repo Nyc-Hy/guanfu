@@ -116,7 +116,7 @@ else
 
     @* 先有迭代再有任务：项目页落在迭代上，任务从迭代里进去建。
        页签与「在看哪个迭代」都跟着 URL 走 —— 链接能直接发人（规矩 32）。
-       进到某个迭代之后，页签换成它自己的四页（任务 / 属性 / 文档 / 验收与交付）—— 一个对象一套页签，不摆右侧栏。 *@
+       进到某个迭代之后，页签换成迭代自己的（任务 / 属性 / 文档 / 待裁决 / 验收与交付）—— 一个对象一套页签，不摆右侧栏。 *@
     @if (InIteration)
     {
         <div class="wb-tabs" role="tablist">
@@ -131,6 +131,10 @@ else
             <button class="wb-tab @(ActiveTab == "docs" ? "wb-tab-active" : "")" role="tab"
                     aria-selected="@(ActiveTab == "docs")" @onclick='() => GoTab("docs")'>
                 文档
+            </button>
+            <button class="wb-tab @(ActiveTab == "findings" ? "wb-tab-active" : "")" role="tab"
+                    aria-selected="@(ActiveTab == "findings")" @onclick='() => GoTab("findings")'>
+                待裁决
             </button>
             <button class="wb-tab @(ActiveTab == "accept" ? "wb-tab-active" : "")" role="tab"
                     aria-selected="@(ActiveTab == "accept")" @onclick='() => GoTab("accept")'>
@@ -275,6 +279,10 @@ else
                 <DocumentPanel Owner="DocumentOwner.OfProject(ProjectId)" EmptyText="项目上还没有文档。" />
             </section>
         }
+    }
+    else if (ActiveTab == "findings" && ScopedMilestone is { } findingsMilestone)
+    {
+        <PendingReviewFindingsPanel @key="findingsMilestone.Id" MilestoneId="findingsMilestone.Id" />
     }
     else if (ActiveTab == "props")
     {
@@ -691,7 +699,7 @@ else
         {
             if (InIteration)
             {
-                return Tab is "props" or "accept" or "docs" ? Tab : "tasks";
+                return Tab is "props" or "accept" or "docs" or "findings" ? Tab : "tasks";
             }
 
             // 老链接「?tab=dispatch」是以前单独的「现在能干」页签 —— 落到任务页签的「建议先做」视图上
@@ -950,7 +958,7 @@ else
 
     /// <summary>
     /// 切页签。URL 是唯一真相 —— 深链能直接落到某一页。
-    /// 在迭代里面时页签是迭代自己的三页，地址上带着是哪个迭代。
+    /// 在迭代里面时，地址上带着是哪个迭代。
     /// </summary>
     private void GoTab(string tab)
     {

@@ -110,6 +110,29 @@ else
         }
     </section>
 
+    <section class="wb-panel">
+        <h3>评审发现项</h3>
+        <p class="wb-hint">每行填写「键 = 名称」。状态末尾加 * 表示终态，第一行状态是导入时的默认状态。本轮首次导入时保存配置。</p>
+        <label class="wb-field-row">
+            <span>等级</span>
+            <textarea class="wb-input" rows="5" @bind="FindingSeverities"></textarea>
+        </label>
+        <label class="wb-field-row">
+            <span>状态</span>
+            <textarea class="wb-input" rows="5" @bind="FindingStatuses"></textarea>
+        </label>
+    </section>
+
+    <section class="wb-panel">
+        <h3>发版脚本分类</h3>
+        <p class="wb-hint">每行填写「键 = 名称」。行序决定分类执行顺序，键用于包内目录。</p>
+        <label class="wb-field-row">
+            <span>分类</span>
+            <textarea class="wb-input" rows="5" @bind="ScriptCategories"></textarea>
+        </label>
+        <label><input type="checkbox" @bind="ReverseRollback" /> 回滚按反向顺序执行</label>
+    </section>
+
     @* 归档放在最下面、默认收起：它是「收走」的动作，不该跟「保存」挨在一起被误点 *@
     <section class="wb-panel">
         <div class="wb-card-head">
@@ -163,6 +186,11 @@ else
     /// <summary>正在归档 / 恢复。</summary>
     private bool Archiving { get; set; }
 
+    private string FindingSeverities { get; set; } = "";
+    private string FindingStatuses { get; set; } = "";
+    private string ScriptCategories { get; set; } = "";
+    private bool ReverseRollback { get; set; }
+
     private string Name { get; set; } = string.Empty;
     private string Description { get; set; } = string.Empty;
     private string RepoPath { get; set; } = string.Empty;
@@ -188,6 +216,13 @@ else
             using var scope = ScopeFactory.CreateScope();
             Config = await scope.ServiceProvider.GetRequiredService<IProjectService>().GetConfigAsync(ProjectId);
 
+            var findings = Config.ReviewFindingTaxonomy ?? ReviewFindingTaxonomy.Default;
+            var release = Config.ReleaseScriptTaxonomy ?? ReleaseScriptTaxonomy.Default;
+            FindingSeverities = string.Join("\n", findings.Severities.Select(o => $"{o.Key} = {o.Label}"));
+            FindingStatuses = string.Join("\n", findings.Statuses.OrderByDescending(o => o.Key == findings.InitialStatus)
+                .Select(o => $"{o.Key} = {o.Label}{(o.Terminal ? " *" : "")}"));
+            ScriptCategories = string.Join("\n", release.Categories.Select(o => $"{o.Key} = {o.Label}"));
+            ReverseRollback = release.ReverseRollback;
             Name = Config.Name;
             Description = Config.Description ?? string.Empty;
             RepoPath = Config.RepoPath ?? string.Empty;
@@ -220,6 +255,25 @@ else
         int.TryParse(MaxToolCallsPerTaskText?.Trim(), out var value) && value > 0
             ? value
             : 0;
+
+    private static IReadOnlyList<TaxonomyOption> ParseTaxonomyOptions(string text) =>
+        text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Select(line =>
+        {
+            var parts = line.Split('=', 2, StringSplitOptions.TrimEntries);
+            if (parts.Length != 2)
+            {
+                throw new GuanfuException($"配置行「{line}」应填写为「键 = 名称」。");
+            }
+            return new TaxonomyOption(parts[0], parts[1]);
+        }).ToList();
+
+    private ReviewFindingTaxonomy ParseFindingTaxonomy()
+    {
+        var statuses = ParseTaxonomyOptions(FindingStatuses).Select(o =>
+            new FindingStatusOption(o.Key, o.Label.TrimEnd('*').TrimEnd(), o.Label.EndsWith('*'))).ToList();
+        return new ReviewFindingTaxonomy(ParseTaxonomyOptions(FindingSeverities), statuses,
+            statuses.FirstOrDefault()?.Key ?? "");
+    }
 
     private async Task SaveAsync()
     {
@@ -260,7 +314,9 @@ else
                 NotificationFormat,
                 default,
                 ParseMaxConcurrentAgents(),
-                ParseMaxToolCallsPerTask());
+                ParseMaxToolCallsPerTask(),
+                ParseFindingTaxonomy(),
+                new ReleaseScriptTaxonomy(ParseTaxonomyOptions(ScriptCategories), ReverseRollback));
 
             MaxConcurrentAgentsText = Config.MaxConcurrentAgents.ToString();
             MaxToolCallsPerTaskText = Config.MaxToolCallsPerTask.ToString();

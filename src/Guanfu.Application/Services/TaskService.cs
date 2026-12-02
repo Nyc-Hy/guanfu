@@ -734,14 +734,13 @@ public sealed class TaskService(
     {
         actor = ResolveActor(actor);
         var terminal = TaskStatusMachine.IsTerminal(to);
-        await using var transaction = terminal ? null : await db.BeginWriteTransactionAsync(cancellationToken);
+        await using var transaction = await db.BeginWriteTransactionAsync(cancellationToken);
         var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == id, cancellationToken)
                    ?? throw new NotFoundException("任务", id);
 
         var from = task.Status;
         TaskStatusMachine.EnsureTransition(from, to);
 
-        // 分支守卫：绑了分支的任务，只有仓库当前就在那个分支上才允许开跑
         // 依赖守卫：前置任务没做完就不许开写代码
         if (to == TaskStatus.InDev)
         {
@@ -842,10 +841,7 @@ public sealed class TaskService(
         });
 
         await db.SaveChangesAsync(cancellationToken);
-        if (transaction is not null)
-        {
-            await transaction.CommitAsync(cancellationToken);
-        }
+        await transaction.CommitAsync(cancellationToken);
 
         return await SummaryWithPendingAsync(task, cancellationToken);
     }

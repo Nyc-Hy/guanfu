@@ -635,7 +635,8 @@ public static class GuanfuApi
                 null,
                 request.AgentCommand,
                 request.NotificationWebhookUrl, request.NotificationFormat, ct,
-                request.MaxConcurrentAgents, request.MaxToolCallsPerTask)));
+                request.MaxConcurrentAgents, request.MaxToolCallsPerTask,
+                request.ReviewFindingTaxonomy, request.ReleaseScriptTaxonomy)));
 
         // 归档 / 取消归档项目。归档不是删除 —— 项目从侧栏、总览和列表里收起来，随时能恢复。
         // 要人工凭证：把一个项目从所有人眼前收起来是人的决定；agent 没有这个工具，
@@ -1371,7 +1372,9 @@ public sealed record UpdateProjectConfigRequest(
     /// <summary>同时最多几个 agent 能领活（0 = 不限）。</summary>
     int? MaxConcurrentAgents = null,
     /// <summary>每个任务最多能调多少次工具（0 = 不限）。</summary>
-    int? MaxToolCallsPerTask = null);
+    int? MaxToolCallsPerTask = null,
+    ReviewFindingTaxonomy? ReviewFindingTaxonomy = null,
+    ReleaseScriptTaxonomy? ReleaseScriptTaxonomy = null);
 
 public sealed record CreateMilestoneRequest(
     string Name, string? Description, DateTimeOffset? DueAt,

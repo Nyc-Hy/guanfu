@@ -29,6 +29,8 @@ public class Project
     public string? RepoRemote { get; set; }
     public string? DefaultBranch { get; set; } = "main";
     public bool ManagedByGuanfu { get; set; }
+    public string? ReviewFindingTaxonomyJson { get; set; }
+    public string? ReleaseScriptTaxonomyJson { get; set; }
 
     /// <summary>
     /// 仓库根（git toplevel，已解符号链接的绝对路径）。这是**绑定键**：
@@ -1095,6 +1097,8 @@ public class ReviewRound
     public string? CommitHash { get; set; }
 
     public string? ReportEvidenceJson { get; set; }
+    public string? FindingLedgerJson { get; set; }
+    public int PendingFindingCount { get; set; }
 
     public List<ReviewItem> Items { get; set; } = [];
 

@@ -236,10 +236,11 @@ internal static class ReviewReportHtml
         }
         else
         {
-            Table(body, ["阶段", "顺序", "目标数据库", "来自任务", "脚本"],
+            Table(body, ["阶段", "顺序", "分类", "目标数据库", "来源", "脚本"],
                 scripts.Select(s => new[]
                 {
-                    Phase(s.Phase), s.Order.ToString(CultureInfo.InvariantCulture), s.Target, s.TaskKey, s.Path
+                    Phase(s.Phase), s.Order.ToString(CultureInfo.InvariantCulture), s.CategoryLabel, s.Target,
+                    UiText.DeliverySource(s.TaskKey, s.MilestoneName), s.Path
                 }));
         }
         body.AppendLine("</section>");
@@ -366,5 +367,11 @@ internal sealed record ReleaseReportTask(
     Guid Id, string Name, string Status, string ReportPath, ReviewRoundDto? Round, TestRun? TestRun,
     ReviewRoundDto? PreviousRound);
 
+/// <summary>
+/// 发版包里排进清单的一个 SQL 脚本。任务自己的带 <see cref="TaskId"/> / <see cref="TaskKey"/>；
+/// 直接挂在迭代版本上的脚本没有任务，<see cref="TaskKey"/> 是「—」，改带 <see cref="MilestoneName"/>。
+/// 怎么说法走 <see cref="UiText.DeliverySource"/>。
+/// </summary>
 internal sealed record PackagedSqlStep(
-    Guid ItemId, Guid TaskId, string TaskKey, string Phase, int Order, string Target, string Path);
+    Guid ItemId, Guid? TaskId, string TaskKey, string Phase, int Order, string Target, string Path,
+    string? MilestoneName, string Category, string CategoryLabel);
