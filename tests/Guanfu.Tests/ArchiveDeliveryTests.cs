@@ -516,6 +516,77 @@ public sealed class ArchiveDeliveryTests : IDisposable
     }
 
     [Fact]
+    public async Task 发版和评审导出按编号合并台账并保留原报告证据()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("测试项目");
+        var milestone = await host.Milestones.CreateAsync(project.Id, "12 月版本");
+        var task = await host.Tasks.CreateAsync(project.Id, "迁移", milestoneId: milestone.Id);
+        var round = await host.Reviews.StartAsync(task.Id);
+
+        await host.Reviews.RecordReportEvidenceAsync(task.Id, round.Round, 0, new ReviewReportEvidence(
+            null, null, null,
+            [
+                new(" obs-01 ", "deployment", "blocker", "open", "旧标题", "原报告证据", "Migration.sql:12"),
+                new("LEGACY", "testing", "low", "verified", "只在历史报告中", "原日志",
+                    Verification: "原复验记录")
+            ],
+            null, null, null));
+        await host.Reviews.ImportFindingsAsync(task.Id, round.Round,
+        [
+            new("OBS-01", "critical", "台账的标题", "新的描述"),
+            new("OBS-02", "high", "只在台账中", "需复核", "Checks.cs", 42)
+        ]);
+        await host.Reviews.DecideFindingAsync(task.Id, round.Round, "OBS-01", "fixed", "已补齐脚本");
+        await host.Reviews.DecideFindingAsync(task.Id, round.Round, "OBS-01", "verified",
+            "已复核 <迁移>", "abc123", actor: "review-agent");
+
+        var html = await host.Exports.ExportReviewReportAsync(task.Id, format: "html");
+        var markdown = await host.Exports.ExportReviewReportAsync(task.Id, format: "markdown");
+        using var json = JsonDocument.Parse(await host.Exports.ExportReviewReportAsync(task.Id, format: "json"));
+        var findings = json.RootElement.GetProperty("reportFindings").EnumerateArray().ToList();
+        Assert.Equal(new[] { "OBS-01", "OBS-02", "LEGACY" }, findings.Select(f => f.GetProperty("key").GetString()));
+        var adjudicated = findings[0];
+        Assert.Equal("verified", adjudicated.GetProperty("status").GetString());
+        Assert.True(adjudicated.GetProperty("terminal").GetBoolean());
+        Assert.Equal(2, adjudicated.GetProperty("decisions").GetArrayLength());
+        Assert.Equal("原报告证据", adjudicated.GetProperty("originalEvidence").GetProperty("evidence").GetString());
+        Assert.Equal(2, json.RootElement.GetProperty("findingLedger").GetProperty("items").GetArrayLength());
+        Assert.Equal(2, json.RootElement.GetProperty("reportEvidence").GetProperty("evidence").GetProperty("findings").GetArrayLength());
+
+        var delivery = new DeliveryPackageService(
+            host.Db, new TempDocumentStore(_root), new TempPackageStore(_root), host.Clock, reviews: host.Reviews);
+        var package = await delivery.CreateAsync(milestone.Id, [], release: new ReleasePackageOptions());
+        using var archive = ZipFile.OpenRead(await delivery.ResolvePathAsync(package));
+        using var indexReader = new StreamReader(archive.GetEntry("index.html")!.Open());
+        var index = await indexReader.ReadToEndAsync();
+        using var reportReader = new StreamReader(archive.GetEntry($"reports/{task.Key}.html")!.Open());
+        Assert.Equal(html, await reportReader.ReadToEndAsync());
+
+        foreach (var report in new[] { html, markdown, index })
+        {
+            Assert.Contains("3 个问题 · 1 个待处理", System.Net.WebUtility.HtmlDecode(report));
+            Assert.Contains("台账的标题", report);
+            Assert.Contains("只在台账中", report);
+            Assert.Contains("只在历史报告中", report);
+            Assert.Contains("已复核", report);
+            Assert.DoesNotContain("旧标题", report);
+        }
+        foreach (var report in new[] { html, markdown })
+        {
+            Assert.Contains("原报告证据", report);
+            Assert.Contains("原复验记录", report);
+            Assert.Contains("Migration.sql:12", report);
+            Assert.Contains("Checks.cs:42", report);
+            Assert.Contains("已补齐脚本", report);
+            Assert.Contains("review-agent", report);
+            Assert.Contains("已复核 &lt;迁移&gt;", report);
+            Assert.Contains("abc123", report);
+        }
+        Assert.Single(index.Split("<td>OBS-01</td>").Skip(1));
+    }
+
+    [Fact]
     public async Task 没勾东西打不出包()
     {
         using var host = new GuanfuTestHost();

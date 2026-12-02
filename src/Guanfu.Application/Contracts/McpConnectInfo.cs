@@ -40,7 +40,7 @@ public static class McpConnectInfo
 
                 return new ConnectSnippet(
                     kind,
-                    "在终端里执行（加 --scope project 就只对当前这个仓库生效）",
+                    "在仓库目录的终端执行（默认只在这个项目对你生效）",
                     $"claude mcp add --transport http guanfu {Endpoint(baseUrl)}{header}");
             }
 

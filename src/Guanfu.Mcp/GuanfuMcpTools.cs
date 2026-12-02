@@ -1035,7 +1035,8 @@ public sealed class GuanfuMcpTools(
 
     [McpServerTool(Name = "guanfu_export_review")]
     [Description(
-        "导出评审报告。round 不给就是最新一轮。format 传 markdown（默认）/ json / html（离线报告）。")]
+        "导出评审报告，包含按编号合并的发现项和裁决。round 不给就是最新一轮。" +
+        "format 传 markdown（默认）/ json（合并结果见 reportFindings）/ html（离线报告）。")]
     public async Task<ExportToolResult> ExportReviewAsync(
         Guid taskId,
         int? round = null,

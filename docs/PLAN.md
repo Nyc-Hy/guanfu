@@ -464,7 +464,7 @@ Guanfu.sln
 │  ├─ Guanfu.Application     用例服务、DTO、事件、审批编排
 │  ├─ Guanfu.Documents       文档解析引擎（MD/DOCX/PDF/diff → 统一模型）
 │  ├─ Guanfu.Infrastructure  EF Core/SQLite、文档存储、Git 只读检视（分支与 HEAD）、SQL Server 执行器、密钥加密
-│  ├─ Guanfu.Mcp             MCP 工具集（70 个工具）+ 注册
+│  ├─ Guanfu.Mcp             MCP 工具集 + 注册
 │  └─ Guanfu.Web             Blazor UI + REST API + /mcp 端点（宿主进程）、人工凭证、定时备份
 │     （Guanfu.Cli —— 命令行 + stdio↔HTTP 桥接 —— 已于 2026-11-29 移除）
 └─ tests/Guanfu.Tests        1052 项测试（`dotnet test` 的口径，理论用例的每一行各算一项；其中 13 项只在类 Unix 上跑）
@@ -618,9 +618,9 @@ agent 拿到上下文就知道现在能不能开跑。
 
 ---
 
-## 4. MCP 工具（70 个，下划线命名）
+## 4. MCP 工具（72 个，下划线命名）
 
-**观复组（55）**：`guanfu_list_projects` / `get_project` / `create_project` / `get_project_config` /
+**观复组（57）**：`guanfu_list_projects` / `get_project` / `create_project` / `get_project_config` /
 `get_project_spec` / `create_task` / `update_task` / `list_tasks` / `get_task` / **`get_task_by_key`**（按编号找任务）/
 `claim_task` / `release_task` / **`get_context`**（一次取全上下文）/ `get_my_work` / `get_handoff_pack` /
 `set_plan` / `update_status` / `add_artifact` / `report_test_result` / `post_event` /
@@ -630,7 +630,8 @@ agent 拿到上下文就知道现在能不能开跑。
 `update_milestone` / `delete_milestone` / `get_metrics` / `get_dispatch_board` / `suggest_tasks` /
 `get_usage` / `list_approvals` / `get_approval` / `await_approval` / `revoke_approval` /
 **`start_review`** / **`get_review_pack`** / `claim_review_dimension` / `claim_spec_item` /
-**`submit_review`** / `record_review_evidence` / `submit_spec_verdict` / **`list_reviews`** / **`get_review`** /
+**`submit_review`** / `record_review_evidence` / `import_review_findings` / `decide_review_finding` /
+`submit_spec_verdict` / **`list_reviews`** / **`get_review`** /
 **`export_events`** / **`export_review`** / `verify_audit_chain` / `verify_audit_archive` /
 `bind_session` / `get_session`
 

@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 import argparse
+import html
+import io
 import json
 import os
 import shutil
@@ -27,6 +29,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 
 DIMENSIONS = [
     "code_quality",
@@ -639,6 +642,62 @@ def main() -> int:
     expect(all(decide_finding(f).get("ok") for f in finding_inputs[8:]), "剩余发现项可全部裁决")
     closed = mcp.call("guanfu_get_review", {"taskId": task_id}).get("round") or {}
     expect(bool(closed.get("finishedAt")) and closed.get("verdict") == "Passed", "最后一项裁决后自动闭轮")
+
+    print("\n-- 导出评审报告并生成发版 ZIP --")
+    export_scope = {"taskId": task_id, "round": round_dto["round"]}
+    exported_html = mcp.call("guanfu_export_review", {**export_scope, "format": "html"})
+    exported_json = mcp.call("guanfu_export_review", {**export_scope, "format": "json"})
+    exported_markdown = mcp.call("guanfu_export_review", {**export_scope, "format": "markdown"})
+    review_html = html.unescape(exported_html.get("content") or "")
+    review_markdown = exported_markdown.get("content") or ""
+    review_findings = json.loads(exported_json.get("content") or "{}").get("reportFindings") or []
+    ledger_items = (closed.get("findingLedger") or {}).get("items") or []
+    expect(
+        [(f["key"], f["status"]) for f in review_findings]
+        == [(i["finding"]["key"], i["status"]) for i in ledger_items]
+        and len(review_findings) == 20,
+        "MCP JSON 导出的 20 个发现项及状态与台账一致",
+    )
+    expect(
+        "20 个问题 · 0 个待处理" in review_html and "20 个问题 · 0 个待处理" in review_markdown
+        and all(key in review_html and key in review_markdown
+                for key in ["OBS-01", "OBS-20", "已复核", "abc123"]),
+        "MCP HTML 和 Markdown 导出都能看到发现项与裁决",
+    )
+
+    scripts = [
+        ("deploy", "ddl", "上报统计.sql", "CREATE TABLE release_sample (id int);"),
+        ("rollback", "rollback", "回滚统计.sql", "DROP TABLE release_sample;"),
+    ]
+    steps = []
+    for phase, category, title, content in scripts:
+        artifact = mcp.call("guanfu_add_artifact", {
+            "taskId": task_id, "type": "SqlScript", "title": title, "content": content,
+        })
+        steps.append({"itemId": artifact["id"], "phase": phase, "target": "验收数据库", "category": category})
+
+    package = rest_json(rest, "POST", f"/api/milestones/{milestone_id}/delivery/packages", {
+        "itemIds": [], "release": {"sqlSteps": steps},
+    })
+    with urllib.request.urlopen(f"{rest}/api/delivery-packages/{package['id']}/download", timeout=30) as response:
+        zip_bytes = response.read()
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        index = html.unescape(archive.read("index.html").decode())
+        task_report = next(t for t in manifest["release"]["tasks"] if t["taskId"] == task_id)
+        report = html.unescape(archive.read(task_report["report"]).decode())
+        notes = archive.read("发布说明.md").decode()
+        expect(
+            index.count("<td>OBS-01</td>") == 1 and "20 个问题 · 0 个待处理" in index
+            and "已复核" in index and "abc123" in report and "OBS-20" in report,
+            "发版总览与包内任务报告都包含台账及裁决",
+        )
+        release_sql = manifest["release"]["sql"]
+        expect(
+            [(s["phase"], s["category"]) for s in release_sql] == [(p, c) for p, c, _, _ in scripts]
+            and all(s["path"] in archive.namelist() and s["path"] in notes for s in release_sql),
+            "发版 ZIP 的 SQL 路径、上线与回滚清单一致",
+        )
 
     print("\n-- 逐条判定完成定义 --")
     for item in spec_items:

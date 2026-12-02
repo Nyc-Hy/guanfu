@@ -325,6 +325,66 @@ agent 可调用 `guanfu_decide_review_finding`，提交编号、结果、理由�
 在项目「设置」中配置等级、状态及终态，首次导入时保存为本轮的口径。
 报告原件可通过 `guanfu_add_artifact` 的 `localPath` 随任务登记。
 
+#### Claude Code 调用示例
+
+从仓库目录[接入观复](#11-接-agentmcp)，打开新会话，在 `/mcp` 中确认 `guanfu` 已连接。
+以下是依次交给 Claude Code 调用的工具和参数。先替换 `taskId`，并用第一步返回的 `round.round` 填写实际轮次。
+任务尚未开轮时，先调用 `guanfu_start_review`。示例使用默认等级和状态。
+
+```json
+[
+  {
+    "tool": "guanfu_get_review",
+    "arguments": {"taskId": "<任务 ID>"}
+  },
+  {
+    "tool": "guanfu_import_review_findings",
+    "arguments": {
+      "taskId": "<任务 ID>",
+      "round": 1,
+      "findings": [
+        {
+          "key": "F-01",
+          "severity": "medium",
+          "title": "缺少空列表用例",
+          "description": "空列表返回值未被测试覆盖。",
+          "file": "tests/OrdersTests.cs",
+          "line": 42
+        }
+      ]
+    }
+  },
+  {
+    "tool": "guanfu_get_review",
+    "arguments": {"taskId": "<任务 ID>"}
+  },
+  {
+    "tool": "guanfu_decide_review_finding",
+    "arguments": {
+      "taskId": "<任务 ID>",
+      "round": 1,
+      "key": "F-01",
+      "status": "verified",
+      "reason": "已补齐空列表用例，复跑通过。",
+      "expectedDecisionCount": 0,
+      "commitHash": "abc1234"
+    }
+  },
+  {
+    "tool": "guanfu_export_review",
+    "arguments": {"taskId": "<任务 ID>", "round": 1, "format": "html"}
+  }
+]
+```
+
+逐步执行并确认每步返回 `ok: true`。第三步在 `round.findingLedger.items` 中读取发现项当前状态，
+用该项的 `decisions` 长度填写 `expectedDecisionCount`。如果项目自定义了状态，从
+`round.findingLedger.taxonomy` 读取本轮的选项。根据实际复核结果填写理由和可选提交哈希。
+导出结果的 `content` 可以保存为 HTML 后离线打开。
+
+任务 HTML、Markdown 和发版包总览按编号合并台账与报告证据。同编号采用台账状态，原报告的分类和证据仍可查。
+JSON 导出的 `reportFindings` 提供合并后的结果，同时保留 `findingLedger` 和 `reportEvidence` 原始字段。
+
 ### 回写全角度报告
 
 评审协调者调用 `guanfu_record_review_evidence`，传任务 ID、轮次、`expectedVersion` 和 `evidence`。
@@ -509,12 +569,12 @@ AI 写的脚本能跑，但不一定合乎生产口径 —— **人改是常态*
 
 ## 11. 接 agent（MCP）
 
-端点：`http://127.0.0.1:5177/mcp`（Streamable HTTP）。当前暴露 **70 个工具**，名字一律下划线。
+端点为 `http://127.0.0.1:5177/mcp`（Streamable HTTP）。工具使用下划线命名，当前目录见页面「MCP 工具」或协议 `tools/list`。
 **只支持走 HTTP 的客户端**（Claude Code / Codex / Cursor / ZCode / 其它）。
 只支持 stdio 的客户端不在支持范围内 —— 以前的 stdio 桥接（`guanfu mcp`）随命令行一起在 2026-11-29 移除。
 `/connect` 页按客户端给现成配置，选好客户端复制即用（单人形态下就是不带凭证的那几行）：
 
-- **Claude Code**（在终端里执行；加 `--scope project` 只对当前仓库生效）：
+- **Claude Code** 在仓库目录的终端执行。默认 `local` 作用域只在当前项目对本人可用。[作用域说明](https://code.claude.com/docs/en/mcp#local-scope)
 
   ```bash
   claude mcp add --transport http guanfu http://127.0.0.1:5177/mcp

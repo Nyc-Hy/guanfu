@@ -31,9 +31,9 @@ internal static class ReviewReportHtml
         var title = $"{name} · 评审报告";
         var body = new StringBuilder();
         var report = round?.ReportEvidence?.Evidence;
-        var findings = (report?.Findings ?? []).OrderBy(f => SeverityOrder(f.Severity)).ToList();
-        var previousKeys = previous?.ReportEvidence?.Evidence.Findings?
-            .Select(f => f.Key.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var findings = ReviewReportFinding.Collect(round);
+        var previousKeys = previous is null ? null : ReviewReportFinding.Collect(previous)
+            .Select(f => f.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         body.AppendLine("""
             <nav aria-label="报告目录"><a href="#overview">总览</a><a href="#dimensions">各维度</a>
@@ -55,12 +55,14 @@ internal static class ReviewReportHtml
         }
         else
         {
-            Table(body, ["编号", "分类", "优先级", "状态", "问题", "位置", "证据", "复验"],
+            Paragraph(body, ReviewReportFinding.Summary(findings));
+            Table(body, ["编号", "分类", "等级", "状态", "问题", "位置", "说明", "报告证据", "报告复验", "裁决记录"],
                 findings.Select(f => new[]
                 {
-                    f.Key, ReviewEvidenceRules.Categories[f.Category], Severity(f.Severity),
-                    previousKeys?.Contains(f.Key.Trim()) == false ? $"本轮新增 · {Status(f.Status)}" : Status(f.Status),
-                    f.Title, f.Location, f.Evidence, f.Verification
+                    f.Key, f.CategoryLabel, f.SeverityLabel,
+                    previousKeys?.Contains(f.Key) == false ? $"本轮新增 · {f.StatusLabel}" : f.StatusLabel,
+                    f.Title, f.Location, f.Description, f.OriginalEvidence?.Evidence, f.OriginalEvidence?.Verification,
+                    string.Join("\n", f.Decisions.Select(d => d.ToDisplayText()))
                 }), filter: true);
         }
         var untracked = (round?.Items ?? []).Where(i => i.Status == "Failed").Select(i => i.DimensionName).ToList();
@@ -68,9 +70,9 @@ internal static class ReviewReportHtml
         {
             Paragraph(body, $"未通过的评审维度：{string.Join("、", untracked)}。完整结论见各维度。");
         }
-        if (previousKeys is not null && report is not null)
+        if (previousKeys is not null && (report is not null || round?.FindingLedger is not null))
         {
-            var currentKeys = findings.Select(f => f.Key.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var currentKeys = findings.Select(f => f.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var absent = previousKeys.Where(id => !currentKeys.Contains(id)).ToList();
             if (absent.Count > 0)
             {
@@ -107,7 +109,8 @@ internal static class ReviewReportHtml
                 }
             }
 
-            var categoryFindings = findings.Where(f => f.Category == key || (f.RelatedCategories ?? []).Contains(key)).ToList();
+            var categoryFindings = findings.Where(f => f.OriginalEvidence is { } evidence &&
+                (evidence.Category == key || (evidence.RelatedCategories ?? []).Contains(key))).ToList();
             Paragraph(body, categoryFindings.Count > 0
                 ? $"问题编号 {string.Join("、", categoryFindings.Select(f => f.Key))}，详见总览。"
                 : "本轮未登记此分类的问题。");
@@ -210,9 +213,9 @@ internal static class ReviewReportHtml
         }
 
         body.AppendLine("</tbody></table></div></section><section id=\"findings\"><h2>版本评审问题</h2>");
-        var findings = tasks.SelectMany(t => (t.Round?.ReportEvidence?.Evidence.Findings ?? [])
+        var findings = tasks.SelectMany(t => ReviewReportFinding.Collect(t.Round)
                 .Select(f => (Task: t, Finding: f)))
-            .OrderBy(entry => SeverityOrder(entry.Finding.Severity))
+            .OrderBy(entry => entry.Finding.SeverityOrder)
             .ToList();
         if (findings.Count == 0)
         {
@@ -220,12 +223,12 @@ internal static class ReviewReportHtml
         }
         else
         {
-            Paragraph(body, $"{findings.Count} 个问题 · {findings.Count(f => f.Finding.Severity == "blocker" && f.Finding.Status != "verified")} 个阻塞项尚未通过复验");
-            Table(body, ["任务", "编号", "优先级", "状态", "问题"],
+            Paragraph(body, ReviewReportFinding.Summary(findings.Select(entry => entry.Finding).ToList()));
+            Table(body, ["任务", "编号", "等级", "状态", "问题"],
                 findings.Select(entry => new[]
                 {
-                    entry.Task.Name, entry.Finding.Key, Severity(entry.Finding.Severity),
-                    Status(entry.Finding.Status), entry.Finding.Title
+                    entry.Task.Name, entry.Finding.Key, entry.Finding.SeverityLabel,
+                    entry.Finding.StatusLabel, entry.Finding.Title
                 }), filter: true);
         }
 
@@ -269,16 +272,6 @@ internal static class ReviewReportHtml
         _ => "待评"
     };
 
-    private static int SeverityOrder(string severity) => severity switch
-    {
-        "blocker" => 0, "high" => 1, "medium" => 2, _ => 3
-    };
-
-    private static string Severity(string severity) => severity switch
-    {
-        "blocker" => "阻塞", "high" => "高", "medium" => "中", _ => "低"
-    };
-
     private static string Status(string status) => status switch
     {
         "open" => "待修复", "fixed" => "已修复待复验", "verified" => "已复验",
@@ -309,7 +302,7 @@ internal static class ReviewReportHtml
     {
         if (filter)
         {
-            body.AppendLine("""<label>筛选问题 <input type="search" data-table-filter placeholder="如 阻塞 待修复"></label>""");
+            body.AppendLine("""<label>筛选问题 <input type="search" data-table-filter placeholder="如 待裁决"></label>""");
         }
         body.AppendLine("<div class=\"table-scroll\"><table><thead><tr>");
         foreach (var header in headers)
