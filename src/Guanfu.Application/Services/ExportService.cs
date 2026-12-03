@@ -326,14 +326,15 @@ public sealed class ExportService(
             sb.AppendLine();
             sb.AppendLine(ReviewReportFinding.Summary(findings));
             sb.AppendLine();
-            sb.AppendLine("| 编号 | 分类 | 等级 | 状态 | 问题 | 位置 | 说明 | 报告证据 | 报告复验 |");
-            sb.AppendLine("|---|---|---|---|---|---|---|---|---|");
+            sb.AppendLine("| 编号 | 分类 | 等级 | 状态 | 问题 | 位置 | 说明 | 报告证据 | 报告复验 | 来源轮次 |");
+            sb.AppendLine("|---|---|---|---|---|---|---|---|---|---|");
             foreach (var finding in findings)
             {
                 string?[] cells =
                 [
                     finding.Key, finding.CategoryLabel, finding.SeverityLabel, finding.StatusLabel, finding.Title,
-                    finding.Location, finding.Description, finding.OriginalEvidence?.Evidence, finding.OriginalEvidence?.Verification
+                    finding.Location, finding.Description, finding.OriginalEvidence?.Evidence, finding.OriginalEvidence?.Verification,
+                    finding.SourceRound is int sourceRound ? $"第 {sourceRound} 轮" : "本轮登记"
                 ];
                 sb.AppendLine($"| {string.Join(" | ", cells.Select(EscapeFindingCell))} |");
             }

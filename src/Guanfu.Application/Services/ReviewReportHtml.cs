@@ -56,13 +56,14 @@ internal static class ReviewReportHtml
         else
         {
             Paragraph(body, ReviewReportFinding.Summary(findings));
-            Table(body, ["编号", "分类", "等级", "状态", "问题", "位置", "说明", "报告证据", "报告复验", "裁决记录"],
+            Table(body, ["编号", "分类", "等级", "状态", "问题", "位置", "说明", "报告证据", "报告复验", "裁决记录", "来源轮次"],
                 findings.Select(f => new[]
                 {
                     f.Key, f.CategoryLabel, f.SeverityLabel,
                     previousKeys?.Contains(f.Key) == false ? $"本轮新增 · {f.StatusLabel}" : f.StatusLabel,
                     f.Title, f.Location, f.Description, f.OriginalEvidence?.Evidence, f.OriginalEvidence?.Verification,
-                    string.Join("\n", f.Decisions.Select(d => d.ToDisplayText()))
+                    string.Join("\n", f.Decisions.Select(d => d.ToDisplayText())),
+                    f.SourceRound is int sourceRound ? $"第 {sourceRound} 轮" : "本轮登记"
                 }), filter: true);
         }
         var untracked = (round?.Items ?? []).Where(i => i.Status == "Failed").Select(i => i.DimensionName).ToList();

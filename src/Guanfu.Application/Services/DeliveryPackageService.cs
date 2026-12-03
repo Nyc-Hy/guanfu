@@ -146,7 +146,8 @@ public sealed class DeliveryPackageService(
                 "—",
                 true,
                 IsSqlFile(doc.FileName),
-                MilestoneName: scope.MilestoneNames[doc.MilestoneId!.Value]));
+                MilestoneName: scope.MilestoneNames[doc.MilestoneId!.Value],
+                Sha256: await DocumentHashAsync(doc, cancellationToken)));
         }
 
         if (tasks.Count > 0)
@@ -172,7 +173,8 @@ public sealed class DeliveryPackageService(
                     task.Key ?? task.Title,
                     task.Title,
                     true,
-                    IsSqlFile(doc.FileName)));
+                    IsSqlFile(doc.FileName),
+                    Sha256: await DocumentHashAsync(doc, cancellationToken)));
             }
 
             var artifacts = await db.Artifacts.AsNoTracking()
@@ -201,7 +203,8 @@ public sealed class DeliveryPackageService(
                     task.Title,
                     true,
                     IsSqlArtifact(artifact),
-                    artifact.Revision));
+                    artifact.Revision,
+                    Sha256: Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(artifact.Content!))).ToLowerInvariant()));
             }
         }
 
@@ -287,7 +290,7 @@ public sealed class DeliveryPackageService(
             var bytes = await ReadDocumentBytesAsync(doc, cancellationToken);
             var source = SourceOf(doc);
             var entryName = EntryPath(doc.Id, source, doc.FileName, "文档");
-            AddEntry("文档", doc.FileName, entryName, bytes, source, category: sqlPlan.GetValueOrDefault(doc.Id).Step?.Category);
+            AddEntry("文档", doc.FileName, entryName, bytes, source, category: sqlPlan.GetValueOrDefault(doc.Id).Step?.Category, itemId: doc.Id);
         }
 
         foreach (var artifact in artifacts)
@@ -301,7 +304,7 @@ public sealed class DeliveryPackageService(
             var entryName = EntryPath(artifact.Id, artifactSource, GuessFileName(artifact), "产物");
             var bytes = Encoding.UTF8.GetBytes(artifact.Content!);
             AddEntry(UiText.ArtifactTypeLabel(artifact.Type), artifact.Title, entryName, bytes, artifactSource,
-                artifact.Revision, sqlPlan.GetValueOrDefault(artifact.Id).Step?.Category);
+                artifact.Revision, sqlPlan.GetValueOrDefault(artifact.Id).Step?.Category, artifact.Id);
         }
 
         List<ReleaseReportTask>? releaseTasks = null;
@@ -357,6 +360,7 @@ public sealed class DeliveryPackageService(
             },
             items = items.Select(i => new
             {
+                itemId = i.ItemId,
                 kind = i.Kind,
                 title = i.Title,
                 path = i.FileName,
@@ -486,13 +490,13 @@ public sealed class DeliveryPackageService(
         }
 
         void AddEntry(string kind, string title, string path, byte[] bytes, DeliverySource? source = null,
-            int? revision = null, string? category = null)
+            int? revision = null, string? category = null, Guid? itemId = null)
         {
             var task = source?.Task;
             entries.Add((path, bytes));
             items.Add(new DeliveryPackageItemDto(kind, title, path, task?.Key ?? task?.Title ?? "—", task?.Title ?? "—",
                 bytes.LongLength, revision, Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(),
-                source?.MilestoneName, category));
+                source?.MilestoneName, category, itemId));
         }
 
         return ToDto(package, items);
@@ -673,6 +677,20 @@ public sealed class DeliveryPackageService(
         catch (JsonException)
         {
             return [];
+        }
+    }
+
+    private async Task<string?> DocumentHashAsync(Document doc, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(doc.StoredPath)) return null;
+        try
+        {
+            await using var stream = File.OpenRead(documents.ResolveAbsolutePath(doc.StoredPath));
+            return Convert.ToHexString(await SHA256.HashDataAsync(stream, ct)).ToLowerInvariant();
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
         }
     }
 

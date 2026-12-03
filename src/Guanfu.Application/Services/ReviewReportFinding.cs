@@ -6,7 +6,7 @@ namespace Guanfu.Application.Services;
 internal sealed record ReviewReportFinding(
     string Key, string Title, string Severity, string SeverityLabel, string Status, string StatusLabel,
     bool Terminal, int SeverityOrder, string? Location, string? Description, ReviewFinding? OriginalEvidence,
-    IReadOnlyList<ReportFindingDecision> Decisions)
+    IReadOnlyList<ReportFindingDecision> Decisions, int? SourceRound = null)
 {
     internal static IReadOnlyList<ReviewReportFinding> Collect(ReviewRoundDto? round)
     {
@@ -51,7 +51,7 @@ internal sealed record ReviewReportFinding(
                     finding.Description, original,
                     item.Decisions.Select(d => new ReportFindingDecision(
                         d.Status, statusOptions[d.Status].Label, d.DecidedBy, d.Reason, d.DecidedAt, d.CommitHash))
-                        .ToList());
+                        .ToList(), item.SourceRound);
             }
         }
 

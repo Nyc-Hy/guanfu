@@ -111,6 +111,45 @@ public class ReviewGateTests
         await host.Tasks.ChangeStatusAsync(taskId, TaskStatus.Done);
     }
 
+    [Fact]
+    public async Task 新轮带入全部旧项待复核且旧轮裁决保持原样()
+    {
+        var (host, _, taskId) = await SetupAsync();
+        using var scope = host;
+        await MoveToReviewAsync(host, taskId);
+        var first = await host.Reviews.StartAsync(taskId);
+        var findings = Enumerable.Range(1, 5).Select(n =>
+            new ReviewFindingInput($"F-{n}", "high", $"问题 {n}", "待验证")).ToList();
+        await host.Reviews.ImportFindingsAsync(taskId, first.Round, findings);
+        foreach (var finding in findings)
+            await host.Reviews.DecideFindingAsync(taskId, first.Round, finding.Key, "verified", "首轮验证");
+        var next = await host.Reviews.StartAsync(taskId, "复核者");
+        Assert.Equal(5, next.FindingLedger!.Items.Count(i => !next.FindingLedger.IsTerminal(i.Status)));
+        Assert.All(next.FindingLedger!.Items, item =>
+        {
+            Assert.Equal(first.Round, item.SourceRound);
+            Assert.Equal("open", item.Status);
+            Assert.Empty(item.Decisions);
+        });
+        await host.Reviews.ImportFindingsAsync(taskId, next.Round, findings.Take(2).ToList());
+        await PassAllAsync(host, taskId);
+        foreach (var finding in findings.Take(2))
+            await host.Reviews.DecideFindingAsync(taskId, next.Round, finding.Key, "verified", "新版本验证", "commit-2");
+        var current = (await host.Reviews.GetCurrentAsync(taskId))!;
+        Assert.Equal(3, current.FindingLedger!.Items.Count(i => !current.FindingLedger.IsTerminal(i.Status)));
+        Assert.Contains("第 1 轮", await host.Exports.ExportReviewReportAsync(taskId));
+        Assert.Contains("第 1 轮", await host.Exports.ExportReviewReportAsync(taskId, format: "html"));
+        Assert.Contains("sourceRound", await host.Exports.ExportReviewReportAsync(taskId, format: "json"));
+        await Assert.ThrowsAsync<ReviewGateException>(() => host.Tasks.ChangeStatusAsync(taskId, TaskStatus.Done));
+        foreach (var finding in findings.Skip(2))
+            await host.Reviews.DecideFindingAsync(taskId, next.Round, finding.Key, "verified", "补齐复验");
+        Assert.NotNull((await host.Reviews.GetCurrentAsync(taskId))!.FinishedAt);
+        var history = await host.Reviews.ListAsync(taskId);
+        Assert.All(history.Single(r => r.Round == first.Round).FindingLedger!.Items,
+            item => Assert.Equal("首轮验证", Assert.Single(item.Decisions).Reason));
+        await host.Tasks.ChangeStatusAsync(taskId, TaskStatus.Done);
+    }
+
     // ---- 17. 评审包里的任务摘要字段要全 ----
 
     [Fact]

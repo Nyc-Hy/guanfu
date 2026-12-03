@@ -11,6 +11,30 @@ namespace Guanfu.Tests;
 public class AgentHandoffTests
 {
     [Fact]
+    public async Task 首页跨项目待接手在重新认领及归档后移除()
+    {
+        using var host = new GuanfuTestHost();
+        var a = await host.Projects.CreateAsync("项目甲");
+        var b = await host.Projects.CreateAsync("项目乙");
+        var ta = await host.Tasks.CreateAsync(a.Id, "甲任务");
+        var tb = await host.Tasks.CreateAsync(b.Id, "乙任务");
+        await host.Tasks.ClaimAsync(ta.Id, "agent-a");
+        await host.Tasks.ReleaseAsync(ta.Id, "agent-a", "需要继续复核");
+        await host.Tasks.ClaimAsync(tb.Id, "agent-b");
+        await host.Tasks.ReleaseAsync(tb.Id, "agent-b", "等待接手");
+        var overview = new OverviewService(host.Db, host.Clock);
+        var data = await overview.GetAsync();
+        Assert.Equal(2, data.PendingHandoffs.Count);
+        Assert.Contains(data.PendingHandoffs, i => i.TaskId == ta.Id && i.Reason == "需要继续复核");
+        await host.Tasks.ClaimAsync(ta.Id, "agent-c");
+        Assert.Equal(tb.Id, Assert.Single((await overview.GetAsync()).PendingHandoffs).TaskId);
+        var project = await host.Db.Projects.FindAsync(b.Id);
+        project!.IsArchived = true;
+        await host.Db.SaveChangesAsync();
+        Assert.Empty((await overview.GetAsync()).PendingHandoffs);
+    }
+
+    [Fact]
     public async Task 活从一个agent转手到另一个要留痕()
     {
         using var host = new GuanfuTestHost();

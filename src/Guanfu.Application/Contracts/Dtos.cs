@@ -190,7 +190,8 @@ public sealed record DeliveryCandidateDto(
     bool HasContent,
     bool IsSql = false,
     int? ArtifactVersion = null,
-    string? MilestoneName = null);
+    string? MilestoneName = null,
+    string? Sha256 = null);
 
 /// <summary>一个迭代版本下能打包的东西（候选项 + 已打过的包）。</summary>
 public sealed record DeliveryCandidatesDto(
@@ -240,7 +241,8 @@ public sealed record DeliveryPackageItemDto(
     int? ArtifactVersion = null,
     string? Sha256 = null,
     string? MilestoneName = null,
-    string? ScriptCategory = null);
+    string? ScriptCategory = null,
+    Guid? ItemId = null);
 
 public sealed record PlanDto(
     Guid Id,

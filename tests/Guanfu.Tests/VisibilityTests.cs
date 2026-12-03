@@ -27,6 +27,27 @@ public sealed class VisibilityTests
         new(id, "u" + id.ToString("N")[..4], "成员" + id.ToString("N")[..4], role);
 
     [Fact]
+    public async Task 待接手清单隐藏其他成员的任务()
+    {
+        using var host = new GuanfuTestHost();
+        var members = new MemberService(host.Db, host.Clock);
+        var alice = await members.CreateAsync("alice", "爱丽丝", "password-1");
+        var bob = await members.CreateAsync("bob", "鲍勃", "password-2");
+        var project = await host.Projects.CreateAsync("测试项目");
+        var mine = await host.Tasks.CreateAsync(project.Id, "我的交接");
+        var theirs = await host.Tasks.CreateAsync(project.Id, "别人的交接");
+        await host.Tasks.SetAssignmentAsync(mine.Id, "爱丽丝", assigneeMemberId: alice.Id);
+        await host.Tasks.SetAssignmentAsync(theirs.Id, "鲍勃", assigneeMemberId: bob.Id);
+        foreach (var task in new[] { mine, theirs })
+        {
+            await host.Tasks.ClaimAsync(task.Id, "agent");
+            await host.Tasks.ReleaseAsync(task.Id, "agent", "交接");
+        }
+        var overview = new OverviewService(host.Db, host.Clock, new FakeScope(Member(alice.Id)));
+        Assert.Equal(mine.Id, Assert.Single((await overview.GetAsync()).PendingHandoffs).TaskId);
+    }
+
+    [Fact]
     public async Task 普通成员只看得到自己的活()
     {
         using var host = new GuanfuTestHost();

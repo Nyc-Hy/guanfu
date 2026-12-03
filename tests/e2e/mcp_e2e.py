@@ -963,6 +963,29 @@ def main() -> int:
     expect(not bad_list.get("ok") and "恰好" in str(bad_list.get("error")),
            "doc_list 归属给了两个应报错并说明怎么给")
 
+    section("跨轮发现项复核")
+    recheck = mcp.call("guanfu_create_task", {"projectId": project_id, "title": "跨轮复核验收"})
+    recheck_id = recheck["id"]
+    move_to_review(recheck_id)
+    first = mcp.call("guanfu_start_review", {"taskId": recheck_id})["round"]
+    entries = finding_inputs[:2]
+    mcp.call("guanfu_import_review_findings", {"taskId": recheck_id, "round": first["round"], "findings": entries})
+    for entry in entries:
+        mcp.call("guanfu_decide_review_finding", {"taskId": recheck_id, "round": first["round"],
+            "key": entry["key"], "status": "verified", "reason": "首轮已检查"})
+    second = mcp.call("guanfu_start_review", {"taskId": recheck_id})["round"]
+    inherited = second["findingLedger"]["items"]
+    expect(len(inherited) == 2 and all(i.get("sourceRound") == first["round"] and
+        i["status"] == "open" and not i["decisions"] for i in inherited),
+        "新轮自动带入旧发现项并逐项待复核")
+    retried = mcp.call("guanfu_import_review_findings", {"taskId": recheck_id,
+        "round": second["round"], "findings": entries[:1]})
+    expect(len(retried["round"]["findingLedger"]["items"]) == 2,
+        "新报告漏写旧问题时待复核清单仍保留它")
+    report = mcp.call("guanfu_export_review", {"taskId": recheck_id, "format": "json"})
+    expect(all(i.get("sourceRound") == first["round"] for i in json.loads(report["content"])["reportFindings"]),
+        "MCP 导出保留跨轮来源")
+
     section("结果")
     if FAILURES:
         print(f"❌ 失败 {len(FAILURES)} 项:")
