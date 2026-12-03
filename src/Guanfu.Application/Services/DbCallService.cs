@@ -1,3 +1,4 @@
+using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Guanfu.Application.Contracts;
 using Guanfu.Domain;
@@ -21,12 +22,16 @@ public sealed record DbCallRecordEntry(
     string? Outcome,
     Guid? ApprovalId,
     string? CallerId,
-    long DurationMs);
+    long DurationMs,
+    DbQuerySnapshot? QueryResult = null);
 
 public interface IDbCallService
 {
     /// <summary>记一条数据库调用。落库失败不能把主流程带崩。</summary>
     Task RecordAsync(DbCallRecordEntry entry, CancellationToken cancellationToken = default);
+
+    /// <summary>按调用记录的可见范围读取单条查询结果。</summary>
+    Task<DbQuerySnapshot?> GetQueryResultAsync(Guid id, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// 查数据库调用记录。过滤条件全为 null / 空 = 不过滤。
@@ -72,11 +77,14 @@ public interface IDbCallService
 public sealed class DbCallService(IAppDbContext db, IClock clock,
     ICurrentMemberScope? currentMember = null) : IDbCallService
 {
-    /// <summary>目标表列的存储上限（与 EF 配置的 HasMaxLength(2000) 一致）。</summary>
-    internal const int TargetTablesMaxChars = 2000;
+    public const int TargetTablesMaxChars = 16_000;
 
-    /// <summary>SQL 原文列的存储上限（与 EF 配置的 HasMaxLength(16000) 一致）。</summary>
-    internal const int SqlMaxChars = 16000;
+    public const int SqlMaxChars = 64_000;
+
+    private const int SnapshotMaxBytes = 64 * 1024;
+    private const int SnapshotMaxRows = 100;
+    private const int SnapshotMaxColumns = 64;
+    private const int SnapshotMaxCellChars = 1_000;
 
     private const int ServerMaxChars = 500;
     private const int DatabaseMaxChars = 200;
@@ -91,7 +99,7 @@ public sealed class DbCallService(IAppDbContext db, IClock clock,
         // 直接写进去会撞外键约束，整条记录都丢。查一下存在再写。
         var taskId = entry.TaskId;
         if (taskId is not null &&
-            !await db.Tasks.AnyAsync(t => t.Id == taskId.Value, cancellationToken))
+            !await db.Tasks.AnyAsync(t => t.Id == taskId.Value && t.ProjectId == entry.ProjectId, cancellationToken))
         {
             taskId = null;
         }
@@ -111,6 +119,7 @@ public sealed class DbCallService(IAppDbContext db, IClock clock,
             TargetTables = JoinTables(entry.TargetTables),
             RowsAffected = entry.RowsAffected,
             Outcome = Cap(entry.Outcome, OutcomeMaxChars),
+            QueryResultJson = entry.QueryResult is { } result ? SerializeSnapshot(result) : null,
             ApprovalId = entry.ApprovalId,
             CallerId = Cap(entry.CallerId, CallerIdMaxChars),
             DurationMs = entry.DurationMs,
@@ -118,6 +127,13 @@ public sealed class DbCallService(IAppDbContext db, IClock clock,
         });
 
         await db.SaveChangesAsync(cancellationToken);
+    }
+
+    public async Task<DbQuerySnapshot?> GetQueryResultAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        var json = await VisibleCalls().Where(r => r.Id == id)
+            .Select(r => r.QueryResultJson).SingleOrDefaultAsync(cancellationToken);
+        return json is null ? null : GuanfuJson.Deserialize<DbQuerySnapshot>(json);
     }
 
     public async Task<(IReadOnlyList<DbCallRecordDto> Rows, int Total)> ListAsync(
@@ -134,7 +150,7 @@ public sealed class DbCallService(IAppDbContext db, IClock clock,
         CancellationToken cancellationToken = default,
         string? sql = null)
     {
-        var query = db.DbCallRecords.AsNoTracking();
+        var query = VisibleCalls();
 
         if (projectId is not null)
         {
@@ -199,20 +215,26 @@ public sealed class DbCallService(IAppDbContext db, IClock clock,
         var skip = Math.Max(offset, 0);
 
         var rows = await query
-            .Include(r => r.Project)
-            .Include(r => r.Task)
             .OrderByDescending(r => r.CreatedAt)
             .Skip(skip)
             .Take(pageSize)
+            .Select(r => new
+            {
+                r.Id, r.ProjectId, ProjectName = r.Project == null ? null : r.Project.Name,
+                r.TaskId, TaskKey = r.Task == null ? null : r.Task.Key,
+                r.ConnectionId, r.ToolName, r.Server, r.Database, r.Sql, r.Kind, r.TargetTables,
+                r.RowsAffected, r.Outcome, r.ApprovalId, r.CallerId, r.DurationMs, r.CreatedAt,
+                HasResult = r.QueryResultJson != null
+            })
             .ToListAsync(cancellationToken);
 
         var dtos = rows
             .Select(r => new DbCallRecordDto(
                 r.Id,
                 r.ProjectId,
-                r.Project?.Name ?? string.Empty,
+                r.ProjectName ?? string.Empty,
                 r.TaskId,
-                r.Task?.Key,
+                r.TaskKey,
                 r.ConnectionId,
                 r.ToolName,
                 r.Server,
@@ -225,10 +247,52 @@ public sealed class DbCallService(IAppDbContext db, IClock clock,
                 r.ApprovalId,
                 r.CallerId,
                 r.DurationMs,
-                r.CreatedAt))
+                r.CreatedAt,
+                r.HasResult,
+                r.Sql is { Length: 16_000 or SqlMaxChars } && r.Sql.EndsWith('…'),
+                r.TargetTables?.EndsWith('…') == true))
             .ToList();
 
         return (dtos, total);
+    }
+
+    private IQueryable<DbCallRecord> VisibleCalls()
+    {
+        var query = db.DbCallRecords.AsNoTracking();
+        var scope = currentMember?.Current;
+        if (scope is null || scope.IsAdmin)
+        {
+            return query;
+        }
+
+        var visibleTaskIds = db.Tasks.VisibleTo(scope).Select(t => t.Id);
+        return query.Where(r => r.TaskId.HasValue && visibleTaskIds.Contains(r.TaskId.Value));
+    }
+
+    private static string SerializeSnapshot(DbQuerySnapshot result)
+    {
+        const int columnNameLimit = 128;
+        var columns = result.Columns.Take(SnapshotMaxColumns).Select(name => Cap(name, columnNameLimit)!).ToArray();
+        var truncated = result.Truncated || result.Rows.Count > SnapshotMaxRows ||
+                        result.Columns.Count > SnapshotMaxColumns || result.Columns.Any(name => name.Length > columnNameLimit);
+        var rows = new List<IReadOnlyList<string?>>();
+        var remaining = SnapshotMaxBytes - Encoding.UTF8.GetByteCount(GuanfuJson.Serialize(columns)) - 64;
+        foreach (var row in result.Rows.Take(SnapshotMaxRows))
+        {
+            var values = row.Take(columns.Length).Select(value => Cap(value, SnapshotMaxCellChars)).ToArray();
+            var size = Encoding.UTF8.GetByteCount(GuanfuJson.Serialize(values)) + 1;
+            if (size > remaining)
+            {
+                truncated = true;
+                break;
+            }
+
+            truncated |= row.Count > columns.Length || row.Any(value => value?.Length > SnapshotMaxCellChars);
+            rows.Add(values);
+            remaining -= size;
+        }
+
+        return GuanfuJson.Serialize(new DbQuerySnapshot(columns, rows, truncated));
     }
 
     public async Task<IReadOnlyList<DbCallHitDto>> SearchAsync(

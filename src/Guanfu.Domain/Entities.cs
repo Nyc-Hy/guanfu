@@ -977,6 +977,9 @@ public class DbCallRecord
     /// <summary>success / denied / error / pending。</summary>
     public string? Outcome { get; set; }
 
+    /// <summary>查询返回的有限结果快照，按需读取。</summary>
+    public string? QueryResultJson { get; set; }
+
     public Guid? ApprovalId { get; set; }
 
     /// <summary>谁调的（agent 标识）。</summary>

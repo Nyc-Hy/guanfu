@@ -1,5 +1,8 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Guanfu.Application.Services;
+using Guanfu.Infrastructure;
 
 namespace Guanfu.Tests;
 
@@ -10,6 +13,29 @@ namespace Guanfu.Tests;
 /// </summary>
 public sealed class DbCallRecordTests
 {
+    [Fact]
+    public void 生产试连复用实际的SQL执行器()
+    {
+        var home = Directory.CreateTempSubdirectory("guanfu-probe-test-");
+        try
+        {
+            var configuration = new ConfigurationBuilder().AddInMemoryCollection(
+                new Dictionary<string, string?> { ["Guanfu:Home"] = home.FullName }).Build();
+            var services = new ServiceCollection().AddGuanfuInfrastructure(configuration);
+            using var provider = services.BuildServiceProvider();
+            using var scope = provider.CreateScope();
+
+            var runner = scope.ServiceProvider.GetRequiredService<ISqlCommandRunner>();
+            var probe = scope.ServiceProvider.GetRequiredService<IDbConnectionProbe>();
+            Assert.IsType<SqlServerCommandRunner>(probe);
+            Assert.Same(runner, probe);
+        }
+        finally
+        {
+            home.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public async Task 记录的字段原样落库()
     {

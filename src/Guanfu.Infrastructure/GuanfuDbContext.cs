@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Guanfu.Application;
+using Guanfu.Application.Services;
 using Guanfu.Domain;
 
 namespace Guanfu.Infrastructure;
@@ -643,9 +644,9 @@ public sealed class GuanfuDbContext(DbContextOptions<GuanfuDbContext> options) :
             e.Property(x => x.ToolName).HasMaxLength(200).IsRequired();
             e.Property(x => x.Server).HasMaxLength(500);
             e.Property(x => x.Database).HasMaxLength(200);
-            e.Property(x => x.Sql).HasMaxLength(16000);
+            e.Property(x => x.Sql).HasMaxLength(DbCallService.SqlMaxChars);
             e.Property(x => x.Kind).HasMaxLength(32);
-            e.Property(x => x.TargetTables).HasMaxLength(2000);
+            e.Property(x => x.TargetTables).HasMaxLength(DbCallService.TargetTablesMaxChars);
             e.Property(x => x.Outcome).HasMaxLength(50);
             e.Property(x => x.CallerId).HasMaxLength(200);
 

@@ -27,12 +27,13 @@ public class GateHardeningTests
     {
         public List<string> Executed { get; } = new();
         public Action? OnExecute { get; init; }
+        public SqlQueryResult? QueryResult { get; init; }
 
         public SqlStatementAnalysis Analyze(string sql) => SqlStatementClassifier.Classify(sql);
 
         public Task<SqlQueryResult> QueryAsync(
             DbConnectionConfig config, string sql, int maxRows = 200, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new SqlQueryResult([], [], false, maxRows, TimeSpan.Zero));
+            Task.FromResult(QueryResult ?? new SqlQueryResult([], [], false, maxRows, TimeSpan.Zero));
 
         public Task<SqlExecResult> ExecuteAsync(
             DbConnectionConfig config, string sql, CancellationToken cancellationToken = default)
@@ -114,6 +115,35 @@ public class GateHardeningTests
     {
         Assert.Equal(new[] { "db_execute", "db_query", "db_schema" },
             ToolCallRecorder.SelfAuditedTools.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task 查询工具保存有上限的结果快照且不改变返回行数()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("查库项目");
+        await host.DbConnections.CreateAsync(project.Id, "查询库", "srv", "db", "u", "p");
+        var history = new DbCallService(host.Db, host.Clock);
+        var values = Enumerable.Range(0, 120).Select(i => (IReadOnlyList<string?>)new string?[]
+            { $"第 {i + 1} 行", i == 0 ? null : "结果" }).ToList();
+        var runner = new FakeSqlRunner { QueryResult = new SqlQueryResult(["行", "值"], values, false, 200, TimeSpan.Zero) };
+        var tools = new DatabaseMcpTools(host.DbConnections, runner, host.Gate, host.Approvals, host.Audit,
+            host.Clock, dbCalls: history);
+
+        var result = await tools.QueryAsync(project.Id, "SELECT 1");
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal(120, result.Rows.Count);
+        var (rows, _) = await history.ListAsync();
+        var record = Assert.Single(rows);
+        Assert.True(record.HasQueryResult);
+        var snapshot = await history.GetQueryResultAsync(record.Id);
+        Assert.NotNull(snapshot);
+        Assert.Equal(new[] { "行", "值" }, snapshot.Columns);
+        Assert.Equal(100, snapshot.Rows.Count);
+        Assert.Equal("第 1 行", snapshot.Rows[0][0]);
+        Assert.Null(snapshot.Rows[0][1]);
+        Assert.True(snapshot.Truncated);
     }
 
     // ---- B2：调用方取消也要把审批收干净 ----

@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Guanfu.Application.Contracts;
 using Guanfu.Domain;
@@ -10,9 +12,17 @@ public interface IPluginProcess
     Task<PluginOutput> RunAsync(PluginPreview plugin, string request, CancellationToken ct);
 }
 
+public sealed class PluginAuthorization(string localToken)
+{
+    private readonly byte[] _key = Encoding.UTF8.GetBytes(localToken);
+
+    internal string Sign(Guid projectId, Guid activationId, string fingerprint) => Convert.ToHexString(
+        HMACSHA256.HashData(_key, Encoding.UTF8.GetBytes($"guanfu-plugin-v1/{projectId:N}/{activationId:N}/{fingerprint}")));
+}
+
 public sealed class ProjectPluginService(
     IAppDbContext db, IClock clock, IPluginProcess process, ITaskService tasks,
-    ReviewService reviews, ICurrentMemberScope? member = null)
+    ReviewService reviews, PluginAuthorization authorization, ICurrentMemberScope? member = null)
 {
     private const int MaxPlugins = 20;
 
@@ -50,7 +60,8 @@ public sealed class ProjectPluginService(
         }
 
         entry.ManifestPath = preview.ManifestPath;
-        entry.Fingerprint = preview.Fingerprint;
+        entry.ActivationId = Guid.NewGuid();
+        entry.Fingerprint = authorization.Sign(projectId, entry.ActivationId, preview.Fingerprint);
         entry.Name = preview.Manifest.Name;
         entry.Version = preview.Manifest.Version;
         await db.SaveChangesAsync(ct);
@@ -157,6 +168,18 @@ public sealed class ProjectPluginService(
 
             // 本地进程跑完后才持有 SQLite 写事务，报告与发现项一起落库。
             await using var transaction = await db.BeginWriteTransactionAsync(CancellationToken.None);
+            var currentAuthorization = await (
+                from enabled in db.ProjectPlugins
+                join currentProject in db.Projects on enabled.ProjectId equals currentProject.Id
+                where enabled.ProjectId == projectId && enabled.PluginId == pluginId &&
+                      enabled.ActivationId == entry.ActivationId && !currentProject.IsArchived &&
+                      currentProject.RepoPath == project.RepoPath
+                select enabled).AnyAsync(CancellationToken.None);
+            if (!currentAuthorization)
+            {
+                throw new GuanfuException("插件执行期间授权已变更或项目已归档，结果无法回写。");
+            }
+
             if (!await db.Tasks.AsNoTracking().VisibleTo(member?.Current)
                     .AnyAsync(t => t.Id == taskId && t.ProjectId == projectId && !t.IsArchived, CancellationToken.None))
             {
@@ -165,12 +188,12 @@ public sealed class ProjectPluginService(
 
             if (output.Findings is { } findings)
             {
-                await reviews.StageFindingsAsync(taskId, findings.Round, findings.Items, actor, CancellationToken.None);
+                await reviews.StageFindingsAsync(taskId, findings.Round, findings.Items, actor, source, CancellationToken.None);
             }
 
             var artifact = output.Report is { } document
                 ? await tasks.AddArtifactAsync(taskId, ArtifactType.Document, document.Title, document.Content,
-                    author: actor, cancellationToken: CancellationToken.None)
+                    author: actor, cancellationToken: CancellationToken.None, source: source)
                 : null;
 
             var result = new PluginRunResult(true, null, Shorten(output.Summary), output.Data, artifact?.Id, output.Findings?.Round);
@@ -266,12 +289,14 @@ public sealed class ProjectPluginService(
         db.ProjectPlugins.AsNoTracking().Where(p => p.ProjectId == projectId)
             .OrderBy(p => p.PluginId).Take(MaxPlugins).ToListAsync(ct);
 
-    private static async Task<PluginPreview> ReadEnabledAsync(Project project, ProjectPlugin entry, CancellationToken ct)
+    private async Task<PluginPreview> ReadEnabledAsync(Project project, ProjectPlugin entry, CancellationToken ct)
     {
         var preview = await PluginManifestReader.ReadAsync(project, entry.ManifestPath, ct);
-        if (preview.Fingerprint != entry.Fingerprint || preview.Manifest.Id != entry.PluginId)
+        if (entry.ActivationId == Guid.Empty ||
+            authorization.Sign(project.Id, entry.ActivationId, preview.Fingerprint) != entry.Fingerprint ||
+            preview.Manifest.Id != entry.PluginId)
         {
-            throw new GuanfuException("插件清单或本地路径已变更，请在项目设置中重新预览并启用。");
+            throw new GuanfuException("插件在本机未经确认，或清单及本地路径已变更。请在项目设置中重新预览并启用。");
         }
 
         return preview;

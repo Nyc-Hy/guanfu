@@ -1169,6 +1169,54 @@ a.wb-chip:hover { text-decoration: none; border-color: var(--wb-accent-line); ba
 
 /* ---------- 15. 代码块 / SQL ---------- */
 
+.wb-dialog {
+    box-sizing: border-box;
+    width: min(58rem, calc(100vw - 2rem));
+    max-height: 85dvh;
+    overflow: auto;
+    padding: 0;
+    border: 1px solid var(--wb-border-strong);
+    border-radius: var(--wb-r-lg);
+    background: var(--wb-surface);
+    color: var(--wb-text);
+    box-shadow: var(--wb-shadow-3);
+}
+
+.wb-dialog::backdrop { background: color-mix(in srgb, var(--wb-bg) 75%, transparent); }
+.wb-dialog-head {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--wb-gap-3);
+    padding: var(--wb-gap-3);
+    background: var(--wb-surface);
+    border-bottom: 1px solid var(--wb-border);
+}
+.wb-dialog-head h2 { margin: 0; }
+.wb-dialog-body { padding: var(--wb-gap-3); }
+.wb-dialog-body .wb-sql { max-height: min(50dvh, 36rem); }
+.wb-cell-preview {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+.wb-db-sql-cell { min-width: 13rem; max-width: 19rem; }
+.wb-db-tables-cell { min-width: 8rem; max-width: 12rem; }
+.wb-approval-summary-cell { min-width: 12rem; max-width: 19rem; }
+.wb-approval-action-cell { min-width: 6rem; }
+.wb-detail-list { padding-left: 1.3rem; overflow-wrap: anywhere; }
+.wb-query-result td, .wb-query-result th {
+    min-width: 6rem;
+    max-width: 24rem;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
 .wb-pre {
     white-space: pre-wrap;
     word-break: break-word;
@@ -1195,13 +1243,10 @@ a.wb-chip:hover { text-decoration: none; border-color: var(--wb-accent-line); ba
 
 /* ---------- 16. 审批 ---------- */
 
-.wb-approval-list .wb-panel { margin-bottom: var(--wb-gap-3); }
-
-/* 从别处跳过来要定位的那条审批：描一圈边，让人一眼看见 */
-.wb-approval-focus {
-    border-color: var(--wb-accent);
-    box-shadow: 0 0 0 3px var(--wb-accent-soft);
-}
+.wb-table .wb-approval-focus > td { background: var(--wb-accent-soft); }
+.wb-approval-meta { display: grid; grid-template-columns: max-content 1fr; gap: var(--wb-gap-2); }
+.wb-approval-meta dt { color: var(--wb-muted); }
+.wb-approval-meta dd { margin: 0; overflow-wrap: anywhere; }
 
 /* ---------- 17. 项目仪表盘 ---------- */
 

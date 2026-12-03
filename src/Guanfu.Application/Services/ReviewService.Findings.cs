@@ -13,7 +13,7 @@ public sealed partial class ReviewService
         CancellationToken cancellationToken = default)
     {
         await using var transaction = await db.BeginWriteTransactionAsync(cancellationToken);
-        var current = await StageFindingsAsync(taskId, round, findings, actor, cancellationToken);
+        var current = await StageFindingsAsync(taskId, round, findings, actor, TaskEventSource.Agent, cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return ToDto(current);
@@ -21,7 +21,7 @@ public sealed partial class ReviewService
 
     // 调用方持有写事务，使插件报告、发现项与执行记录可以一起提交。
     internal async Task<ReviewRound> StageFindingsAsync(
-        Guid taskId, int round, IReadOnlyList<ReviewFindingInput> findings, string? actor,
+        Guid taskId, int round, IReadOnlyList<ReviewFindingInput> findings, string? actor, TaskEventSource source,
         CancellationToken cancellationToken)
     {
         if (findings is not { Count: >= 1 and <= MaxFindings } ||
@@ -76,10 +76,10 @@ public sealed partial class ReviewService
             throw new GuanfuException($"每轮最多可登记 {MaxFindings} 条发现项。");
         }
 
-        var who = FindingActor(actor, "agent");
+        var who = FindingActor(actor, source == TaskEventSource.Human ? "human" : "agent");
         WriteFindingLedger(current, ledger with { Items = items });
-        UpdateRoundConclusion(current, who, TaskEventSource.Agent);
-        AddFindingEvent(current, who, TaskEventSource.Agent, TaskEventTypes.ReviewFindingsImported,
+        UpdateRoundConclusion(current, who, source);
+        AddFindingEvent(current, who, source, TaskEventTypes.ReviewFindingsImported,
             $"登记 {added.Count} 条发现项", new { round, keys = added });
         return current;
     }

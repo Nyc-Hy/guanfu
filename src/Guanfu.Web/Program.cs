@@ -17,6 +17,12 @@ using Guanfu.Web.Api;
 using Guanfu.Web.Components;
 using IpNetwork = Microsoft.AspNetCore.HttpOverrides.IPNetwork;
 
+if (args is [PluginProcessHost.Switch, .. var command])
+{
+    Environment.ExitCode = PluginProcessHost.Run(command);
+    return;
+}
+
 var builder = WebApplication.CreateBuilder(args);
 
 // 没人指定监听地址（--urls / ASPNETCORE_URLS / Kestrel:Endpoints 都没配）时默认只听本机：
@@ -94,6 +100,10 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 
 // 观复三层：基础设施（数据）→ 应用（用例）→ MCP 工具
 builder.Services.AddGuanfuInfrastructure(builder.Configuration);
+builder.Services.AddSingleton<IPluginProcess>(_ => new LocalPluginProcess(
+    Environment.ProcessPath!, typeof(Program).Assembly.Location));
+builder.Services.AddSingleton(provider => new PluginAuthorization(
+    provider.GetRequiredService<HumanTokenAccessor>().Token));
 builder.Services.AddGuanfuApplication();
 builder.Services.AddGuanfuMcp();
 builder.Services.AddScoped<GuanfuInitializer>();

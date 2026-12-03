@@ -2,6 +2,7 @@
 @rendermode InteractiveServer
 @inject IDbConnectionService Connections
 @inject IProjectService Projects
+@inject IServiceScopeFactory ScopeFactory
 
 <PageTitle>数据库连接 · 观复</PageTitle>
 
@@ -436,7 +437,8 @@ else
 
         try
         {
-            var (ok, error) = await Connections.TestAsync(connectionId);
+            using var scope = ScopeFactory.CreateScope();
+            var (ok, error) = await scope.ServiceProvider.GetRequiredService<IDbConnectionService>().TestAsync(connectionId);
             TestResults[connectionId] = (ok, error);
         }
         catch (GuanfuException ex)

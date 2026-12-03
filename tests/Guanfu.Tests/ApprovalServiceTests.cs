@@ -5,6 +5,21 @@ namespace Guanfu.Tests;
 public class ApprovalServiceTests
 {
     [Fact]
+    public async Task 审批按关键词和操作筛选后才截取且历史排除待批()
+    {
+        using var host = new GuanfuTestHost();
+        var approval = await host.Approvals.RequestAsync("db_execute", "db.write", "{}", "订单迁移", "agent-a");
+        await host.Approvals.DecideAsync(approval.Id, true, "human");
+        host.Clock.Advance(TimeSpan.FromSeconds(1));
+        await host.Approvals.RequestAsync("db_execute", "db.write", "{}", "订单迁移", "agent-a");
+        await host.Approvals.RequestAsync("git_commit", "git.write", "{}", "订单迁移", "agent-a");
+
+        var rows = await host.Approvals.ListAsync(limit: 1, toolName: "db_execute", keyword: "AGENT-A", includePending: false);
+        Assert.Equal(approval.Id, Assert.Single(rows).Id);
+        Assert.DoesNotContain(await host.Approvals.ListAsync(keyword: "发货"), x => x.Id == approval.Id);
+    }
+
+    [Fact]
     public async Task 审批请求默认待审并带过期时间()
     {
         using var host = new GuanfuTestHost();

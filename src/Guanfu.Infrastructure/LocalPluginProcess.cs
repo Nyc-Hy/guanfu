@@ -1,15 +1,18 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using Guanfu.Application;
 using Guanfu.Application.Contracts;
 using Guanfu.Application.Services;
 using Guanfu.Domain;
+using Microsoft.Win32.SafeHandles;
 
 namespace Guanfu.Infrastructure;
 
-public sealed class LocalPluginProcess : IPluginProcess
+public sealed class LocalPluginProcess(string executable, string assemblyPath) : IPluginProcess
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
     private const int MaxOutputBytes = 1024 * 1024;
@@ -19,8 +22,7 @@ public sealed class LocalPluginProcess : IPluginProcess
     {
         var startInfo = new ProcessStartInfo
         {
-            FileName = plugin.Command,
-            WorkingDirectory = plugin.WorkingDirectory,
+            FileName = executable,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardInput = true,
@@ -40,6 +42,14 @@ public sealed class LocalPluginProcess : IPluginProcess
             }
         }
 
+        if (string.Equals(Path.GetFileNameWithoutExtension(executable), "dotnet", StringComparison.OrdinalIgnoreCase))
+        {
+            startInfo.ArgumentList.Add(assemblyPath);
+        }
+
+        startInfo.ArgumentList.Add(PluginProcessHost.Switch);
+        startInfo.ArgumentList.Add(plugin.WorkingDirectory);
+        startInfo.ArgumentList.Add(plugin.Command);
         foreach (var argument in plugin.Manifest.Arguments ?? [])
         {
             startInfo.ArgumentList.Add(argument);
@@ -47,29 +57,70 @@ public sealed class LocalPluginProcess : IPluginProcess
 
         ct.ThrowIfCancellationRequested();
         using var child = new Process { StartInfo = startInfo };
+        SafeFileHandle? job = null;
         try
         {
             if (!child.Start())
             {
                 throw new GuanfuException("无法启动插件进程。");
             }
+
+            if (OperatingSystem.IsWindows())
+            {
+                job = WindowsPluginProcess.CreateJob(child.SafeHandle);
+            }
         }
-        catch (Win32Exception ex)
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
         {
+            TryKill(child);
             throw new GuanfuException($"无法启动插件「{plugin.Manifest.Name}」。请检查命令和运行环境。{ex.Message}", ex);
+        }
+
+        var stopped = 0;
+        void StopChild()
+        {
+            if (Interlocked.Exchange(ref stopped, 1) != 0)
+            {
+                return;
+            }
+
+            if (job is not null)
+            {
+                job.Dispose();
+            }
+            else if (kill(-child.Id, 9) != 0)
+            {
+                // 尚未握手的宿主可能还未建立进程组，这时插件还没有收到启动信号。
+                TryKill(child);
+            }
         }
 
         using var deadline = new CancellationTokenSource(Timeout);
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
-        using var stopChild = lifetime.Token.Register(() => TryKill(child));
+        using var stopChild = lifetime.Token.Register(StopChild);
 
-        var output = CaptureAsync(child.StandardOutput.BaseStream, MaxOutputBytes, lifetime);
-        var errors = CaptureAsync(child.StandardError.BaseStream, MaxErrorBytes, lifetime);
-        var send = SendRequestAsync(child, request, lifetime);
+        GuanfuException? pipeFailure = null;
+        GuanfuException FailPipe(GuanfuException error)
+        {
+            // 关停进程会打断其它管道，先保留触发关停的错误。
+            if (Interlocked.CompareExchange(ref pipeFailure, error, null) is null)
+            {
+                lifetime.Cancel();
+            }
+
+            return error;
+        }
+
+        using var stdout = child.StandardOutput.BaseStream;
+        using var stderr = child.StandardError.BaseStream;
+        var stdin = child.StandardInput.BaseStream;
         try
         {
-            await Task.WhenAll(output, errors, send, child.WaitForExitAsync(lifetime.Token));
-            if (child.ExitCode != 0)
+            var exit = WaitForExitAsync();
+            var errors = CaptureAsync(stderr, "标准错误", MaxErrorBytes, lifetime.Token, FailPipe);
+            var output = ExchangeAsync();
+            await Task.WhenAll(output, errors, exit);
+            if (child.ExitCode != 0 || output.Result is null)
             {
                 var detail = Encoding.UTF8.GetString(errors.Result).Trim();
                 throw new GuanfuException($"插件进程退出，退出码 {child.ExitCode}。{detail[..Math.Min(detail.Length, 500)]}");
@@ -87,6 +138,11 @@ public sealed class LocalPluginProcess : IPluginProcess
 
             return json.RootElement.Deserialize<PluginOutput>(GuanfuJson.Options)!;
         }
+        catch when (pipeFailure is not null)
+        {
+            ExceptionDispatchInfo.Throw(pipeFailure);
+            throw;
+        }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested && !ct.IsCancellationRequested)
         {
             throw new GuanfuException($"插件执行超时（{Timeout.TotalSeconds:0} 秒）。");
@@ -95,45 +151,84 @@ public sealed class LocalPluginProcess : IPluginProcess
         {
             throw new GuanfuException("插件输出不是有效的结果 JSON。请将日志写到标准错误。", ex);
         }
-        catch (IOException ex)
-        {
-            throw new GuanfuException("插件进程的输入或输出提前关闭。", ex);
-        }
         finally
         {
-            TryKill(child);
+            StopChild();
+            try { stdin.Dispose(); }
+            catch (IOException) { /* 前面的写入路径已报告断管，收尾时的刷新不覆盖结果。 */ }
+        }
+
+        async Task WaitForExitAsync()
+        {
+            try { await child.WaitForExitAsync(lifetime.Token); }
+            finally { StopChild(); }
+        }
+
+        async Task<byte[]?> ExchangeAsync()
+        {
+            var ready = new byte[1];
+            try
+            {
+                if (await stdout.ReadAsync(ready, lifetime.Token) == 0 || ready[0] != PluginProcessHost.Ready)
+                {
+                    return null;
+                }
+            }
+            catch (IOException ex)
+            {
+                lifetime.Token.ThrowIfCancellationRequested();
+                throw FailPipe(new GuanfuException($"读取插件启动信号失败。{ex.Message}", ex));
+            }
+
+            var output = CaptureAsync(stdout, "标准输出", MaxOutputBytes, lifetime.Token, FailPipe);
+            var send = SendRequestAsync(stdin, request, lifetime.Token, FailPipe);
+            await Task.WhenAll(output, send);
+            return output.Result;
         }
     }
 
-    private static async Task SendRequestAsync(Process child, string request, CancellationTokenSource lifetime)
+    private static async Task SendRequestAsync(Stream input, string request, CancellationToken ct,
+        Func<GuanfuException, GuanfuException> failPipe)
     {
         try
         {
-            await child.StandardInput.WriteLineAsync(request.AsMemory(), lifetime.Token);
-            await child.StandardInput.FlushAsync(lifetime.Token);
-            child.StandardInput.Close();
+            var bytes = new byte[Encoding.UTF8.GetByteCount(request) + 2];
+            bytes[0] = PluginProcessHost.Start;
+            Encoding.UTF8.GetBytes(request, bytes.AsSpan(1));
+            bytes[^1] = (byte)'\n';
+            await input.WriteAsync(bytes, ct);
+            await input.FlushAsync(ct);
+            input.Close();
         }
-        catch (IOException)
+        catch (IOException ex)
         {
-            lifetime.Cancel();
-            throw;
+            ct.ThrowIfCancellationRequested();
+            throw failPipe(new GuanfuException($"写入插件标准输入失败。{ex.Message}", ex));
         }
     }
 
-    private static async Task<byte[]> CaptureAsync(Stream stream, int limit, CancellationTokenSource lifetime)
+    private static async Task<byte[]> CaptureAsync(Stream stream, string streamName, int limit, CancellationToken ct,
+        Func<GuanfuException, GuanfuException> failPipe)
     {
         using var buffer = new MemoryStream();
         var chunk = new byte[8192];
-        int count;
-        while ((count = await stream.ReadAsync(chunk, lifetime.Token)) > 0)
+        try
         {
-            if (buffer.Length + count > limit)
+            int count;
+            while ((count = await stream.ReadAsync(chunk, ct)) > 0)
             {
-                lifetime.Cancel();
-                throw new GuanfuException($"插件进程的单个输出流超过 {limit / 1024} KB。");
-            }
+                if (buffer.Length + count > limit)
+                {
+                    throw failPipe(new GuanfuException($"插件进程的{streamName}超过 {limit / 1024} KB。"));
+                }
 
-            buffer.Write(chunk, 0, count);
+                buffer.Write(chunk, 0, count);
+            }
+        }
+        catch (IOException ex)
+        {
+            ct.ThrowIfCancellationRequested();
+            throw failPipe(new GuanfuException($"读取插件{streamName}失败。{ex.Message}", ex));
         }
 
         return buffer.ToArray();
@@ -148,9 +243,12 @@ public sealed class LocalPluginProcess : IPluginProcess
                 child.Kill(entireProcessTree: true);
             }
         }
-        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or AggregateException)
         {
-            // 进程可能在检查后自行退出。
+            // 进程可能已经退出，或部分子进程无法结束。清理异常不能覆盖执行结果。
         }
     }
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern int kill(int process, int signal);
 }
