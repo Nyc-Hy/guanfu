@@ -186,16 +186,8 @@ else
         </table>
     </div>
 
-    <div class="wb-pager">
-        <button class="wb-btn" disabled="@(Loading || PageIndex == 0)" @onclick="PrevPageAsync">上一页</button>
-        <span class="wb-muted">第 @(PageIndex + 1) 页</span>
-        <button class="wb-btn" disabled="@(Loading || !HasNext)" @onclick="NextPageAsync">下一页</button>
-        <span class="wb-muted">共 @Total 条</span>
-        @if (Loading)
-        {
-            <span class="wb-muted">加载中…</span>
-        }
-    </div>
+    <ListPager Label="SQL 执行记录" PageSize="PageSize" PageSizeChanged="ChangePageSizeAsync"
+               PageIndex="PageIndex" PageIndexChanged="GoPageAsync" TotalCount="Total" Loading="Loading" />
 }
 
 @if (SelectedRow is { } selected)
@@ -282,7 +274,7 @@ else
 }
 
 @code {
-    private const int PageSize = 50;
+    private int PageSize { get; set; } = ListPager.DefaultSize;
 
     // 注入的 IDbCallService 属性叫 Calls 而不是 DbCalls ——
     // 页面类本身就叫 DbCalls，同名成员编译不过（CS0542）。
@@ -382,8 +374,6 @@ else
         Guid.TryParse(ProjectFilter, out var projectId)
             ? AllConnections.Where(c => c.ProjectId == projectId)
             : AllConnections;
-
-    private bool HasNext => (PageIndex + 1) * PageSize < Total;
 
     protected override async Task OnInitializedAsync()
     {
@@ -488,26 +478,16 @@ else
         }
     }
 
-    private async Task PrevPageAsync()
+    private Task ChangePageSizeAsync(int size)
     {
-        if (PageIndex == 0)
-        {
-            return;
-        }
-
-        PageIndex--;
-        await ReloadAsync(resetPage: false);
+        PageSize = size;
+        return ReloadAsync(resetPage: true);
     }
 
-    private async Task NextPageAsync()
+    private Task GoPageAsync(int page)
     {
-        if (!HasNext)
-        {
-            return;
-        }
-
-        PageIndex++;
-        await ReloadAsync(resetPage: false);
+        PageIndex = page;
+        return ReloadAsync(resetPage: false);
     }
 
     /// <summary>连接名（没有连接就空着 —— 跟目标库挤在一格里，「—srv01.shop」读起来费劲）。</summary>

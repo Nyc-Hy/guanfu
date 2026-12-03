@@ -1182,7 +1182,13 @@ a.wb-chip:hover { text-decoration: none; border-color: var(--wb-accent-line); ba
     box-shadow: var(--wb-shadow-3);
 }
 
-.wb-dialog::backdrop { background: color-mix(in srgb, var(--wb-bg) 75%, transparent); }
+.wb-dialog-floating {
+    position: fixed;
+    top: max(4rem, 8vh);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 90;
+}
 .wb-dialog-head {
     position: sticky;
     top: 0;
@@ -1244,6 +1250,15 @@ a.wb-chip:hover { text-decoration: none; border-color: var(--wb-accent-line); ba
 /* ---------- 16. 审批 ---------- */
 
 .wb-table .wb-approval-focus > td { background: var(--wb-accent-soft); }
+.wb-approval-detail > td { background: var(--wb-surface-2); }
+.wb-approval-detail section {
+    position: sticky;
+    left: var(--wb-gap-2);
+    width: min(52rem, calc(100vw - 5rem));
+    max-width: 100%;
+    padding: var(--wb-gap-2);
+    white-space: normal;
+}
 .wb-approval-meta { display: grid; grid-template-columns: max-content 1fr; gap: var(--wb-gap-2); }
 .wb-approval-meta dt { color: var(--wb-muted); }
 .wb-approval-meta dd { margin: 0; overflow-wrap: anywhere; }
@@ -1479,26 +1494,41 @@ a.wb-chip:hover { text-decoration: none; border-color: var(--wb-accent-line); ba
    模板的 app.css 里本来带「display:none」，本项目的 app.css 换掉了 —— 不补这条，
    它就会在每个页面底部常驻，看着像出错了，其实没事。
    真出错时 SDK 用内联 style 把它弹出来，内联样式优先级高于这里的 display:none。 */
+.wb-toast,
 #blazor-error-ui {
-    display: none;
     position: fixed;
-    left: 0;
-    bottom: 0;
-    width: 100%;
+    top: 4rem;
+    left: 50%;
+    transform: translateX(-50%);
+    box-sizing: border-box;
+    width: min(36rem, calc(100vw - 2rem));
     z-index: 1000;
-    padding: 0.7rem 1.25rem;
-    background: #3b1d1d;
-    color: #ffbcbc;
-    box-shadow: 0 -1px 2px rgba(0, 0, 0, .45);
+    padding: var(--wb-gap-3);
+    background: var(--wb-surface);
+    color: var(--wb-text);
+    border: 1px solid var(--wb-border-strong);
+    border-radius: var(--wb-r);
+    box-shadow: var(--wb-shadow-2);
     font-size: var(--wb-fs);
 }
-#blazor-error-ui a { color: #ffbcbc; margin: 0 0.4rem; }
+.wb-toast { animation: wb-toast-enter .2s ease-out; transition: opacity .3s ease; }
+.wb-toast-fading { opacity: 0; pointer-events: none; }
+.wb-toast pre { max-height: 12rem; overflow: auto; }
+#blazor-error-ui { display: none; animation: wb-circuit-notice 12s both; }
+#blazor-error-ui a { color: var(--wb-accent); margin: 0 .4rem; }
 #blazor-error-ui .dismiss {
     cursor: pointer;
-    position: absolute;
-    right: 0.9rem;
-    top: 0.5rem;
     color: inherit;
+}
+@keyframes wb-toast-enter { from { opacity: 0; } to { opacity: 1; } }
+@keyframes wb-circuit-notice {
+    0% { opacity: 0; }
+    3%, 96% { opacity: 1; }
+    100% { opacity: 0; visibility: hidden; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .wb-toast { animation: none; transition: none; }
+    #blazor-error-ui { animation-timing-function: steps(1, end); }
 }
 
 /* Error 页沿用的模板类，这里给它暗色主题下的定义 */

@@ -250,24 +250,18 @@ else
         </table>
     </div>
 
-    <div class="wb-pager">
-        <button class="wb-btn" disabled="@(Loading || PageIndex == 0)" @onclick="PrevPageAsync">上一页</button>
-        <span class="wb-muted">第 @(PageIndex + 1) 页</span>
-        <button class="wb-btn" disabled="@(Loading || !HasNext)" @onclick="NextPageAsync">下一页</button>
-        @if (Loading)
-        {
-            <span class="wb-muted">加载中…</span>
-        }
+    <ListPager Label="工具调用记录" PageSize="PageSize" PageSizeChanged="ChangePageSizeAsync"
+               PageIndex="PageIndex" PageIndexChanged="GoPageAsync" HasNext="HasNext" Loading="Loading">
         <span class="wb-muted">
             @(OutcomeFilterSet
                 ? "「结果」过滤在最近 1000 条记录内进行。"
                 : "最多可翻到最近 1000 条；更早的记录请用工具 / 项目过滤缩小范围。")
         </span>
-    </div>
+    </ListPager>
 }
 
 @code {
-    private const int PageSize = 20;
+    private int PageSize { get; set; } = ListPager.DefaultSize;
 
     private IReadOnlyList<ToolAuditDto> Fetched { get; set; } = [];
     private IReadOnlyList<ProjectSummaryDto> ProjectList { get; set; } = [];
@@ -431,26 +425,16 @@ else
         }
     }
 
-    private async Task PrevPageAsync()
+    private Task ChangePageSizeAsync(int size)
     {
-        if (PageIndex == 0)
-        {
-            return;
-        }
-
-        PageIndex--;
-        await ReloadAsync(resetPage: false);
+        PageSize = size;
+        return ReloadAsync(resetPage: true);
     }
 
-    private async Task NextPageAsync()
+    private Task GoPageAsync(int page)
     {
-        if (!HasNext)
-        {
-            return;
-        }
-
-        PageIndex++;
-        await ReloadAsync(resetPage: false);
+        PageIndex = page;
+        return ReloadAsync(resetPage: false);
     }
 
     private void ToggleDetail(Guid id)

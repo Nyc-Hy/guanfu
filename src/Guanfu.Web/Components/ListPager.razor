@@ -1,0 +1,46 @@
+<nav class="wb-pager" aria-label="@Label">
+    <label class="wb-form-row">
+        <span>每页</span>
+        <select class="wb-input" aria-label="@($"{Label}每页条数")" value="@PageSize" disabled="@Loading" @onchange="ChangeSizeAsync">
+            @foreach (var size in Sizes)
+            {
+                <option value="@size">@size 条</option>
+            }
+        </select>
+    </label>
+    <button type="button" class="wb-btn" disabled="@(Loading || PageIndex == 0)" @onclick="() => PageIndexChanged.InvokeAsync(PageIndex - 1)">上一页</button>
+    <span class="wb-muted">第 @(PageIndex + 1) 页@(TotalCount is int count ? $" · 共 {count} 条" : "")</span>
+    <button type="button" class="wb-btn" disabled="@(Loading || !CanAdvance)" @onclick="() => PageIndexChanged.InvokeAsync(PageIndex + 1)">下一页</button>
+    @if (Loading)
+    {
+        <span class="wb-muted">加载中…</span>
+    }
+    @if (WindowLimit is int window && TotalCount >= window)
+    {
+        <span class="wb-muted">最多显示最近 @window 条</span>
+    }
+    @ChildContent
+</nav>
+
+@code {
+    public const int DefaultSize = 10;
+    private static readonly int[] Sizes = [DefaultSize, 20, 50, 100];
+
+    [Parameter] public string Label { get; set; } = "列表分页";
+    [Parameter] public int PageSize { get; set; } = DefaultSize;
+    [Parameter] public int PageIndex { get; set; }
+    [Parameter] public int? TotalCount { get; set; }
+    [Parameter] public int? WindowLimit { get; set; }
+    [Parameter] public bool? HasNext { get; set; }
+    [Parameter] public bool Loading { get; set; }
+    [Parameter] public EventCallback<int> PageIndexChanged { get; set; }
+    [Parameter] public EventCallback<int> PageSizeChanged { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    private bool CanAdvance => HasNext ?? (PageIndex + 1) * PageSize < TotalCount;
+
+    private Task ChangeSizeAsync(ChangeEventArgs args) =>
+        int.TryParse(args.Value?.ToString(), out var size) && Sizes.Contains(size)
+            ? PageSizeChanged.InvokeAsync(size)
+            : Task.CompletedTask;
+}

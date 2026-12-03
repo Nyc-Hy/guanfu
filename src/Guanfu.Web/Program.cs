@@ -44,11 +44,11 @@ builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
 
 // 静态资源版本号：开发环境每次启动都换，保证浏览器不会拿着上次的 CSS；
-// 生产环境固定，避免每次重启都让所有客户端重拉一遍。
+// 生产环境跟随构建版本，重启时仍复用缓存，升级后会重新加载静态资源。
 builder.Services.AddSingleton(new StaticAssetsVersion(
     builder.Environment.IsDevelopment()
         ? DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmss")
-        : "1"));
+        : typeof(Program).Module.ModuleVersionId.ToString("N")));
 
 // 会话绑定要读 HTTP 头（X-Guanfu-Session / X-Guanfu-Repo），
 // 才知道这次 MCP 调用是哪个 agent、哪个仓库发出来的。

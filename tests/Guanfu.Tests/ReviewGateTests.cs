@@ -72,6 +72,8 @@ public class ReviewGateTests
         Assert.Equal(20, items.Count);
         Assert.Equal(8, items.Count(i => i.Decisions.Count == 1 && i.Status == "closed"));
         Assert.Equal(12, Assert.Single(await host.Reviews.ListPendingFindingsAsync(milestone.Id)).Ledger.Items.Count);
+        var secondPage = Assert.Single(await host.Reviews.ListPendingFindingsAsync(milestone.Id, offset: 10, limit: 10));
+        Assert.Equal(new[] { "F-19", "F-20" }, secondPage.Ledger.Items.Select(item => item.Finding.Key));
 
         await PassAllAsync(host, taskId);
         Assert.Null((await host.Reviews.GetCurrentAsync(taskId))!.FinishedAt);
