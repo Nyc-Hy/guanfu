@@ -1,0 +1,165 @@
+@using System.Globalization
+@using System.Text.Json
+@inject IServiceScopeFactory ScopeFactory
+
+@if (Tools.Count > 0)
+{
+    <h4>插件工具</h4>
+    <div class="wb-field-row">
+        <label class="wb-label" for="task-plugin-tool">工具</label>
+        <select id="task-plugin-tool" class="wb-input" @bind="Selection" @bind:after="OnToolChanged" disabled="@Busy">
+            <option value="">选择工具</option>
+            @for (var index = 0; index < Tools.Count; index++)
+            {
+                var tool = Tools[index];
+                <option value="@index">@tool.PluginName · @tool.Tool.Name</option>
+            }
+        </select>
+    </div>
+    @if (SelectedTool is { } selected)
+    {
+        <p>@selected.Tool.Description</p>
+        @foreach (var parameter in selected.Tool.Parameters ?? [])
+        {
+            var fieldId = $"plugin-field-{parameter.Name}";
+            <div class="wb-field-row" @key="parameter.Name">
+                <label class="wb-label" for="@fieldId">@parameter.Label@(parameter.Required ? "（必填）" : "")</label>
+                @if (parameter.Type == "boolean")
+                {
+                    <select class="wb-input" id="@fieldId" value="@ValueOf(parameter)" disabled="@Busy"
+                            @onchange="e => SetValue(parameter, e)">
+                        <option value="">请选择</option>
+                        <option value="true">是</option>
+                        <option value="false">否</option>
+                    </select>
+                }
+                else
+                {
+                    <input class="wb-input" id="@fieldId" type="@(parameter.Type == "string" ? "text" : "number")"
+                           step="@(parameter.Type == "integer" ? "1" : "any")" value="@ValueOf(parameter)"
+                           placeholder="@parameter.Description" disabled="@Busy" @oninput="e => SetValue(parameter, e)" />
+                }
+            </div>
+        }
+        <button type="button" class="wb-btn wb-btn-primary" disabled="@Busy" @onclick="RunAsync">
+            @(Busy ? "运行中…" : "运行插件")
+        </button>
+    }
+    @if (Result is { Ok: true } result)
+    {
+        <p role="status">插件运行完成。@result.Summary</p>
+        <div class="wb-form-row">
+            @if (result.ArtifactId.HasValue)
+            {
+                <a href="/tasks/@TaskId?tab=deliver">查看已登记的报告</a>
+            }
+            @if (result.ReviewRound is int round)
+            {
+                <a href="/tasks/@TaskId?tab=review">查看第 @round 轮发现项</a>
+            }
+        </div>
+        @if (result.Data is JsonElement data)
+        {
+            <details>
+                <summary>查看结构化结果</summary>
+                <pre class="wb-pre">@data.GetRawText()</pre>
+            </details>
+        }
+    }
+}
+
+<ErrorNotice Error="Error" />
+
+@code {
+    [Parameter] public Guid ProjectId { get; set; }
+    [Parameter] public Guid TaskId { get; set; }
+    [Parameter] public Func<string, bool> RequireHuman { get; set; } = _ => false;
+    [Parameter] public EventCallback OnRun { get; set; }
+
+    private readonly Dictionary<string, string> _values = new(StringComparer.Ordinal);
+    private IReadOnlyList<ProjectPluginTool> Tools { get; set; } = [];
+    private string Selection { get; set; } = string.Empty;
+    private ProjectPluginTool? SelectedTool =>
+        int.TryParse(Selection, out var index) && index >= 0 && index < Tools.Count ? Tools[index] : null;
+    private PluginRunResult? Result { get; set; }
+    private PageError? Error { get; set; }
+    private bool Busy { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            Tools = await scope.ServiceProvider.GetRequiredService<ProjectPluginService>().ListToolsAsync(ProjectId);
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, "加载插件工具");
+        }
+    }
+
+    private void OnToolChanged()
+    {
+        _values.Clear();
+        Result = null;
+        Error = null;
+    }
+
+    private string ValueOf(PluginParameter parameter) => _values.GetValueOrDefault(parameter.Name, string.Empty);
+    private void SetValue(PluginParameter parameter, ChangeEventArgs change) =>
+        _values[parameter.Name] = change.Value?.ToString() ?? string.Empty;
+
+    private async Task RunAsync()
+    {
+        if (Busy || SelectedTool is not { } selected || !RequireHuman("运行插件"))
+        {
+            return;
+        }
+
+        Busy = true;
+        Result = null;
+        Error = null;
+        try
+        {
+            var input = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+            foreach (var parameter in selected.Tool.Parameters ?? [])
+            {
+                var value = ValueOf(parameter);
+                if (value.Length == 0)
+                {
+                    continue;
+                }
+
+                input[parameter.Name] = parameter.Type switch
+                {
+                    "string" => JsonSerializer.SerializeToElement(value),
+                    "integer" when long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var integer)
+                        => JsonSerializer.SerializeToElement(integer),
+                    "number" when double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number)
+                                  && double.IsFinite(number) => JsonSerializer.SerializeToElement(number),
+                    "boolean" when bool.TryParse(value, out var boolean) => JsonSerializer.SerializeToElement(boolean),
+                    _ => throw new GuanfuException($"请检查参数「{parameter.Label}」的格式。")
+                };
+            }
+
+            using var scope = ScopeFactory.CreateScope();
+            var member = scope.ServiceProvider.GetRequiredService<ICurrentMemberScope>().Current;
+            Result = await scope.ServiceProvider.GetRequiredService<ProjectPluginService>()
+                .RunAsync(ProjectId, TaskId, selected.PluginId, selected.Tool.Id, input,
+                    member?.DisplayName ?? "本机用户", TaskEventSource.Human);
+            if (!Result.Ok)
+            {
+                Error = PageError.Simple(Result.Error ?? "运行插件失败。");
+            }
+            await OnRun.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, "运行插件");
+        }
+        finally
+        {
+            Busy = false;
+        }
+    }
+}

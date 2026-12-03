@@ -12,13 +12,24 @@ public sealed partial class ReviewService
         Guid taskId, int round, IReadOnlyList<ReviewFindingInput> findings, string? actor = null,
         CancellationToken cancellationToken = default)
     {
+        await using var transaction = await db.BeginWriteTransactionAsync(cancellationToken);
+        var current = await StageFindingsAsync(taskId, round, findings, actor, cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return ToDto(current);
+    }
+
+    // 调用方持有写事务，使插件报告、发现项与执行记录可以一起提交。
+    internal async Task<ReviewRound> StageFindingsAsync(
+        Guid taskId, int round, IReadOnlyList<ReviewFindingInput> findings, string? actor,
+        CancellationToken cancellationToken)
+    {
         if (findings is not { Count: >= 1 and <= MaxFindings } ||
             findings.Any(f => f is null || string.IsNullOrWhiteSpace(f.Key) || f.Key.Length > 100))
         {
             throw new GuanfuException($"每次请提供 1 至 {MaxFindings} 条发现项，每条都要有编号（最多 100 字符）。");
         }
 
-        await using var transaction = await db.BeginWriteTransactionAsync(cancellationToken);
         var current = await GetFindingRoundAsync(taskId, round, cancellationToken);
         var ledger = ReadFindingLedger(current);
         if (ledger is null)
@@ -58,7 +69,7 @@ public sealed partial class ReviewService
 
         if (added.Count == 0)
         {
-            return ToDto(current);
+            return current;
         }
         if (items.Count > MaxFindings)
         {
@@ -70,9 +81,7 @@ public sealed partial class ReviewService
         UpdateRoundConclusion(current, who, TaskEventSource.Agent);
         AddFindingEvent(current, who, TaskEventSource.Agent, TaskEventTypes.ReviewFindingsImported,
             $"登记 {added.Count} 条发现项", new { round, keys = added });
-        await db.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-        return ToDto(current);
+        return current;
     }
 
     public async Task<ReviewRoundDto> DecideFindingAsync(

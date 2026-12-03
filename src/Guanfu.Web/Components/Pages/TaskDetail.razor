@@ -88,7 +88,7 @@ else
     @if (ShowTokenPrompt && !Gate.Authorized)
     {
         <div class="wb-panel">
-            <p class="wb-error">启动 agent 需要人工凭证 —— 这是执行外部命令的入口。</p>
+            <p class="wb-error">@TokenAction 需要人工凭证。</p>
             <p class="wb-muted">
                 在本机打开观复时会自动获取；远程访问请从启动观复的控制台复制人工 token，粘贴到下面。
             </p>
@@ -758,6 +758,12 @@ else
                     </p>
                 }
 
+                @if (IsAdmin && !Context.Task.IsArchived)
+                {
+                    <TaskPluginPanel @key="TaskId" ProjectId="Context.Project.Id" TaskId="TaskId"
+                                     RequireHuman="RequireTaskHuman" OnRun="() => ReloadAsync(syncInputs: false)" />
+                }
+
                 <h4>@(MemberItems.Count > 0 ? "分派与归档" : "优先级与归档")</h4>
                 @* 负责人、归属成员、「认领这个活」是团队才有的：一个人带 agent 干活时没有可分派的人，
                    也不用「认领了别人看不见」。优先级、截止日、归档两种形态一样可用。 *@
@@ -942,6 +948,7 @@ else
 
     /// <summary>要不要把凭证面板亮出来（用户点了「启动 agent」但没凭证时）。</summary>
     private bool ShowTokenPrompt { get; set; }
+    private string TokenAction { get; set; } = "启动 agent";
 
     [CascadingParameter] public HttpContext? RequestContext { get; set; }
 
@@ -1748,14 +1755,23 @@ else
         }
     }
 
+    private bool RequireTaskHuman(string action)
+    {
+        if (Gate.Authorized)
+        {
+            return true;
+        }
+
+        TokenAction = action;
+        ShowTokenPrompt = true;
+        StateHasChanged();
+        return false;
+    }
+
     private async Task LaunchAgentAsync()
     {
-        // 启动 agent = 执行外部命令，必须有人在场
-        if (!Gate.Authorized)
+        if (!RequireTaskHuman("启动 agent"))
         {
-            // 面板亮出来，让人把 token 贴进来 —— 不用先滚到页面顶上找说明
-            ShowTokenPrompt = true;
-            StateHasChanged();
             return;
         }
 
@@ -1937,6 +1953,7 @@ else
         TaskEventTypes.ReviewFindingDecided => "发现项裁决",
         TaskEventTypes.AgentLaunched => "agent 启动",
         TaskEventTypes.AgentExited => "agent 退出",
+        TaskEventTypes.PluginRun => "插件执行",
         TaskEventTypes.MilestoneAssigned => "迭代",
         TaskEventTypes.TypeChanged => "类型",
         TaskEventTypes.DetailsChanged => "标题/描述",

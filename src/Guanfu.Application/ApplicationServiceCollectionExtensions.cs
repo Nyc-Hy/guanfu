@@ -19,7 +19,9 @@ public static class ApplicationServiceCollectionExtensions
         services.AddScoped<IMilestoneService, MilestoneService>();
         services.AddScoped<IMetricsService, MetricsService>();
 
-        services.AddScoped<IReviewService, ReviewService>();
+        services.AddScoped<ReviewService>();
+        services.AddScoped<IReviewService>(sp => sp.GetRequiredService<ReviewService>());
+        services.AddScoped<ProjectPluginService>();
         // 评审服务同时是门禁的实现 —— 注册同一个实例，别造两份
         services.AddScoped<IReviewGate>(sp => sp.GetRequiredService<IReviewService>());
         services.AddScoped<ITaskDependencyService, TaskDependencyService>();

@@ -1,0 +1,146 @@
+@inject IServiceScopeFactory ScopeFactory
+
+<section class="wb-panel">
+    <h3>插件</h3>
+    <p class="wb-hint">使用项目仓库内的相对路径，或独立插件清单的绝对路径。仅启用你信任的插件，插件会以观复当前的系统用户运行。</p>
+    <div class="wb-field-row">
+        <label class="wb-label" for="plugin-manifest-path">清单路径</label>
+        <input id="plugin-manifest-path" class="wb-input" placeholder=".guanfu/插件/manifest.json"
+               @bind="PathInput" @bind:event="oninput" disabled="@Busy" />
+    </div>
+    <div class="wb-form-row">
+        <button type="button" class="wb-btn" disabled="@(Busy || string.IsNullOrWhiteSpace(PathInput))"
+                @onclick="() => PreviewAsync(PathInput)">预览插件</button>
+    </div>
+    @if (Preview is { } candidate)
+    {
+        <h4>@candidate.Manifest.Name · @candidate.Manifest.Version</h4>
+        <p class="wb-muted">@candidate.ResolvedPath</p>
+        <pre class="wb-pre">启动命令 @candidate.Command
+工作目录 @candidate.WorkingDirectory
+参数 @Guanfu.Application.GuanfuJson.Serialize(candidate.Manifest.Arguments ?? [])</pre>
+        <ul>
+            @foreach (var tool in candidate.Manifest.Tools)
+            {
+                <li>@tool.Name · @tool.Description</li>
+            }
+        </ul>
+        <div class="wb-form-row">
+            <button type="button" class="wb-btn wb-btn-primary" disabled="@Busy" @onclick="EnableAsync">确认启用</button>
+            <button type="button" class="wb-btn" disabled="@Busy" @onclick="() => Preview = null">取消</button>
+        </div>
+    }
+    @if (Entries.Count > 0)
+    {
+        <div class="wb-table-scroll wb-mt-3">
+            <table class="wb-table">
+                <thead><tr><th>插件</th><th>清单</th><th>状态</th><th>操作</th></tr></thead>
+                <tbody>
+                    @foreach (var entry in Entries)
+                    {
+                        <tr @key="entry.Id">
+                            <td>@entry.Name · @entry.Version</td>
+                            <td>@entry.ManifestPath</td>
+                            <td>@(entry.Error ?? "已启用")</td>
+                            <td>
+                                <button type="button" class="wb-btn wb-btn-sm" disabled="@Busy"
+                                        @onclick="() => PreviewAsync(entry.ManifestPath)">重新预览</button>
+                                <button type="button" class="wb-btn wb-btn-sm" disabled="@Busy"
+                                        @onclick="() => DisableAsync(entry.Id)">停用</button>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+    <ErrorNotice Error="Error" />
+</section>
+
+@code {
+    [Parameter] public Guid ProjectId { get; set; }
+    [Parameter] public Func<string, bool> RequireHuman { get; set; } = _ => false;
+
+    private Guid _loadedProject;
+    private string PathInput { get; set; } = string.Empty;
+    private PluginPreview? Preview { get; set; }
+    private IReadOnlyList<ProjectPluginStatus> Entries { get; set; } = [];
+    private PageError? Error { get; set; }
+    private bool Busy { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loadedProject != ProjectId)
+        {
+            _loadedProject = ProjectId;
+            Preview = null;
+            PathInput = string.Empty;
+            Entries = [];
+            await WithServiceAsync("加载插件", LoadEntriesAsync);
+        }
+    }
+
+    private async Task LoadEntriesAsync(ProjectPluginService service) =>
+        Entries = await service.ListSettingsAsync(ProjectId);
+
+    private async Task PreviewAsync(string path)
+    {
+        if (Busy || !RequireHuman("预览插件"))
+        {
+            return;
+        }
+
+        PathInput = path;
+        Preview = null;
+        await WithServiceAsync("预览插件", async service => Preview = await service.PreviewAsync(ProjectId, path));
+    }
+
+    private async Task EnableAsync()
+    {
+        if (Busy || Preview is not { } candidate || !RequireHuman("启用插件"))
+        {
+            return;
+        }
+
+        await WithServiceAsync("启用插件", async service =>
+        {
+            await service.EnableAsync(ProjectId, candidate.ManifestPath, candidate.Fingerprint);
+            Preview = null;
+            await LoadEntriesAsync(service);
+        });
+    }
+
+    private async Task DisableAsync(string id)
+    {
+        if (Busy || !RequireHuman("停用插件"))
+        {
+            return;
+        }
+
+        await WithServiceAsync("停用插件", async service =>
+        {
+            await service.DisableAsync(ProjectId, id);
+            Preview = null;
+            await LoadEntriesAsync(service);
+        });
+    }
+
+    private async Task WithServiceAsync(string action, Func<ProjectPluginService, Task> work)
+    {
+        Busy = true;
+        Error = null;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            await work(scope.ServiceProvider.GetRequiredService<ProjectPluginService>());
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, action);
+        }
+        finally
+        {
+            Busy = false;
+        }
+    }
+}

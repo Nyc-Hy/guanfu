@@ -213,6 +213,8 @@ public static class UiText
 
         // 观复
         "guanfu_list_projects" => "查看项目列表",
+        "guanfu_list_plugin_tools" => "查看项目插件工具",
+        "guanfu_run_plugin_tool" => "运行项目插件工具",
         "guanfu_get_project" => "查看项目",
         "guanfu_create_task" => "新建任务",
         "guanfu_update_task" => "改任务标题或描述",
