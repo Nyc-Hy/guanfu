@@ -8,7 +8,7 @@ public sealed record ReviewFindingDecision(
     string Status, string DecidedBy, string Reason, DateTimeOffset DecidedAt, string? CommitHash);
 
 public sealed record ReviewLedgerFinding(
-    ReviewFindingInput Finding, string Status, IReadOnlyList<ReviewFindingDecision> Decisions);
+    ReviewFindingInput Finding, string Status, IReadOnlyList<ReviewFindingDecision> Decisions, int? SourceRound = null);
 
 public sealed record ReviewFindingLedger(
     ReviewFindingTaxonomy Taxonomy, IReadOnlyList<ReviewLedgerFinding> Items)

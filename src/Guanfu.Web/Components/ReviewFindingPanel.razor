@@ -19,6 +19,10 @@
                             <td>@item.Finding.Key</td>
                             <td>
                                 <strong>@item.Finding.Title</strong>
+                                @if (item.SourceRound is int sourceRound)
+                                {
+                                    <div class="wb-muted">来自第 @sourceRound 轮 · @(item.Decisions.Count == 0 ? "待复核" : "已登记复核结论")</div>
+                                }
                                 <div>@item.Finding.Description</div>
                                 @if (!string.IsNullOrWhiteSpace(item.Finding.File))
                                 {

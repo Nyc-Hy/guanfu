@@ -47,7 +47,7 @@ public sealed class ReviewMcpTools(IReviewService reviews, IAgentSessionAccessor
     [Description(
         "开始一轮评审（专家团）。按固定的七个维度各建一条待办：代码是否合适、注释是否合适、" +
         "是否有安全问题、是否影响非本次需求的功能、是否有需求未实现、是否有需求过度实现、" +
-        "是否有过度操作的代码。开发完成后调用。")]
+        "是否有过度操作的代码。开发完成后调用。新轮自动带入上一轮台账，按原配置逐项重新复核，SourceRound 标记来源。")]
     public async Task<ReviewToolResult> StartReviewAsync(
         Guid taskId,
         string? reviewer = null,

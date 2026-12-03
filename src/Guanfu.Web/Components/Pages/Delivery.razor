@@ -83,6 +83,27 @@ else
                 </table>
             </div>
 
+            @if (Packages.FirstOrDefault() is { } previousPackage)
+            {
+                <h3 class="wb-mt-3">与上一包比较</h3>
+                <button class="wb-btn" disabled="@Busy" @onclick="LoadAsync">刷新材料与对比</button>
+                <p class="wb-muted">对比 @previousPackage.FileName 的交付材料。发版工具包自动纳入的 SQL 一并比较，报告与执行清单在打包时生成。预览反映本次加载的内容。</p>
+                <div class="wb-table-scroll">
+                    <table class="wb-table">
+                        <thead><tr><th>变化</th><th>材料</th><th>来源</th><th>上一版</th><th>本次版本</th></tr></thead>
+                        <tbody>
+                        @foreach (var change in DeliveryComparison.Compare(
+                            Candidates.Candidates.Where(i => _selected.Contains(i.ItemId) ||
+                                (ReleaseMode && IsIncludedSqlArtifact(i))).ToList(), previousPackage))
+                        {
+                            <tr><td>@UiText.DeliveryChange(change.Change)</td><td>@change.Title</td>
+                                <td>@change.Source</td><td>@change.PreviousVersion</td><td>@change.CurrentVersion</td></tr>
+                        }
+                        </tbody>
+                    </table>
+                </div>
+            }
+
             <div class="wb-form-row wb-mt-3">
                 <button class="wb-btn" @onclick="SelectAll">全选</button>
                 <button class="wb-btn" @onclick="ClearAll">清空</button>

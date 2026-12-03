@@ -202,7 +202,7 @@ public sealed partial class ReviewService(
         await using var transaction = await db.BeginWriteTransactionAsync(cancellationToken);
         var latest = await db.ReviewRounds.AsNoTracking().Where(r => r.TaskId == taskId)
             .OrderByDescending(r => r.Round)
-            .Select(r => new { r.Round, r.PendingFindingCount }).FirstOrDefaultAsync(cancellationToken);
+            .Select(r => new { r.Round, r.PendingFindingCount, r.FindingLedgerJson }).FirstOrDefaultAsync(cancellationToken);
         if (latest?.PendingFindingCount > 0)
         {
             throw new GuanfuException("请先裁决本轮待处理的发现项，再开始新一轮评审。");
@@ -218,6 +218,16 @@ public sealed partial class ReviewService(
             CommitHash = commitHash,
             StartedAt = clock.UtcNow
         };
+
+        // 新轮逐项复核上一轮台账，旧轮的裁决留在原处。
+        if (latest?.FindingLedgerJson is { } previousJson &&
+            GuanfuJson.Deserialize<ReviewFindingLedger>(previousJson) is { } previousLedger)
+        {
+            var initial = previousLedger.Taxonomy.InitialStatus;
+            var carried = previousLedger.Items.Select(item => new ReviewLedgerFinding(
+                item.Finding with { Status = initial }, initial, [], latest.Round)).ToList();
+            WriteFindingLedger(round, previousLedger with { Items = carried });
+        }
 
         var order = 0;
         foreach (var dimension in ReviewDimensions.All)

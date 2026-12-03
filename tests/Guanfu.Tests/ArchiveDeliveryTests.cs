@@ -210,6 +210,38 @@ public sealed class ArchiveDeliveryTests : IDisposable
         Assert.Equal("交付文件", UiText.DocumentKind(DocumentKinds.Delivery));
     }
 
+    [Fact]
+    public async Task 打包前按来源与内容区分修改移除新增并兼容旧包()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("比较测试");
+        var milestone = await host.Milestones.CreateAsync(project.Id, "版本");
+        var task = await host.Tasks.CreateAsync(project.Id, "脚本");
+        await host.Milestones.AssignTaskAsync(task.Id, milestone.Id);
+        await host.Tasks.AddArtifactAsync(task.Id, ArtifactType.SqlScript, "a.sql", "SELECT 1");
+        await host.Tasks.AddArtifactAsync(task.Id, ArtifactType.SqlScript, "b.sql", "SELECT 2");
+        var delivery = new DeliveryPackageService(host.Db, new TempDocumentStore(_root),
+            new TempPackageStore(_root), host.Clock);
+        var candidates = (await delivery.ListCandidatesAsync(milestone.Id)).Candidates;
+        var package = await delivery.CreateAsync(milestone.Id, candidates.Select(i => i.ItemId).ToList());
+        Assert.All(package.Items, i => Assert.NotNull(i.ItemId));
+        var a = candidates.Single(i => i.Title == "a.sql");
+        var artifacts = new ArtifactService(host.Db, host.Clock);
+        await artifacts.UpdateAsync(task.Id, a.ItemId, null, "SELECT 3", "owner", "改脚本");
+        var refreshed = (await delivery.ListCandidatesAsync(milestone.Id)).Candidates;
+        var edited = refreshed.Single(i => i.ItemId == a.ItemId);
+        Assert.NotEqual(a.Sha256, edited.Sha256);
+        Assert.Contains(DeliveryComparison.Compare(refreshed, package), i => i.Title == "a.sql" && i.Change == "modified");
+        var c = a with { ItemId = Guid.NewGuid(), Title = "c.sql" };
+        var changes = DeliveryComparison.Compare([a with { Sha256 = "changed", ArtifactVersion = 2 }, c], package);
+        Assert.Contains(changes, i => i.Title == "a.sql" && i.Change == "modified");
+        Assert.Contains(changes, i => i.Title == "b.sql" && i.Change == "removed");
+        Assert.Contains(changes, i => i.Title == "c.sql" && i.Change == "added");
+        Assert.All(DeliveryComparison.Compare(candidates, package), i => Assert.Equal("unchanged", i.Change));
+        var legacy = package with { Items = package.Items.Select(i => i with { ItemId = null, Sha256 = null }).ToList() };
+        Assert.All(DeliveryComparison.Compare(candidates, legacy), i => Assert.Equal("unknown", i.Change));
+    }
+
     // ---- 打包交付 ----
 
     [Fact]

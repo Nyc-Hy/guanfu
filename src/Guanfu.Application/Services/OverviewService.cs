@@ -75,7 +75,13 @@ public sealed record OverviewDto(
     /// <summary>最近事件 —— 「观复记下的事」。</summary>
     IReadOnlyList<OverviewEventDto> RecentEvents,
     IReadOnlyList<OverviewSessionDto> ActiveSessions,
-    IReadOnlyList<ProjectSummaryDto> Projects);
+    IReadOnlyList<ProjectSummaryDto> Projects)
+{
+    public IReadOnlyList<OverviewHandoffDto> PendingHandoffs { get; init; } = [];
+}
+
+public sealed record OverviewHandoffDto(Guid TaskId, string? TaskKey, string Title,
+    string ProjectName, string? AgentId, string? Reason, DateTimeOffset ReleasedAt);
 
 public interface IOverviewService
 {
@@ -85,6 +91,20 @@ public interface IOverviewService
 public sealed class OverviewService(IAppDbContext db, IClock clock,
     ICurrentMemberScope? currentMember = null) : IOverviewService
 {
+    private static string? ReadReleaseReason(string? payload)
+    {
+        try
+        {
+            return payload is null ? null : GuanfuJson.Deserialize<ReleasePayload>(payload)?.Reason;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
+
+    private sealed record ReleasePayload(string? Reason);
+
     /// <summary>会话多久没动静就算「不在活跃」。</summary>
     private static readonly TimeSpan SessionIdleAfter = TimeSpan.FromHours(2);
 
@@ -161,6 +181,7 @@ public sealed class OverviewService(IAppDbContext db, IClock clock,
         {
             var myRows = await db.Tasks
                 .AsNoTracking()
+                .VisibleTo(scope)
                 .Where(t => !t.IsArchived &&
                             !archivedProjectIds.Contains(t.ProjectId) &&
                             t.Status != TaskStatus.Done &&
@@ -183,6 +204,24 @@ public sealed class OverviewService(IAppDbContext db, IClock clock,
                     t.Assignee))
                 .ToList();
         }
+
+        var handoffRows = await (from task in db.Tasks.AsNoTracking().VisibleTo(scope)
+                                 where !task.IsArchived && !archivedProjectIds.Contains(task.ProjectId) &&
+                                       task.Status != TaskStatus.Done && task.Status != TaskStatus.Cancelled &&
+                                       task.ClaimedByAgentId == null
+                                 join released in db.StatusEvents.AsNoTracking() on task.Id equals released.TaskId
+                                 where released.EventType == TaskEventTypes.Released &&
+                                       released.Id == db.StatusEvents.Where(e => e.TaskId == task.Id &&
+                                           e.EventType == TaskEventTypes.Released)
+                                           .OrderByDescending(e => e.CreatedAt).ThenByDescending(e => e.Id)
+                                           .Select(e => e.Id).First()
+                                 orderby released.CreatedAt descending, task.Id
+                                 select new { task.Id, task.Key, task.Title, task.ProjectId,
+                                     released.Actor, released.Payload, released.CreatedAt })
+            .Take(20).ToListAsync(cancellationToken);
+        var handoffs = handoffRows.Select(row => new OverviewHandoffDto(row.Id, row.Key, row.Title,
+            projectNames.GetValueOrDefault(row.ProjectId, "未命名项目"), row.Actor,
+            ReadReleaseReason(row.Payload), row.CreatedAt)).ToList();
 
         // 可见的任务集合：普通成员的「最近活动」只该有自己看得见的活。
         List<Guid>? visibleTaskIds = null;
@@ -350,6 +389,6 @@ public sealed class OverviewService(IAppDbContext db, IClock clock,
             calls,
             events,
             activeSessions,
-            projectSummaries);
+            projectSummaries) { PendingHandoffs = handoffs };
     }
 }

@@ -179,6 +179,29 @@ else
                 </div>
             }
 
+            @if (Data.PendingHandoffs.Count > 0)
+            {
+                <section class="wb-panel">
+                    <h3>待接手</h3>
+                    <div class="wb-table-scroll">
+                        <table class="wb-table">
+                            <thead><tr><th>任务</th><th>项目</th><th>交出者</th><th>交接理由</th><th>交出时间</th></tr></thead>
+                            <tbody>
+                            @foreach (var item in Data.PendingHandoffs)
+                            {
+                                <tr>
+                                    <td><a href="/tasks/@item.TaskId">@item.TaskKey · @item.Title</a></td>
+                                    <td>@item.ProjectName</td><td>@item.AgentId</td>
+                                    <td>@(item.Reason ?? "未填写交接理由")</td>
+                                    <td title="@Absolute(item.ReleasedAt)">@Relative(item.ReleasedAt)</td>
+                                </tr>
+                            }
+                            </tbody>
+                        </table>
+                    </div>
+                </section>
+            }
+
             @* ①.5「我负责的」—— 人打开观复最先要看的：哪些活归我、哪些还没人认领。
                这一块本身是团队的（只在登录成成员之后才有内容）；单人形态下没做完的活在「正在发生的」里。 *@
             @if (Data.MyTasks.Count > 0)

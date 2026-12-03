@@ -11,6 +11,12 @@ namespace Guanfu.Application.Contracts;
 /// </summary>
 public static class UiText
 {
+    public static string DeliveryChange(string change) => change switch
+    {
+        "added" => "新增", "removed" => "移除", "modified" => "修改",
+        "unchanged" => "一致", _ => "待确认"
+    };
+
     /// <summary>
     /// 一句话说清观复是什么 —— 各页的页头都用这一句，别各写各的
     /// （以前总览和上手页一人一句，像两个产品）。
