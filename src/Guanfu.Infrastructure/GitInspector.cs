@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using Guanfu.Application.Services;
+using Guanfu.Domain;
 
 namespace Guanfu.Infrastructure;
 
@@ -73,6 +74,35 @@ public sealed class GitInspector : IGitInspector
         catch (Exception ex)
         {
             return new GitState(null, null, false, 0, ex.Message);
+        }
+    }
+
+    public async Task<string?> GetCurrentBranchAsync(string repoPath, CancellationToken cancellationToken = default)
+    {
+        // 读完整引用再剥前缀，避免同名 tag 影响分支名，也支持尚无提交的新仓库。
+        try
+        {
+            // 裸仓库也有符号 HEAD，但它没有检出的工作树。
+            var workTree = await GitProcessRunner.RunAsync("git", ["rev-parse", "--is-inside-work-tree"],
+                repoPath, CommandTimeout, cancellationToken).ConfigureAwait(false);
+            if (workTree.ExitCode != 0 || workTree.Stdout.TrimEnd() != "true")
+            {
+                throw new GuanfuException($"项目目录「{repoPath}」不是可用的 Git 工作树。");
+            }
+
+            var result = await GitProcessRunner.RunAsync("git", ["symbolic-ref", "--quiet", "HEAD"],
+                repoPath, CommandTimeout, cancellationToken).ConfigureAwait(false);
+            if (result.ExitCode == 1) return null;
+            const string prefix = "refs/heads/";
+            var reference = result.Stdout.TrimEnd();
+            if (result.ExitCode == 0 && reference.StartsWith(prefix, StringComparison.Ordinal))
+                return reference[prefix.Length..];
+
+            throw new GuanfuException($"无法读取本地仓库「{repoPath}」的分支。{result.Stderr.Trim()}");
+        }
+        catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception or TimeoutException)
+        {
+            throw new GuanfuException($"无法读取本地仓库「{repoPath}」的分支。{ex.Message}", ex);
         }
     }
 
@@ -384,6 +414,11 @@ internal static class GitProcessRunner
             UseShellExecute = false,
             CreateNoWindow = true
         };
+
+        // 始终读取指定工作目录所属仓库，即使服务由另一个仓库的 Git 钩子启动。
+        startInfo.Environment.Remove("GIT_DIR");
+        startInfo.Environment.Remove("GIT_WORK_TREE");
+        startInfo.Environment.Remove("GIT_COMMON_DIR");
 
         foreach (var arg in args)
         {

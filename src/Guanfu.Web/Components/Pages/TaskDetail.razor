@@ -693,7 +693,7 @@ else
                 <h3>任务属性</h3>
 
                 @* 建完之后标题和描述也能改 —— agent 起错名字不用归档重建 *@
-                <h4>标题与描述</h4>
+                <h4>基本信息</h4>
                 <div class="wb-field-row">
                     <label class="wb-label" for="task-title">标题</label>
                     <input id="task-title" class="wb-input" @bind="TitleInput" @bind:event="oninput" />
@@ -703,10 +703,16 @@ else
                     <textarea id="task-description" class="wb-input wb-textarea" rows="5"
                               @bind="DescriptionInput" @bind:event="oninput"></textarea>
                 </div>
+                <div class="wb-field-row">
+                    <label class="wb-label" for="task-branch">绑定分支</label>
+                    <input id="task-branch" class="wb-input" maxlength="1024" placeholder="可选，如 feature/login"
+                           @bind="BranchInput" @bind:event="oninput" />
+                </div>
+                <p class="wb-muted">填写后，进入开发、测试或评审时须切到该分支。清空并保存可解除绑定。</p>
                 <div class="wb-field-row wb-field-row-act">
                     <div class="wb-field-ctl">
                         <button class="wb-btn" disabled="@(Busy || string.IsNullOrWhiteSpace(TitleInput))"
-                                @onclick="SaveDetailsAsync">保存标题与描述</button>
+                                @onclick="SaveDetailsAsync">保存基本信息</button>
                         @if (string.IsNullOrWhiteSpace(TitleInput))
                         {
                             <span class="wb-muted">标题不能是空的</span>
@@ -887,6 +893,8 @@ else
     private bool NotFound { get; set; }
     private bool Busy { get; set; }
     private string TitleInput { get; set; } = string.Empty;
+    private string OriginalBranch { get; set; } = string.Empty;
+    private string BranchInput { get; set; } = string.Empty;
     private string DescriptionInput { get; set; } = string.Empty;
     private string SelectedMilestoneId { get; set; } = string.Empty;
     private string SelectedType { get; set; } = "requirement";
@@ -1147,6 +1155,8 @@ else
             return;
         }
 
+        OriginalBranch = Context.Task.Branch ?? string.Empty;
+        BranchInput = OriginalBranch;
         TitleInput = Context.Task.Title;
         DescriptionInput = Context.Task.Description ?? string.Empty;
         SelectedMilestoneId = Context.Task.MilestoneId?.ToString() ?? string.Empty;
@@ -1532,13 +1542,16 @@ else
 
         try
         {
-            await Tasks.UpdateDetailsAsync(TaskId, TitleInput, DescriptionInput);
+            var updated = await InScopeAsync(sp => sp.GetRequiredService<ITaskService>().UpdateDetailsAsync(
+                TaskId, TitleInput, DescriptionInput, branch: BranchInput == OriginalBranch ? null : BranchInput));
+            OriginalBranch = updated.Branch ?? string.Empty;
+            BranchInput = OriginalBranch;
             Error = null;
             await RefreshContextAndEventsAsync();
         }
         catch (Exception ex)
         {
-            Error = PageError.From(ex, "保存标题与描述");
+            Error = PageError.From(ex, "保存基本信息");
         }
         finally
         {

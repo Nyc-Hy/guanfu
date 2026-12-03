@@ -128,7 +128,7 @@ public static class GuanfuApi
 
             var task = await tasks.CreateAsync(
                 projectId, request.Title, request.Description, request.ParentTaskId, request.MilestoneId,
-                type, request.Key, ct);
+                type, request.Key, ct, request.Branch);
             return Results.Created($"/api/tasks/{task.Id}", task);
         });
 
@@ -152,13 +152,13 @@ public static class GuanfuApi
                 updated = await tasks.SetTypeAsync(taskId, type, ct);
             }
 
-            if (request.Title is not null || request.Description is not null)
+            if (request.Title is not null || request.Description is not null || request.Branch is not null)
             {
                 var source = Enum.TryParse<TaskEventSource>(request.Source, ignoreCase: true, out var parsedSource)
                     ? parsedSource
                     : TaskEventSource.Human;
 
-                updated = await tasks.UpdateDetailsAsync(taskId, request.Title, request.Description, request.Actor, source, ct);
+                updated = await tasks.UpdateDetailsAsync(taskId, request.Title, request.Description, request.Actor, source, ct, request.Branch);
             }
 
             return Results.Ok(updated);
@@ -1260,11 +1260,10 @@ public static class GuanfuApi
 public sealed record CreateProjectRequest(string Name, string? Description, string? RepoPath = null);
 public sealed record CreateTaskRequest(
     string Title, string? Description, Guid? ParentTaskId, Guid? MilestoneId = null,
-    string? Type = null, string? Key = null);
+    string? Type = null, string? Key = null, string? Branch = null);
 
-/// <summary>改任务。Type 传了才改。</summary>
 /// <summary>
-/// 改任务。三样都是可选的，传了的才改：类型（编号不变）、标题（不能是空的）、描述（空字符串 = 清空）。
+/// 修改任务的类型、标题、描述或绑定分支。省略字段保留原值，空字符串清空描述或绑定分支。
 /// Actor / Source 记在流水上，不给就记成人工操作。
 /// </summary>
 public sealed record UpdateTaskRequest(
@@ -1272,7 +1271,8 @@ public sealed record UpdateTaskRequest(
     string? Title = null,
     string? Description = null,
     string? Actor = null,
-    string? Source = null);
+    string? Source = null,
+    string? Branch = null);
 
 /// <summary>归档 / 取消归档项目。Archived 不给就当归档。</summary>
 public sealed record ArchiveProjectRequest(bool Archived = true);

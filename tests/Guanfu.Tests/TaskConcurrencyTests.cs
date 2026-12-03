@@ -48,6 +48,23 @@ public class TaskConcurrencyTests
         await host.Tasks.ChangeStatusAsync(taskId, TaskStatus.Review);
     }
 
+    [Fact]
+    public async Task 任务已在另一会话绑定时旧上下文也必须检查分支()
+    {
+        using var host = new GuanfuTestHost();
+        var taskId = await CreateTaskAsync(host);
+        await host.Tasks.ChangeStatusAsync(taskId, TaskStatus.DocsReady);
+        await host.Tasks.ChangeStatusAsync(taskId, TaskStatus.Planned);
+        using var other = NewContext(host);
+        await NewTaskService(host, other).UpdateDetailsAsync(taskId, branch: "feature/new");
+
+        var error = await Assert.ThrowsAsync<GuanfuException>(() =>
+            host.Tasks.ChangeStatusAsync(taskId, TaskStatus.InDev));
+        Assert.Contains("feature/new", error.Message);
+        Assert.Contains("绑定本地仓库", error.Message);
+        Assert.Equal(TaskStatus.Planned, (await host.Tasks.GetAsync(taskId))!.Status);
+    }
+
     // ---- 1. 状态变更的条件更新 ----
 
     [Fact]

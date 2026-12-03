@@ -416,6 +416,9 @@ public class TaskItem : IProgressTask
     /// </summary>
     public string? KeyNormalized { get; set; }
 
+    /// <summary>本机流转守卫绑定的分支，留空时自由流转。</summary>
+    public string? BoundBranch { get; set; }
+
     /// <summary>类型：需求 / 缺陷 / 优化。</summary>
     public TaskType Type { get; set; } = TaskType.Requirement;
 
