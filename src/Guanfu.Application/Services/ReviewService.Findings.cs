@@ -144,15 +144,51 @@ public sealed partial class ReviewService
                           where round.PendingFindingCount > 0 &&
                                 !rounds.Any(next => next.TaskId == task.Id && next.Round > round.Round)
                           orderby task.CreatedAt, task.Id
-                          select new { task.Id, task.Key, task.Title, round.Round, round.FindingLedgerJson })
-            .Skip(Math.Max(0, offset)).Take(Math.Clamp(limit, 1, 40)).ToListAsync(cancellationToken);
+                          select new
+                          {
+                              task.Id, task.Key, task.Title, round.Round,
+                              RoundId = round.Id, Count = round.PendingFindingCount
+                          }).ToListAsync(cancellationToken);
 
-        return rows.Select(row =>
+        // 表格按发现项分页。一轮可以跨页，只加载当前页涉及的台账正文。
+        var ranges = new Dictionary<Guid, (int Offset, int Count)>();
+        var skip = Math.Max(0, offset);
+        var remaining = Math.Clamp(limit, 1, 101);
+        foreach (var row in rows)
         {
-            var ledger = GuanfuJson.Deserialize<ReviewFindingLedger>(row.FindingLedgerJson!)!;
+            if (skip >= row.Count)
+            {
+                skip -= row.Count;
+                continue;
+            }
+
+            var count = Math.Min(remaining, row.Count - skip);
+            ranges.Add(row.RoundId, (skip, count));
+            remaining -= count;
+            skip = 0;
+            if (remaining == 0)
+            {
+                break;
+            }
+        }
+
+        if (ranges.Count == 0)
+        {
+            return [];
+        }
+
+        var roundIds = ranges.Keys.ToArray();
+        var ledgers = await rounds.Where(row => roundIds.Contains(row.Id))
+            .Select(row => new { row.Id, row.FindingLedgerJson }).ToDictionaryAsync(row => row.Id, cancellationToken);
+
+        return rows.Where(row => ledgers.ContainsKey(row.RoundId)).Select(row =>
+        {
+            var stored = ledgers[row.RoundId];
+            var ledger = GuanfuJson.Deserialize<ReviewFindingLedger>(stored.FindingLedgerJson!)!;
+            var range = ranges[row.RoundId];
             return new PendingReviewFindings(row.Id, row.Key ?? row.Title, row.Title, row.Round,
-                ledger with { Items = ledger.Items.Where(i => !ledger.IsTerminal(i.Status)).ToList() });
-        }).ToList();
+                ledger with { Items = ledger.Items.Where(i => !ledger.IsTerminal(i.Status)).Skip(range.Offset).Take(range.Count).ToList() });
+        }).Where(row => row.Ledger.Items.Count > 0).ToList();
     }
 
     private async Task<ReviewRound> GetFindingRoundAsync(Guid taskId, int round, CancellationToken ct)

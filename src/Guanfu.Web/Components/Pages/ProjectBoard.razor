@@ -627,15 +627,8 @@ else
                 </div>
             }
 
-            <div class="wb-pager">
-                <button class="wb-btn" disabled="@(Loading || PageIndex == 0)" @onclick="PrevPage">上一页</button>
-                <span class="wb-muted">第 @(PageIndex + 1) 页 · 共 @TabItems.Count 条</span>
-                <button class="wb-btn" disabled="@(Loading || !HasNext)" @onclick="NextPage">下一页</button>
-                @if (Loading)
-                {
-                    <span class="wb-muted">加载中…</span>
-                }
-            </div>
+            <ListPager Label="任务列表" PageSize="PageSize" PageSizeChanged="ChangePageSize"
+                       @bind-PageIndex="PageIndex" TotalCount="TabItems.Count" Loading="Loading" />
         }
     }
 }
@@ -813,7 +806,7 @@ else
     private int OpenTaskCount => Items.Count(t => !t.IsArchived);
 
     // ---- 翻页：换筛选 / 换页签才重置，自动刷新不拨页码 ----
-    private const int PageSize = 50;
+    private int PageSize { get; set; } = ListPager.DefaultSize;
     private int PageIndex { get; set; }
 
     // ---- 状态菜单：点状态格弹出「现在能流转到哪几步」 ----
@@ -897,8 +890,6 @@ else
     private IReadOnlyList<TaskSummaryDto> PagedItems =>
         TabItems.Skip(PageIndex * PageSize).Take(PageSize).ToList();
 
-    private bool HasNext => TabItems.Count > (PageIndex + 1) * PageSize;
-
     /// <summary>任务表空着时说哪句话 —— 按「为什么空」给，别一律说「还没有任务」。</summary>
     private string? EmptyTaskMessage
     {
@@ -940,20 +931,10 @@ else
 
     private void ResetPage() => PageIndex = 0;
 
-    private void PrevPage()
+    private void ChangePageSize(int size)
     {
-        if (PageIndex > 0)
-        {
-            PageIndex--;
-        }
-    }
-
-    private void NextPage()
-    {
-        if (HasNext)
-        {
-            PageIndex++;
-        }
+        PageSize = size;
+        PageIndex = 0;
     }
 
     /// <summary>

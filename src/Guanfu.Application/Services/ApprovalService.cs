@@ -260,8 +260,11 @@ public sealed class ApprovalService(
     {
         var approval = await db.Approvals
             .AsNoTracking()
+            .VisibleTo(Scope)
             .Include(a => a.Task)
             .Include(a => a.Project)
+            .Include(a => a.AssigneeMember)
+            .Include(a => a.OnBehalfOfMember)
             .FirstOrDefaultAsync(a => a.Id == id, cancellationToken);
         if (approval is null)
         {
@@ -333,12 +336,36 @@ public sealed class ApprovalService(
             // 界面上不许露 GUID，得把编号和名字一起带出来。
             .Include(a => a.Task)
             .Include(a => a.Project)
+            .Include(a => a.AssigneeMember)
+            .Include(a => a.OnBehalfOfMember)
             .OrderByDescending(a => a.CreatedAt)
             .ThenByDescending(a => a.Id)
             .Take(Math.Clamp(limit, 1, 2000))
             .ToListAsync(cancellationToken);
 
-        return approvals.Select(ToDto).ToList();
+        var operations = approvals.Select(approval => new
+        {
+            Approval = approval,
+            Sql = ApprovalSqlDetails.Read(approval.ToolName, approval.Payload)
+        }).ToList();
+        var connectionIds = operations.Select(row => row.Sql?.ConnectionId).OfType<Guid>().Distinct().ToList();
+        var connections = await db.DbConnections.AsNoTracking().Where(c => connectionIds.Contains(c.Id))
+            .Select(c => new { c.Id, c.ProjectId, c.Name, c.Database, c.Server })
+            .ToDictionaryAsync(c => c.Id, cancellationToken);
+
+        return operations.Select(row =>
+        {
+            var name = row.Sql?.Database;
+            if (row.Sql?.ConnectionId is Guid id && connections.TryGetValue(id, out var connection) &&
+                connection.ProjectId == row.Approval.ProjectId &&
+                string.Equals(connection.Database, name, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(connection.Server, row.Sql.Server, StringComparison.OrdinalIgnoreCase))
+            {
+                name = connection.Name;
+            }
+
+            return ToDto(row.Approval) with { DatabaseDisplayName = name };
+        }).ToList();
     }
 
     public async Task<int> CountPendingAsync(CancellationToken cancellationToken = default)

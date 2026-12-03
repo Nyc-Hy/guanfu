@@ -3,7 +3,6 @@
 @using Microsoft.AspNetCore.Http
 @using Microsoft.AspNetCore.Components.Authorization
 @using Microsoft.Extensions.DependencyInjection
-@using System.Text.Json
 @inject IProjectService Projects
 @inject HumanTokenAccessor Tokens
 @inject IServiceScopeFactory ScopeFactory
@@ -31,12 +30,7 @@
     <button class="wb-tab @(ShowHistory ? "wb-tab-active" : "")" @onclick="() => SwitchTabAsync(true)">历史</button>
 </div>
 
-@* 数据没加载出来时也要有话说，不能白屏 *@
-<ErrorNotice Error="LoadError" />
-
-@* 裁决的错误放在列表外面：裁决成功后列表会重画，
-   错误提示写在每张卡片里的话，一刷新就没了。 *@
-<ErrorNotice Error="ActionError" />
+<TransientNotice Error="@(ActionError ?? LoadError)" />
 
 @if (!Gate.Authorized && !IsLoggedIn)
 {
@@ -120,7 +114,11 @@
                 <p class="wb-error">确认批准以下 @_selected.Count 条审批？批准后将允许执行对应操作。</p>
                 @foreach (var item in Items.Where(i => _selected.Contains(i.Id)).Take(10))
                 {
-                    <div class="wb-timeline-note"><strong>@UiText.Tool(item.ToolName)</strong> · @item.Summary</div>
+                    var sql = ApprovalSqlDetails.Read(item.ToolName, item.Payload);
+                    <div class="wb-timeline-note">
+                        <strong>@UiText.Tool(item.ToolName)</strong> ·
+                        @(sql is null ? item.Summary : $"{item.DatabaseDisplayName ?? sql.Database ?? "未记录目标库"} · {PreviewSql(sql.Sql)}")
+                    </div>
                 }
                 @if (_selected.Count > 10)
                 {
@@ -151,9 +149,11 @@ else
                         <th scope="col">选择</th>
                     }
                     <th scope="col">操作</th>
+                    <th scope="col">目标库</th>
+                    <th scope="col">SQL</th>
                     <th scope="col">项目与任务</th>
                     <th scope="col">发起人</th>
-                    <th scope="col">审批人</th>
+                    <th scope="col">@(ShowHistory ? "裁决人" : "归属")</th>
                     <th scope="col">申请时间</th>
                     <th scope="col">状态</th>
                     <th scope="col">处理</th>
@@ -162,6 +162,7 @@ else
             <tbody>
                 @foreach (var approval in VisibleItems)
                 {
+                    var sql = ApprovalSqlDetails.Read(approval.ToolName, approval.Payload);
                     <tr @key="approval.Id" class="@(approval.Id == _focusId ? "wb-approval-focus" : "")" id="approval-@approval.Id">
                         @if (!ShowHistory)
                         {
@@ -171,7 +172,21 @@ else
                         }
                         <td class="wb-approval-summary-cell">
                             <strong>@UiText.Tool(approval.ToolName)</strong>
-                            <span class="wb-cell-preview wb-muted">@approval.Summary</span>
+                            @if (sql is null)
+                            {
+                                <span class="wb-cell-preview wb-muted">@approval.Summary</span>
+                            }
+                        </td>
+                        <td>@(approval.DatabaseDisplayName ?? sql?.Database ?? "—")</td>
+                        <td class="wb-db-sql-cell">
+                            @if (sql is not null)
+                            {
+                                <code class="wb-cell-preview">@PreviewSql(sql.Sql)</code>
+                            }
+                            else
+                            {
+                                <span class="wb-muted">—</span>
+                            }
                         </td>
                         <td>
                             @if (approval.ProjectId.HasValue)
@@ -188,7 +203,14 @@ else
                             }
                         </td>
                         <td>@(approval.RequestedBy ?? "—")</td>
-                        <td title="@AssigneeTitle(approval)">@(approval.DecidedBy ?? approval.AssigneeMemberName ?? "—")</td>
+                        @if (ShowHistory)
+                        {
+                            <td>@DeciderLabel(approval.DecidedBy)</td>
+                        }
+                        else
+                        {
+                            <td title="@AssigneeTitle(approval)">@(approval.AssigneeMemberName ?? "—")</td>
+                        }
                         <td class="wb-muted">@FormatTime(approval.CreatedAt)</td>
                         <td>
                             <span class="wb-tag @StatusTagClass(approval.Status)">@StatusLabel(approval.Status)</span>
@@ -203,127 +225,127 @@ else
                             }
                         </td>
                         <td class="wb-approval-action-cell">
-                            <button class="wb-btn wb-btn-sm" @onclick="() => OpenDetails(approval.Id)">
-                                @(approval.Status == nameof(ApprovalStatus.Pending) ? "查看与裁决" : "查看详情")
+                            <button class="wb-btn wb-btn-sm" aria-expanded="@(approval.Id == _detailId ? "true" : "false")"
+                                    @onclick="() => ToggleDetails(approval.Id)">
+                                @(approval.Id == _detailId ? "收起详情" :
+                                  approval.Status == nameof(ApprovalStatus.Pending) ? "查看与裁决" : "查看详情")
                             </button>
                         </td>
                     </tr>
+                    @if (approval.Id == _detailId)
+                    {
+                        var detail = approval;
+                        var pending = detail.Status == nameof(ApprovalStatus.Pending);
+                        var revocable = pending || detail.Status == nameof(ApprovalStatus.Approved);
+                        <tr class="wb-approval-detail" id="approval-detail-@detail.Id">
+                            <td colspan="@(ShowHistory ? 9 : 10)">
+                                <section aria-label="审批详情">
+                                    @if (sql is null)
+                                    {
+                                        <p class="wb-pre">@detail.Summary</p>
+                                    }
+                                    <dl class="wb-approval-meta">
+                                        <dt>项目</dt><dd>@(detail.ProjectName ?? "—")</dd>
+                                        <dt>任务</dt><dd>@(detail.TaskId.HasValue ? UiText.TaskRef(detail.TaskKey, detail.TaskTitle) : "—")</dd>
+                                        <dt>发起人</dt><dd>@(detail.RequestedBy ?? "—")</dd>
+                                        <dt>申请时间</dt><dd>@FormatTime(detail.CreatedAt)</dd>
+                                        <dt>状态</dt><dd>@StatusLabel(detail.Status)</dd>
+                                        @if (pending)
+                                        {
+                                            <dt>到期时间</dt><dd>@FormatTime(detail.ExpiresAt)</dd>
+                                        }
+                                        @if (detail.AssigneeMemberName is { Length: > 0 } assignee)
+                                        {
+                                            <dt>归属</dt><dd>@assignee</dd>
+                                        }
+                                        @if (detail.DecidedBy is { Length: > 0 } decider)
+                                        {
+                                            <dt>裁决人</dt><dd>@DeciderLabel(decider) @(detail.OnBehalfOfMemberName is { } onBehalf ? $"（代 {onBehalf} 审批）" : "")</dd>
+                                        }
+                                        @if (detail.DecidedAt is { } decidedAt)
+                                        {
+                                            <dt>裁决时间</dt><dd>@FormatTime(decidedAt)</dd>
+                                        }
+                                        @if (!string.IsNullOrWhiteSpace(detail.DecisionReason))
+                                        {
+                                            <dt>裁决理由</dt><dd>@detail.DecisionReason</dd>
+                                        }
+                                        @if (!string.IsNullOrWhiteSpace(detail.ResultSummary))
+                                        {
+                                            <dt>执行结果</dt><dd>@detail.ResultSummary</dd>
+                                        }
+                                        @if (sql is not null)
+                                        {
+                                            <dt>目标库</dt><dd>@(detail.DatabaseDisplayName ?? sql.Database ?? "—")</dd>
+                                        }
+                                    </dl>
+                                    @if (detail.OutcomeUnknown)
+                                    {
+                                        <p class="wb-error">执行被中断，结果未知。请先核对数据库里的实际结果。</p>
+                                    }
+                                    @if (sql is not null)
+                                    {
+                                        <h3>SQL 语句</h3>
+                                        <pre class="wb-sql">@sql.Sql</pre>
+                                    }
+                                    @if (!string.IsNullOrWhiteSpace(detail.Payload))
+                                    {
+                                        <details class="wb-mb-3">
+                                            <summary>查看原始请求</summary>
+                                            <pre class="wb-sql">@detail.Payload</pre>
+                                        </details>
+                                    }
+
+                                    @if (revocable)
+                                    {
+                                        <div class="wb-field-row">
+                                            <label for="approval-reason">裁决理由</label>
+                                            <input id="approval-reason" class="wb-input"
+                                                   placeholder="驳回或代批时必填"
+                                                   @bind:get="GetReason(detail.Id)" @bind:set="value => SetReason(detail.Id, value)"
+                                                   @bind:event="oninput" />
+                                        </div>
+                                        <div class="wb-form-row wb-mt-2">
+                                            @if (pending && _confirmApproveId == detail.Id)
+                                            {
+                                                <span class="wb-error">确认批准这项操作？</span>
+                                                <button class="wb-btn wb-btn-danger" disabled="@(!CanDecideNow)" @onclick="() => DecideAsync(detail.Id, true)">确认批准</button>
+                                                <button class="wb-btn" @onclick="() => _confirmApproveId = null">取消</button>
+                                            }
+                                            else
+                                            {
+                                                @if (pending)
+                                                {
+                                                    <button class="wb-btn wb-btn-primary" disabled="@(!CanDecideNow)" @onclick="() => ConfirmApprove(detail.Id)">批准</button>
+                                                    <button class="wb-btn wb-btn-danger" disabled="@(!CanDecideNow)" @onclick="() => DecideAsync(detail.Id, false)">驳回</button>
+                                                }
+                                                <button class="wb-btn" disabled="@(!CanDecideNow)" @onclick="() => RevokeAsync(detail.Id)">撤销</button>
+                                            }
+                                        </div>
+                                    }
+                                </section>
+                            </td>
+                        </tr>
+                    }
                 }
             </tbody>
         </table>
     </div>
 
-    @if (Items.Count > PageSize || Truncated)
-    {
-        <div class="wb-pager">
-            <button class="wb-btn" disabled="@(PageIndex == 0)" @onclick="() => PageIndex = Math.Max(0, PageIndex - 1)">上一页</button>
-            <span class="wb-muted">第 @(PageIndex + 1) 页 · 共 @Items.Count 条</span>
-            <button class="wb-btn" disabled="@(!HasNextPage)" @onclick="() => PageIndex = PageIndex + 1">下一页</button>
-            @if (Truncated)
-            {
-                <span class="wb-muted">最多显示最近 @MaxWindow 条。可用筛选查找更早的记录。</span>
-            }
-        </div>
-    }
-}
-
-@if (SelectedApproval is { } detail)
-{
-    var sql = ReadSqlPayload(detail);
-    var pending = detail.Status == nameof(ApprovalStatus.Pending);
-    var revocable = pending || detail.Status == nameof(ApprovalStatus.Approved);
-
-    <WorkbenchDialog Title="@UiText.Tool(detail.ToolName)" OnClose="CloseDetails" @key="detail.Id">
-        <ErrorNotice Error="ActionError" />
-        <p class="wb-pre">@detail.Summary</p>
-        <dl class="wb-approval-meta">
-            <dt>项目</dt><dd>@(detail.ProjectName ?? "—")</dd>
-            <dt>任务</dt><dd>@(detail.TaskId.HasValue ? UiText.TaskRef(detail.TaskKey, detail.TaskTitle) : "—")</dd>
-            <dt>发起人</dt><dd>@(detail.RequestedBy ?? "—")</dd>
-            <dt>申请时间</dt><dd>@FormatTime(detail.CreatedAt)</dd>
-            <dt>状态</dt><dd>@StatusLabel(detail.Status)</dd>
-            @if (pending)
-            {
-                <dt>到期时间</dt><dd>@FormatTime(detail.ExpiresAt)</dd>
-            }
-            @if (detail.AssigneeMemberName is { Length: > 0 } assignee)
-            {
-                <dt>归属</dt><dd>@assignee</dd>
-            }
-            @if (detail.DecidedBy is { Length: > 0 } decider)
-            {
-                <dt>裁决人</dt><dd>@decider @(detail.OnBehalfOfMemberName is { } onBehalf ? $"（代 {onBehalf} 审批）" : "")</dd>
-            }
-            @if (detail.DecidedAt is { } decidedAt)
-            {
-                <dt>裁决时间</dt><dd>@FormatTime(decidedAt)</dd>
-            }
-            @if (!string.IsNullOrWhiteSpace(detail.DecisionReason))
-            {
-                <dt>裁决理由</dt><dd>@detail.DecisionReason</dd>
-            }
-            @if (!string.IsNullOrWhiteSpace(detail.ResultSummary))
-            {
-                <dt>执行结果</dt><dd>@detail.ResultSummary</dd>
-            }
-            @if (sql is not null)
-            {
-                <dt>服务器</dt><dd>@sql.Server</dd>
-                <dt>数据库</dt><dd>@sql.Database</dd>
-            }
-        </dl>
-        @if (detail.OutcomeUnknown)
+    <ListPager Label="审批列表" PageSize="PageSize" PageSizeChanged="ChangePageSize"
+               PageIndex="PageIndex" PageIndexChanged="GoPage" TotalCount="Items.Count">
+        @if (Truncated)
         {
-            <p class="wb-error">执行被中断，结果未知。请先核对数据库里的实际结果。</p>
+            <span class="wb-muted">最多显示最近 @MaxWindow 条。可用筛选查找更早的记录。</span>
         }
-        @if (sql is not null)
-        {
-            <h3>待执行的 SQL</h3>
-            <pre class="wb-sql">@sql.Sql</pre>
-        }
-        @if (!string.IsNullOrWhiteSpace(detail.Payload))
-        {
-            <details class="wb-mb-3">
-                <summary>查看原始请求</summary>
-                <pre class="wb-sql">@detail.Payload</pre>
-            </details>
-        }
-
-        @if (revocable)
-        {
-            <div class="wb-field-row">
-                <label for="approval-reason">裁决理由</label>
-                <input id="approval-reason" class="wb-input"
-                       placeholder="驳回或代批时必填"
-                       @bind:get="GetReason(detail.Id)" @bind:set="value => SetReason(detail.Id, value)"
-                       @bind:event="oninput" />
-            </div>
-            <div class="wb-form-row wb-mt-2">
-                @if (pending && _confirmApproveId == detail.Id)
-                {
-                    <span class="wb-error">确认批准这项操作？</span>
-                    <button class="wb-btn wb-btn-danger" disabled="@(!CanDecideNow)" @onclick="() => DecideAsync(detail.Id, true)">确认批准</button>
-                    <button class="wb-btn" @onclick="() => _confirmApproveId = null">取消</button>
-                }
-                else
-                {
-                    @if (pending)
-                    {
-                        <button class="wb-btn wb-btn-primary" disabled="@(!CanDecideNow)" @onclick="() => ConfirmApprove(detail.Id)">批准</button>
-                        <button class="wb-btn wb-btn-danger" disabled="@(!CanDecideNow)" @onclick="() => DecideAsync(detail.Id, false)">驳回</button>
-                    }
-                    <button class="wb-btn" disabled="@(!CanDecideNow)" @onclick="() => RevokeAsync(detail.Id)">撤销</button>
-                }
-            </div>
-        }
-    </WorkbenchDialog>
+    </ListPager>
 }
 
 @code {
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(15);
 
     /// <summary>每页多少条审批。历史模式下一次可能几百条，不分页就一屏糊。</summary>
-    private const int PageSize = 20;
+    private int PageSize { get; set; } = ListPager.DefaultSize;
 
     /// <summary>服务端一次最多给多少条（与 ApprovalService.ListAsync 的默认一致）。</summary>
     private const int MaxWindow = 500;
@@ -338,8 +360,6 @@ else
     private IReadOnlyList<ApprovalDto> VisibleItems =>
         Items.Skip(PageIndex * PageSize).Take(PageSize).ToList();
 
-    private bool HasNextPage => (PageIndex + 1) * PageSize < Items.Count;
-
     private bool Truncated => Items.Count >= MaxWindow;
 
     // 每条审批保留独立的裁决理由。
@@ -353,7 +373,6 @@ else
     private string SearchFilter { get; set; } = string.Empty;
     private int _refreshVersion;
     private Guid? _detailId;
-    private ApprovalDto? SelectedApproval => Items.FirstOrDefault(item => item.Id == _detailId);
 
     private PageError? LoadError { get; set; }
     private PageError? ActionError { get; set; }
@@ -473,13 +492,17 @@ else
     private async Task FocusAsync(Guid id)
     {
         _focusId = id;
-
+        CloseDetails();
         ApprovalDto? target;
 
-        using (var scope = ScopeFactory.CreateScope())
+        try
         {
-            var approvals = scope.ServiceProvider.GetRequiredService<IApprovalService>();
-            target = await approvals.GetAsync(id);
+            target = await InScopeAsync(approvals => approvals.GetAsync(id));
+        }
+        catch (Exception ex)
+        {
+            ActionError = PageError.From(ex, "定位审批");
+            return;
         }
 
         if (target is null)
@@ -579,9 +602,21 @@ else
         await RefreshAsync(resetPage: true);
     }
 
-    private void OpenDetails(Guid id)
+    private void ChangePageSize(int size)
     {
-        _detailId = id;
+        PageSize = size;
+        GoPage(0);
+    }
+
+    private void GoPage(int page)
+    {
+        PageIndex = page;
+        CloseDetails();
+    }
+
+    private void ToggleDetails(Guid id)
+    {
+        _detailId = _detailId == id ? null : id;
         _confirmApproveId = null;
         ActionError = null;
     }
@@ -919,8 +954,9 @@ else
                 try
                 {
                     await InScopeAsync(a => a.DecideAsync(
-                        id, approve, "human", string.IsNullOrWhiteSpace(BatchReason) ? null : BatchReason,
-                        decidedByCredential: HumanTokenPolicy.Fingerprint(Tokens.Token)));
+                        id, approve, IsLoggedIn ? CurrentMemberName : "human",
+                        string.IsNullOrWhiteSpace(BatchReason) ? null : BatchReason,
+                        decidedByCredential: IsLoggedIn ? null : HumanTokenPolicy.Fingerprint(Tokens.Token)));
                     ok++;
                     _reasons.Remove(id);
                 }
@@ -972,7 +1008,8 @@ else
         try
         {
             var reason = GetReason(approvalId);
-            await InScopeAsync(a => a.RevokeAsync(approvalId, string.IsNullOrWhiteSpace(reason) ? null : reason));
+            await InScopeAsync(a => a.RevokeAsync(approvalId, string.IsNullOrWhiteSpace(reason) ? null : reason,
+                decidedBy: IsLoggedIn ? CurrentMemberName : null));
             _reasons.Remove(approvalId);
             _selected.Remove(approvalId);
             CloseDetails();
@@ -992,31 +1029,19 @@ else
 
     private static string FormatTime(DateTimeOffset time) => time.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
 
-    private sealed record SqlPayload(string? Server, string? Database, string Sql);
-
-    private static SqlPayload? ReadSqlPayload(ApprovalDto approval)
+    private static string DeciderLabel(string? actor) => actor switch
     {
-        if (approval.ToolName != "db_execute" || string.IsNullOrWhiteSpace(approval.Payload))
-        {
-            return null;
-        }
+        "human" => "人工凭证",
+        "system" => "系统",
+        null or "" => "—",
+        _ => actor
+    };
 
-        try
-        {
-            using var payload = JsonDocument.Parse(approval.Payload);
-            var root = payload.RootElement;
-            var sql = ReadString(root, "sql");
-            return sql is null ? null : new SqlPayload(ReadString(root, "server"), ReadString(root, "database"), sql);
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
+    private static string PreviewSql(string sql)
+    {
+        var text = sql.AsSpan().TrimStart();
+        return text.Length > 100 ? string.Concat(text[..100], "…") : text.ToString();
     }
-
-    private static string? ReadString(JsonElement root, string name) =>
-        root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out var value) &&
-        value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     private static string StatusLabel(string status) => status switch
     {

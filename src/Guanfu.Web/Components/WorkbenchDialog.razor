@@ -1,33 +1,15 @@
-@inject IJSRuntime JS
-
-<dialog class="wb-dialog" aria-label="@Title" @ref="_dialog" @onkeydown="HandleKeyAsync">
+<section class="wb-dialog wb-dialog-floating" role="dialog" aria-label="@Title" @onkeydown="HandleKeyAsync">
     <header class="wb-dialog-head">
         <h2>@Title</h2>
-        <button type="button" class="wb-btn wb-btn-sm" @onclick="CloseAsync">关闭</button>
+        <button type="button" class="wb-btn wb-btn-sm" @onclick="OnClose">关闭</button>
     </header>
     <div class="wb-dialog-body">@ChildContent</div>
-</dialog>
+</section>
 
 @code {
     [Parameter, EditorRequired] public string Title { get; set; } = string.Empty;
     [Parameter] public RenderFragment? ChildContent { get; set; }
     [Parameter] public EventCallback OnClose { get; set; }
 
-    private ElementReference _dialog;
-
-    protected override async Task OnAfterRenderAsync(bool firstRender)
-    {
-        if (firstRender)
-        {
-            await JS.InvokeVoidAsync("wbDialog.open", _dialog);
-        }
-    }
-
-    private Task HandleKeyAsync(KeyboardEventArgs args) => args.Key == "Escape" ? CloseAsync() : Task.CompletedTask;
-
-    private async Task CloseAsync()
-    {
-        await JS.InvokeVoidAsync("wbDialog.close", _dialog);
-        await OnClose.InvokeAsync();
-    }
+    private Task HandleKeyAsync(KeyboardEventArgs args) => args.Key == "Escape" ? OnClose.InvokeAsync() : Task.CompletedTask;
 }

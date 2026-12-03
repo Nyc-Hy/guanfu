@@ -1,0 +1,75 @@
+@implements IDisposable
+
+@if (Visible is not null)
+{
+    <div class="wb-toast @(_fading ? "wb-toast-fading" : "")" role="@(Visible.IsError ? "alert" : "status")">
+        <ErrorNotice Error="Visible" />
+        <button type="button" class="wb-btn wb-btn-sm" @onclick="Dismiss">关闭提示</button>
+    </div>
+}
+
+@code {
+    [Parameter] public PageError? Error { get; set; }
+
+    private PageError? _previous;
+    private PageError? Visible { get; set; }
+    private CancellationTokenSource? _timer;
+    private bool _fading;
+
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(_previous, Error))
+        {
+            return;
+        }
+
+        _previous = Error;
+        Dismiss();
+        Visible = Error;
+        _fading = false;
+        if (Visible is not null)
+        {
+            _timer = new CancellationTokenSource();
+            _ = FadeAsync(_timer.Token);
+        }
+    }
+
+    private async Task FadeAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(7), cancellationToken);
+            await InvokeAsync(() =>
+            {
+                if (!cancellationToken.IsCancellationRequested)
+                {
+                    _fading = true;
+                    StateHasChanged();
+                }
+            });
+            await Task.Delay(300, cancellationToken);
+            await InvokeAsync(() =>
+            {
+                if (!cancellationToken.IsCancellationRequested)
+                {
+                    Dismiss();
+                    StateHasChanged();
+                }
+            });
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // 提示已关闭，或页面已离开。
+        }
+    }
+
+    private void Dismiss()
+    {
+        _timer?.Cancel();
+        _timer?.Dispose();
+        _timer = null;
+        Visible = null;
+    }
+
+    public void Dispose() => Dismiss();
+}

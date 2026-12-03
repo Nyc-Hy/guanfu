@@ -306,7 +306,8 @@ public sealed record ApprovalDto(
     /// 执行结果未知（服务重启导致执行中断，那次写操作可能已经生效）。
     /// 跟「执行失败」不是一回事：失败的可以重试，未知的要先人工确认。
     /// </summary>
-    bool OutcomeUnknown = false);
+    bool OutcomeUnknown = false,
+    string? DatabaseDisplayName = null);
 
 public sealed record ProjectContextDto(
     Guid Id,

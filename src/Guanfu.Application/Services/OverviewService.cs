@@ -85,7 +85,7 @@ public sealed record OverviewHandoffDto(Guid TaskId, string? TaskKey, string Tit
 
 public interface IOverviewService
 {
-    Task<OverviewDto> GetAsync(CancellationToken cancellationToken = default);
+    Task<OverviewDto> GetAsync(CancellationToken cancellationToken = default, int? listLimit = null);
 }
 
 public sealed class OverviewService(IAppDbContext db, IClock clock,
@@ -109,8 +109,9 @@ public sealed class OverviewService(IAppDbContext db, IClock clock,
     private static readonly TimeSpan SessionIdleAfter = TimeSpan.FromHours(2);
 
 
-    public async Task<OverviewDto> GetAsync(CancellationToken cancellationToken = default)
+    public async Task<OverviewDto> GetAsync(CancellationToken cancellationToken = default, int? listLimit = null)
     {
+        var listWindow = listLimit.HasValue ? Math.Clamp(listLimit.Value, 1, 100) : (int?)null;
         // 归档的项目从总览上整个收起来：它自己、它的活、它的待批、它的流水都不该再冒出来
         var projects = await db.Projects
             .AsNoTracking()
@@ -132,7 +133,8 @@ public sealed class OverviewService(IAppDbContext db, IClock clock,
             .Where(a => a.Status == ApprovalStatus.Pending &&
                         (a.ProjectId == null || !archivedProjectIds.Contains(a.ProjectId.Value)))
             .OrderByDescending(a => a.CreatedAt)
-            .Take(10)
+            .ThenByDescending(a => a.Id)
+            .Take(listWindow ?? 10)
             .ToListAsync(cancellationToken);
 
         var approvals = pendingApprovals
@@ -159,7 +161,8 @@ public sealed class OverviewService(IAppDbContext db, IClock clock,
                         t.Status != TaskStatus.Blocked &&
                         t.Status != TaskStatus.Cancelled)
             .OrderByDescending(t => t.LastActivityAt ?? t.UpdatedAt)
-            .Take(12)
+            .ThenByDescending(t => t.Id)
+            .Take(listWindow ?? 12)
             .ToListAsync(cancellationToken);
 
         var tasks = activeTasks
@@ -189,7 +192,8 @@ public sealed class OverviewService(IAppDbContext db, IClock clock,
                             (t.AssigneeMemberId == scope.MemberId ||
                              (t.AssigneeMemberId == null && string.IsNullOrWhiteSpace(t.Assignee))))
                 .OrderByDescending(t => t.LastActivityAt ?? t.UpdatedAt)
-                .Take(12)
+                .ThenByDescending(t => t.Id)
+                .Take(listWindow ?? 12)
                 .ToListAsync(cancellationToken);
 
             myTasks = myRows
@@ -218,7 +222,7 @@ public sealed class OverviewService(IAppDbContext db, IClock clock,
                                  orderby released.CreatedAt descending, task.Id
                                  select new { task.Id, task.Key, task.Title, task.ProjectId,
                                      released.Actor, released.Payload, released.CreatedAt })
-            .Take(20).ToListAsync(cancellationToken);
+            .Take(listWindow ?? 20).ToListAsync(cancellationToken);
         var handoffs = handoffRows.Select(row => new OverviewHandoffDto(row.Id, row.Key, row.Title,
             projectNames.GetValueOrDefault(row.ProjectId, "未命名项目"), row.Actor,
             ReadReleaseReason(row.Payload), row.CreatedAt)).ToList();
@@ -241,7 +245,13 @@ public sealed class OverviewService(IAppDbContext db, IClock clock,
                         (visibleTaskIds == null ||
                          (c.TaskId != null && visibleTaskIds.Contains(c.TaskId.Value))))
             .OrderByDescending(c => c.CreatedAt)
-            .Take(12)
+            .ThenByDescending(c => c.Id)
+            .Take(listWindow ?? 12)
+            .Select(c => new
+            {
+                c.Id, c.ToolName, c.ProjectId, c.TaskId, c.Server, c.Database, c.Kind, c.Outcome, c.CreatedAt,
+                Sql = listWindow.HasValue && c.Sql != null && c.Sql.Length > 100 ? c.Sql.Substring(0, 101) : c.Sql
+            })
             .ToListAsync(cancellationToken);
 
         var callTaskIds = recentCalls.Where(c => c.TaskId is not null).Select(c => c.TaskId!.Value).ToList();
@@ -272,36 +282,19 @@ public sealed class OverviewService(IAppDbContext db, IClock clock,
         // 最近事件：观复自己记下的事（状态迁移、评审、产物…）。
         // 可见性同样按人过滤 —— 看不见的活，它的流水也不该出现在总览里。
         // 只取要显示的列：Payload 动辄十几 KB，首页只要「谁、干了什么、什么时候」。
-        var recentEvents = await db.StatusEvents
-            .AsNoTracking()
-            .OrderByDescending(e => e.CreatedAt)
-            .Take(60)
-            .Select(e => new
-            {
-                e.Id, e.EventType, e.Actor, e.Source, e.Note, e.FromStatus, e.ToStatus, e.TaskId, e.CreatedAt
-            })
+        var recentEvents = await (from e in db.StatusEvents.AsNoTracking()
+                                  join task in db.Tasks.AsNoTracking().VisibleTo(scope) on e.TaskId equals task.Id
+                                  where !archivedProjectIds.Contains(task.ProjectId)
+                                  orderby e.CreatedAt descending, e.Id descending
+                                  select new
+                                  {
+                                      e.Id, e.EventType, e.Actor, e.Source, e.Note, e.FromStatus, e.ToStatus,
+                                      e.TaskId, e.CreatedAt, task.Key, task.Title, task.ProjectId
+                                  })
+            .Take(listWindow ?? 20)
             .ToListAsync(cancellationToken);
-
-        var eventTaskIds = recentEvents.Select(e => e.TaskId).Distinct().ToList();
-
-        var eventTasks = await db.Tasks
-            .AsNoTracking()
-            .Where(t => eventTaskIds.Contains(t.Id))
-            .Select(t => new { t.Id, t.Key, t.Title, t.ProjectId })
-            .ToListAsync(cancellationToken);
-
-        var eventTaskById = eventTasks.ToDictionary(t => t.Id);
-
         var events = recentEvents
-            .Where(e => visibleTaskIds is null || visibleTaskIds.Contains(e.TaskId))
-            .Where(e => eventTaskById.TryGetValue(e.TaskId, out var eventTask) &&
-                        !archivedProjectIds.Contains(eventTask.ProjectId))
-            .Take(20)
-            .Select(e =>
-            {
-                var task = eventTaskById[e.TaskId];
-
-                return new OverviewEventDto(
+            .Select(e => new OverviewEventDto(
                     e.Id,
                     e.EventType,
                     e.Actor,
@@ -310,11 +303,10 @@ public sealed class OverviewService(IAppDbContext db, IClock clock,
                     e.FromStatus?.ToString(),
                     e.ToStatus?.ToString(),
                     e.TaskId,
-                    task.Key,
-                    task.Title,
-                    projectNames.TryGetValue(task.ProjectId, out var pname) ? pname : "—",
-                    e.CreatedAt);
-            })
+                    e.Key,
+                    e.Title,
+                    projectNames.TryGetValue(e.ProjectId, out var pname) ? pname : "—",
+                    e.CreatedAt))
             .ToList();
 
         var since = clock.UtcNow - SessionIdleAfter;

@@ -1,9 +1,53 @@
+using Guanfu.Application;
+using Guanfu.Application.Services;
 using Guanfu.Domain;
 
 namespace Guanfu.Tests;
 
 public class ApprovalServiceTests
 {
+    [Fact]
+    public async Task 审批显示目标连接名称且历史保留实际裁决人()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("发货");
+        var connection = await host.DbConnections.CreateAsync(project.Id, "发货主库", "db-host", "Logistics", "u", "p");
+        var payload = GuanfuJson.Serialize(new
+        {
+            connectionId = connection.Id, server = "db-host", database = "Logistics", sql = "SELECT 1"
+        });
+        var approval = await host.Approvals.RequestAsync("db_execute", "db.write", payload, "查询发货单", "agent", projectId: project.Id);
+        await host.Approvals.DecideAsync(approval.Id, true, "李四");
+        var legacy = await host.Approvals.RequestAsync("db_execute", "db.write", "{\"database\":\"Legacy\",\"sql\":\"SELECT 2\"}",
+            "查询旧库", "agent", projectId: project.Id);
+
+        var rows = await host.Approvals.ListAsync(projectId: project.Id);
+
+        var history = Assert.Single(rows, row => row.Id == approval.Id);
+        Assert.Equal("发货主库", history.DatabaseDisplayName);
+        Assert.Equal("李四", history.DecidedBy);
+        Assert.Equal("Legacy", Assert.Single(rows, row => row.Id == legacy.Id).DatabaseDisplayName);
+    }
+
+    [Fact]
+    public async Task 总览可拉取分页窗口而默认接口仍返回十条待批()
+    {
+        using var host = new GuanfuTestHost();
+        for (var n = 0; n < 23; n++)
+        {
+            var payload = GuanfuJson.Serialize(new { sql = $"SELECT {n}" });
+            await host.Approvals.RequestAsync("db_execute", "db.write", payload, $"请求 {n}", "agent");
+        }
+
+        var overview = new OverviewService(host.Db, host.Clock);
+        var original = await overview.GetAsync();
+        var window = await overview.GetAsync(listLimit: 20);
+
+        Assert.Equal(10, original.PendingApprovals.Count);
+        Assert.Equal(20, window.PendingApprovals.Count);
+        Assert.Equal(original.PendingApprovals.Select(row => row.Id), window.PendingApprovals.Take(10).Select(row => row.Id));
+    }
+
     [Fact]
     public async Task 审批按关键词和操作筛选后才截取且历史排除待批()
     {

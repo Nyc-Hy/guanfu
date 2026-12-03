@@ -38,19 +38,17 @@
             </table>
         </div>
     }
-    @if (Page > 0 || HasNext)
+    @if (Rows.Count > 0 || Page > 0)
     {
-        <div class="wb-form-row wb-mt-3">
-            <button class="wb-btn" disabled="@(Loading || Page == 0)" @onclick="() => LoadAsync(Page - 1)">上一页</button>
-            <button class="wb-btn" disabled="@(Loading || !HasNext)" @onclick="() => LoadAsync(Page + 1)">下一页</button>
-        </div>
+        <ListPager Label="待裁决发现项" PageSize="PageSize" PageSizeChanged="ChangePageSizeAsync"
+                   PageIndex="Page" PageIndexChanged="LoadAsync" HasNext="HasNext" Loading="Loading" />
     }
 </section>
 
 @code {
     [Parameter] public Guid MilestoneId { get; set; }
 
-    private const int PageSize = 10;
+    private int PageSize { get; set; } = ListPager.DefaultSize;
     private IReadOnlyList<PendingReviewFindings> Rows { get; set; } = [];
     private int Page { get; set; }
     private bool HasNext { get; set; }
@@ -59,6 +57,12 @@
 
     protected override Task OnInitializedAsync() => LoadAsync(0);
 
+    private Task ChangePageSizeAsync(int size)
+    {
+        PageSize = size;
+        return LoadAsync(0);
+    }
+
     private async Task LoadAsync(int page)
     {
         Loading = true;
@@ -66,11 +70,31 @@
         try
         {
             using var scope = ScopeFactory.CreateScope();
-            var rows = await scope.ServiceProvider.GetRequiredService<IReviewService>()
-                .ListPendingFindingsAsync(MilestoneId, page * PageSize, PageSize + 1);
-            Rows = rows.Take(PageSize).ToList();
+            var reviews = scope.ServiceProvider.GetRequiredService<IReviewService>();
+            var rows = await reviews.ListPendingFindingsAsync(MilestoneId, page * PageSize, PageSize + 1);
+            if (rows.Count == 0 && page > 0)
+            {
+                rows = await reviews.ListPendingFindingsAsync(MilestoneId, 0, PageSize + 1);
+                page = 0;
+            }
+
+            var remaining = PageSize;
+            var displayed = new List<PendingReviewFindings>();
+            foreach (var row in rows)
+            {
+                if (remaining == 0)
+                {
+                    break;
+                }
+
+                var items = row.Ledger.Items.Take(remaining).ToList();
+                displayed.Add(row with { Ledger = row.Ledger with { Items = items } });
+                remaining -= items.Count;
+            }
+
+            Rows = displayed;
             Page = page;
-            HasNext = rows.Count > PageSize;
+            HasNext = rows.Sum(row => row.Ledger.Items.Count) > PageSize;
         }
         catch (Exception ex)
         {
