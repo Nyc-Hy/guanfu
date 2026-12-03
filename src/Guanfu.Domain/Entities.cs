@@ -544,6 +544,15 @@ public class StatusEvent
     /// 为空表示没补报，两者相同。
     /// </summary>
     public DateTimeOffset? OccurredAt { get; set; }
+
+    public StatusEventPosition? Position { get; set; }
+}
+
+/// <summary>按数据库写入顺序给任务流水编号，供首页保存阅读位置。</summary>
+public class StatusEventPosition
+{
+    public long Sequence { get; set; }
+    public Guid StatusEventId { get; set; }
 }
 
 /// <summary>
@@ -581,6 +590,8 @@ public class Document
 
     public bool Parsed { get; set; }
     public string? ParseError { get; set; }
+    public int? SearchIndexVersion { get; set; }
+    public string? SearchText { get; set; }
     public DateTimeOffset UploadedAt { get; set; } = DateTimeOffset.UtcNow;
 }
 
@@ -721,6 +732,11 @@ public class DeliveryPackage
 
     public string CreatedBy { get; set; } = "human";
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    /// <summary>空值表示未记录快照的旧包。</summary>
+    public bool? WasAccepted { get; set; }
+    public DateTimeOffset? AcceptedAt { get; set; }
+    public string? AcceptedBy { get; set; }
 
     /// <summary>
     /// 分享链接的哈希。

@@ -1,0 +1,187 @@
+@inject IServiceScopeFactory ScopeFactory
+@inject IJSRuntime JS
+
+<section class="wb-panel">
+    <div class="wb-card-head">
+        <h3>任务变化</h3>
+        <div class="wb-form-row">
+            <button class="wb-btn" disabled="@Loading" @onclick="RefreshAsync">检查新变化</button>
+            @if (Page.Total > 0 && Snapshot is not null)
+            {
+                <button class="wb-btn wb-btn-primary" disabled="@(Loading || Error is not null)"
+                        @onclick="MarkReadAsync">将这 @Page.Total 个任务标为已查看</button>
+            }
+        </div>
+    </div>
+    <ErrorNotice Error="@Error" />
+    @if (Loading && Snapshot is null)
+    {
+        <p class="wb-muted">正在读取任务变化…</p>
+    }
+    else if (Snapshot is { } snapshot)
+    {
+        <p class="wb-muted">
+            @(After is null ? "首次查看最近 24 小时的变化" : "从上次确认的位置开始")
+            · 截至 @UiText.AbsoluteTime(snapshot.CapturedAt)
+        </p>
+        @if (Page.Rows.Count == 0)
+        {
+            <p class="wb-muted">这段时间没有任务变化。</p>
+        }
+        else
+        {
+            <div class="wb-table-scroll">
+                <table class="wb-table">
+                    <thead>
+                        <tr><th class="wb-col-title">任务</th><th>状态变化</th><th class="wb-col-text">产物</th><th class="wb-col-text">当前卡点</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var row in Page.Rows)
+                        {
+                            <tr @key="row.Id">
+                                <td>
+                                    <a class="wb-task-title" href="/tasks/@row.Id">@UiText.TaskRef(row.Key, row.Title)</a>
+                                    <div class="wb-muted">@row.Project · <a href="/tasks/@row.Id?tab=log">@row.ActivityCount 条流水</a></div>
+                                </td>
+                                <td>
+                                    @if (row.From is { } from && row.To is { } to && from != to)
+                                    {
+                                        <span>@UiText.Status(from) → @UiText.Status(to)</span>
+                                    }
+                                    else if (row.To is { } last)
+                                    {
+                                        <span>@UiText.Status(last)</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="wb-muted">—</span>
+                                    }
+                                </td>
+                                <td>
+                                    @if (row.Artifacts.Count == 0)
+                                    {
+                                        <span class="wb-muted">—</span>
+                                    }
+                                    @foreach (var artifact in row.Artifacts)
+                                    {
+                                        <div>
+                                            <a href="/tasks/@row.Id?tab=deliver&artifact=@artifact.Id">@artifact.Title</a>
+                                            <span class="wb-muted">第 @artifact.Revision 版</span>
+                                        </div>
+                                    }
+                                </td>
+                                <td>
+                                    @if (row.Current == TaskStatus.Blocked)
+                                    {
+                                        <div>@(string.IsNullOrWhiteSpace(row.BlockReason) ? "任务已标记阻塞" : row.BlockReason)</div>
+                                    }
+                                    @if (row.PendingDependencies > 0)
+                                    {
+                                        <div>等 @row.PendingDependencies 个前置任务</div>
+                                    }
+                                    @if (row.Current != TaskStatus.Blocked && row.PendingDependencies == 0)
+                                    {
+                                        <span class="wb-muted">—</span>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <ListPager Label="发生变化的任务" PageSize="PageSize" PageSizeChanged="ChangePageSizeAsync" PageIndex="Page.PageIndex"
+                       PageIndexChanged="ChangePageAsync" TotalCount="Page.Total" Loading="Loading" />
+        }
+    }
+</section>
+
+@code {
+    private long? After { get; set; }
+    private TaskRecapPosition? Snapshot { get; set; }
+    private TaskRecapPage Page { get; set; } = new([], 0, 0);
+    private int PageSize { get; set; } = ListPager.DefaultSize;
+    private bool Loading { get; set; } = true;
+    private PageError? Error { get; set; }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await RefreshAsync();
+            StateHasChanged();
+        }
+    }
+
+    private Task RefreshAsync() => LoadAsync(0, refreshPosition: true);
+
+    private Task ChangePageAsync(int page) => LoadAsync(page);
+
+    private Task ChangePageSizeAsync(int size)
+    {
+        PageSize = size;
+        return ChangePageAsync(0);
+    }
+
+    private async Task LoadAsync(int page, bool refreshPosition = false)
+    {
+        Loading = true;
+        Error = null;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var recap = scope.ServiceProvider.GetRequiredService<TaskRecapService>();
+            if (refreshPosition || Snapshot is null)
+            {
+                var current = await recap.GetPositionAsync();
+
+                // 读不到「上次看到哪」不该让整页报错：存储不可用（隐私模式、被禁用、
+                // 预渲染阶段没有 JS 运行时）时按「没有记录」继续，退回「最近 24 小时」。
+                string? saved = null;
+                try
+                {
+                    saved = await JS.InvokeAsync<string?>("localStorage.getItem", current.StorageKey);
+                }
+                catch (Exception ex) when (ex is JSException or InvalidOperationException or OperationCanceledException)
+                {
+                    // 见上：按「没有记录」继续。
+                }
+
+                After = long.TryParse(saved, out var seen) && seen >= 0 && seen <= current.Latest ? seen : null;
+                Snapshot = current;
+            }
+
+            Page = await recap.GetPageAsync(After, Snapshot, page, PageSize);
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, "读取任务变化");
+        }
+        finally
+        {
+            Loading = false;
+        }
+    }
+
+    private async Task MarkReadAsync()
+    {
+        if (Loading || Snapshot is not { } snapshot)
+        {
+            return;
+        }
+
+        Loading = true;
+        try
+        {
+            await JS.InvokeVoidAsync("guanfuRecap.markRead", snapshot.StorageKey,
+                snapshot.Latest.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, "保存查看位置");
+            Loading = false;
+            return;
+        }
+
+        await RefreshAsync();
+    }
+}

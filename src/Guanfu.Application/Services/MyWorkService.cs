@@ -122,7 +122,9 @@ public sealed class MyWorkService(
             projectId, 10, excludeAgentId: agentId, cancellationToken, forAgentId: agentId);
 
         // 生效的规约
-        var spec = await specs.GetEffectiveAsync(current?.Id ?? (await FirstTaskIdAsync(projectId, cancellationToken)), cancellationToken);
+        var spec = current is null
+            ? await specs.GetEffectiveForProjectAsync(projectId, cancellationToken)
+            : await specs.GetEffectiveAsync(current.Id, cancellationToken);
 
         // 当前评审轮 + 我认领了但还没交的维度
         ReviewRoundDto? review = null;
@@ -145,7 +147,7 @@ public sealed class MyWorkService(
         // 当前任务能去哪
         var transitions = current is null
             ? []
-            : await LoadAllowedTransitionsAsync(current.Id, cancellationToken);
+            : TaskStatusMachine.AllowedFrom(current.Status).Select(status => status.ToString()).ToList();
 
         return new MyWorkDto(
             agentId,
@@ -286,31 +288,6 @@ public sealed class MyWorkService(
         }
 
         return result.Take(10).ToList();
-    }
-
-    private async Task<Guid> FirstTaskIdAsync(Guid projectId, CancellationToken cancellationToken)
-    {
-        return await db.Tasks.AsNoTracking()
-            .Where(t => t.ProjectId == projectId)
-            .OrderBy(t => t.CreatedAt)
-            .Select(t => t.Id)
-            .FirstOrDefaultAsync(cancellationToken);
-    }
-
-    private async Task<IReadOnlyList<string>> LoadAllowedTransitionsAsync(
-        Guid taskId,
-        CancellationToken cancellationToken)
-    {
-        var task = await db.Tasks.AsNoTracking()
-            .Where(t => t.Id == taskId)
-            .Select(t => t.Status)
-            .FirstOrDefaultAsync(cancellationToken);
-
-        return task == default
-            ? []
-            : TaskStatusMachine.AllowedFrom(task)
-                .Select(s => s.ToString())
-                .ToList();
     }
 
     /// <summary>任务 → 摘要（与列表页同一份映射）。</summary>

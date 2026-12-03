@@ -412,6 +412,39 @@ public sealed class ArchiveDeliveryTests : IDisposable
     }
 
     [Fact]
+    public async Task 普通交付包记录打包时验收状态且不随撤销验收改变()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("测试项目");
+        var milestone = await host.Milestones.CreateAsync(project.Id, "测试版本");
+        var store = new TempDocumentStore(_root);
+        var documents = NewDocuments(host, store);
+        var doc = await UploadAsync(documents, DocumentOwner.OfMilestone(milestone.Id), "需求.md", "# 需求");
+        var delivery = new DeliveryPackageService(host.Db, store, new TempPackageStore(_root), host.Clock);
+
+        var preview = await delivery.CreateAsync(milestone.Id, [doc.Id]);
+        Assert.Equal(false, preview.WasAccepted);
+        Assert.Contains("未验收", preview.Manifest);
+
+        host.Clock.Advance(TimeSpan.FromMinutes(2));
+        await host.Milestones.AcceptAsync(milestone.Id, "验收人");
+        var accepted = await delivery.CreateAsync(milestone.Id, [doc.Id]);
+        await host.Milestones.UnacceptAsync(milestone.Id);
+
+        var history = await delivery.GetAsync(accepted.Id);
+        Assert.Equal(true, history.WasAccepted);
+        Assert.Equal("验收人", history.AcceptedBy);
+        Assert.NotNull(history.AcceptedAt);
+        Assert.Contains("已验收", history.Manifest);
+
+        using var zip = ZipFile.OpenRead(await delivery.ResolvePathAsync(history));
+        using var machine = JsonDocument.Parse(zip.GetEntry("manifest.json")!.Open());
+        Assert.True(machine.RootElement.GetProperty("acceptance").GetProperty("accepted").GetBoolean());
+        using var reader = new StreamReader(zip.GetEntry("清单.md")!.Open());
+        Assert.Contains("验收人", await reader.ReadToEndAsync());
+    }
+
+    [Fact]
     public async Task 只有迭代版本上的文档没有任务也能打包()
     {
         using var host = new GuanfuTestHost();

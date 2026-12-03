@@ -5,6 +5,9 @@ using Guanfu.Domain;
 
 namespace Guanfu.Application.Services;
 
+/// <summary>提供此参数时修改归属，里程碑 ID 为空表示移到未排期。</summary>
+public sealed record TaskMilestoneChange(Guid? MilestoneId);
+
 public interface ITaskService
 {
     Task<TaskSummaryDto> CreateAsync(
@@ -35,13 +38,21 @@ public interface ITaskService
         CancellationToken cancellationToken = default,
         int? limit = null,
         int? offset = null,
-        bool includeArchived = false);
+        bool includeArchived = false,
+        IReadOnlyList<Guid>? taskIds = null,
+        bool unscheduledOnly = false);
 
     /// <summary>列任务的事件流水（新到旧）。账本得能单独查，不然只是写进去没人看。</summary>
     Task<IReadOnlyList<StatusEventDto>> ListEventsAsync(
         Guid id,
         int limit = 50,
         CancellationToken cancellationToken = default);
+
+    Task<TaskHistoryPage<StatusEventDto>> ListEventPageAsync(Guid id, int pageIndex, int pageSize,
+        string? eventType = null, TaskEventSource? source = null, string? keyword = null,
+        CancellationToken cancellationToken = default);
+
+    Task<TaskActivityOverviewDto> GetActivityOverviewAsync(Guid id, CancellationToken cancellationToken = default);
 
     /// <summary>归档 / 取消归档。归档不是删除，流水和产物都留着。</summary>
     Task<TaskSummaryDto> SetArchivedAsync(Guid id, bool archived, CancellationToken cancellationToken = default);
@@ -52,7 +63,7 @@ public interface ITaskService
     Task<TaskSummaryDto> SetTypeAsync(Guid id, TaskType type, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// 修改任务标题、描述或绑定分支。仅更新传入的字段：
+    /// 修改任务标题、描述、绑定分支或迭代归属。仅更新传入的字段：
     /// 标题不能为空；描述或分支传空表示清空。改了在流水里留一笔「改了什么」。
     /// <paramref name="actor"/> 记在流水上，留空时按当前调用方补（见 <c>ResolveActor</c>）。
     /// </summary>
@@ -63,7 +74,8 @@ public interface ITaskService
         string? actor = null,
         TaskEventSource source = TaskEventSource.Human,
         CancellationToken cancellationToken = default,
-        string? branch = null);
+        string? branch = null,
+        TaskMilestoneChange? milestoneChange = null);
 
 
     /// <summary>
@@ -166,7 +178,8 @@ public interface ITaskService
     Task<TaskContextDto> GetContextAsync(
         Guid id,
         int eventLimit = 20,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        bool includeActivityDetails = true);
 
     /// <summary>
     /// 设置分派信息：负责人、优先级、截止日、权重。
@@ -405,7 +418,9 @@ public sealed class TaskService(
         CancellationToken cancellationToken = default,
         int? limit = null,
         int? offset = null,
-        bool includeArchived = false)
+        bool includeArchived = false,
+        IReadOnlyList<Guid>? taskIds = null,
+        bool unscheduledOnly = false)
     {
         var query = db.Tasks.AsNoTracking();
 
@@ -433,6 +448,16 @@ public sealed class TaskService(
         if (milestoneId is not null)
         {
             query = query.Where(t => t.MilestoneId == milestoneId.Value);
+        }
+
+        if (unscheduledOnly)
+        {
+            query = query.Where(t => t.MilestoneId == null);
+        }
+
+        if (taskIds is not null)
+        {
+            query = query.Where(t => taskIds.Contains(t.Id));
         }
 
         if (type is not null)
@@ -641,11 +666,12 @@ public sealed class TaskService(
         string? actor = null,
         TaskEventSource source = TaskEventSource.Human,
         CancellationToken cancellationToken = default,
-        string? branch = null)
+        string? branch = null,
+        TaskMilestoneChange? milestoneChange = null)
     {
-        if (title is null && description is null && branch is null)
+        if (title is null && description is null && branch is null && milestoneChange is null)
         {
-            throw new GuanfuException("标题、描述和绑定分支至少要改一个。");
+            throw new GuanfuException("标题、描述、绑定分支和迭代归属至少要改一个。");
         }
 
         // 标题不能被改成空的；描述传空 = 清空（与项目配置「空字符串表示清空该字段」同一个口径）
@@ -670,78 +696,111 @@ public sealed class TaskService(
         }
 
         var newBranch = NormalizeBranch(branch);
-        var task = await db.Tasks.VisibleTo(Scope).FirstOrDefaultAsync(t => t.Id == id, cancellationToken)
-                   ?? throw new NotFoundException("任务", id);
+        await using var transaction = milestoneChange is null
+            ? null
+            : await db.BeginWriteTransactionAsync(cancellationToken);
 
-        var titleChanged = newTitle is not null && newTitle != task.Title;
-        var descriptionChanged = description is not null && newDescription != task.Description;
-
-        var oldBranch = task.BoundBranch;
-        var branchChanged = branch is not null && newBranch != oldBranch;
-
-        if (!titleChanged && !descriptionChanged && !branchChanged)
+        var eventActor = ResolveActor(actor);
+        try
         {
-            // 内容没变就别留一笔 —— 流水里全是「改了一模一样的」没人看得下去（产物修订同一个道理）
+            var task = await db.Tasks.VisibleTo(Scope).FirstOrDefaultAsync(t => t.Id == id, cancellationToken)
+                       ?? throw new NotFoundException("任务", id);
+
+            var milestoneChanged = milestoneChange is not null &&
+                await MilestoneService.StageTaskAssignmentAsync(db, clock, task, milestoneChange.MilestoneId,
+                    source, eventActor, cancellationToken);
+
+            var result = await ApplyDetailsAsync(task, milestoneChanged);
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+
+            return result;
+        }
+        catch when (transaction is not null)
+        {
+            db.ClearTracking();
+            throw;
+        }
+
+        async Task<TaskSummaryDto> ApplyDetailsAsync(TaskItem task, bool milestoneChanged)
+        {
+            var titleChanged = newTitle is not null && newTitle != task.Title;
+            var descriptionChanged = description is not null && newDescription != task.Description;
+
+            var oldBranch = task.BoundBranch;
+            var branchChanged = branch is not null && newBranch != oldBranch;
+
+            if (!titleChanged && !descriptionChanged && !branchChanged)
+            {
+                // 内容没变就别留一笔 —— 流水里全是「改了一模一样的」没人看得下去（产物修订同一个道理）
+                if (milestoneChanged)
+                {
+                    await db.SaveChangesAsync(cancellationToken);
+                }
+
+                return await SummaryWithPendingAsync(task, cancellationToken);
+            }
+
+            var oldTitle = task.Title;
+            if (titleChanged)
+            {
+                task.Title = newTitle!;
+            }
+
+            if (descriptionChanged)
+            {
+                task.Description = newDescription;
+            }
+
+            task.UpdatedAt = clock.UtcNow;
+            task.LastActivityAt = clock.UtcNow;
+
+            var notes = new List<string>(2);
+            if (titleChanged)
+            {
+                notes.Add($"标题「{oldTitle}」改成「{task.Title}」");
+            }
+
+            if (descriptionChanged)
+            {
+                notes.Add(task.Description is null ? "描述清空了" : "描述改了");
+            }
+
+            if (branchChanged)
+            {
+                task.BoundBranch = newBranch;
+                notes.Add(newBranch is null ? $"解除分支「{oldBranch}」的绑定" : $"绑定分支「{newBranch}」");
+            }
+
+            db.StatusEvents.Add(new StatusEvent
+            {
+                TaskId = task.Id,
+                // 这不是状态迁移 —— from/to 留空，消费方才能统一判定
+                FromStatus = null,
+                ToStatus = null,
+                Source = source,
+                Actor = eventActor,
+                Note = string.Join("；", notes),
+                EventType = TaskEventTypes.DetailsChanged,
+                Payload = GuanfuJson.Serialize(new
+                {
+                    titleChanged,
+                    titleFrom = titleChanged ? oldTitle : null,
+                    titleTo = titleChanged ? task.Title : null,
+                    descriptionChanged,
+                    branchChanged,
+                    branchFrom = branchChanged ? oldBranch : null,
+                    branchTo = branchChanged ? newBranch : null
+                }),
+                CreatedAt = clock.UtcNow
+            });
+
+            await db.SaveChangesAsync(cancellationToken);
+
             return await SummaryWithPendingAsync(task, cancellationToken);
         }
-
-        var oldTitle = task.Title;
-        if (titleChanged)
-        {
-            task.Title = newTitle!;
-        }
-
-        if (descriptionChanged)
-        {
-            task.Description = newDescription;
-        }
-
-        task.UpdatedAt = clock.UtcNow;
-        task.LastActivityAt = clock.UtcNow;
-
-        var notes = new List<string>(2);
-        if (titleChanged)
-        {
-            notes.Add($"标题「{oldTitle}」改成「{task.Title}」");
-        }
-
-        if (descriptionChanged)
-        {
-            notes.Add(task.Description is null ? "描述清空了" : "描述改了");
-        }
-
-        if (branchChanged)
-        {
-            task.BoundBranch = newBranch;
-            notes.Add(newBranch is null ? $"解除分支「{oldBranch}」的绑定" : $"绑定分支「{newBranch}」");
-        }
-
-        db.StatusEvents.Add(new StatusEvent
-        {
-            TaskId = task.Id,
-            // 这不是状态迁移 —— from/to 留空，消费方才能统一判定
-            FromStatus = null,
-            ToStatus = null,
-            Source = source,
-            Actor = ResolveActor(actor),
-            Note = string.Join("；", notes),
-            EventType = TaskEventTypes.DetailsChanged,
-            Payload = GuanfuJson.Serialize(new
-            {
-                titleChanged,
-                titleFrom = titleChanged ? oldTitle : null,
-                titleTo = titleChanged ? task.Title : null,
-                descriptionChanged,
-                branchChanged,
-                branchFrom = branchChanged ? oldBranch : null,
-                branchTo = branchChanged ? newBranch : null
-            }),
-            CreatedAt = clock.UtcNow
-        });
-
-        await db.SaveChangesAsync(cancellationToken);
-
-        return await SummaryWithPendingAsync(task, cancellationToken);
     }
 
 
@@ -1529,6 +1588,58 @@ public sealed class TaskService(
         return events.Select(ToEventDto).ToList();
     }
 
+    public async Task<TaskHistoryPage<StatusEventDto>> ListEventPageAsync(Guid id, int pageIndex, int pageSize,
+        string? eventType = null, TaskEventSource? source = null, string? keyword = null,
+        CancellationToken cancellationToken = default)
+    {
+        var tasks = db.Tasks.VisibleTo(Scope).Where(task => task.Id == id);
+        var query = db.StatusEvents.AsNoTracking().Where(evt => tasks.Any(task => task.Id == evt.TaskId));
+        if (!string.IsNullOrEmpty(eventType))
+        {
+            query = query.Where(evt => evt.EventType == eventType);
+        }
+
+        if (source is not null)
+        {
+            query = query.Where(evt => evt.Source == source.Value);
+        }
+
+        if (!string.IsNullOrWhiteSpace(keyword))
+        {
+            var term = keyword.Trim().ToLowerInvariant();
+            query = query.Where(evt => (evt.Actor != null && evt.Actor.ToLower().Contains(term)) ||
+                                       (evt.Note != null && evt.Note.ToLower().Contains(term)));
+        }
+
+        var total = await query.CountAsync(cancellationToken);
+        pageSize = Math.Clamp(pageSize, 1, 100);
+        pageIndex = Math.Clamp(pageIndex, 0, Math.Max(0, (total - 1) / pageSize));
+        var events = await query.OrderByDescending(evt => evt.CreatedAt).ThenByDescending(evt => evt.Id)
+            .Skip(pageIndex * pageSize).Take(pageSize).ToListAsync(cancellationToken);
+        return new(events.Select(ToEventDto).ToList(), total, pageIndex);
+    }
+
+    public async Task<TaskActivityOverviewDto> GetActivityOverviewAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        if (!await db.Tasks.AsNoTracking().VisibleTo(Scope).AnyAsync(task => task.Id == id, cancellationToken))
+        {
+            throw new NotFoundException("任务", id);
+        }
+
+        var artifactCount = await db.Artifacts.CountAsync(artifact => artifact.TaskId == id, cancellationToken);
+        var events = db.StatusEvents.AsNoTracking().Where(evt => evt.TaskId == id);
+        var groups = await events.GroupBy(evt => evt.EventType).Select(group => new { Type = group.Key, Count = group.Count() })
+            .ToListAsync(cancellationToken);
+        var handoffCount = groups.SingleOrDefault(group => group.Type == TaskEventTypes.Released)?.Count ?? 0;
+        var handoff = handoffCount == 0 ? null : await events.Where(evt => evt.EventType == TaskEventTypes.Released)
+            .OrderByDescending(evt => evt.OccurredAt ?? evt.CreatedAt).ThenByDescending(evt => evt.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return new(artifactCount, groups.Sum(group => group.Count),
+            groups.Select(group => group.Type).OfType<string>().Where(type => type.Length > 0).ToList(),
+            handoffCount, handoff is null ? null : ToEventDto(handoff));
+    }
+
     /// <summary>归档 / 取消归档。归档不是删除 —— 流水、产物、评审全都留着。</summary>
     public async Task<TaskSummaryDto> SetArchivedAsync(
         Guid id,
@@ -1760,7 +1871,8 @@ public sealed class TaskService(
     public async Task<TaskContextDto> GetContextAsync(
         Guid id,
         int eventLimit = 20,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool includeActivityDetails = true)
     {
         var task = await db.Tasks.AsNoTracking()
             .VisibleTo(Scope)
@@ -1778,13 +1890,13 @@ public sealed class TaskService(
         var documents = await RelatedDocumentsQuery(db, id, task.ProjectId, task.MilestoneId)
             .ToListAsync(cancellationToken);
 
-        var artifacts = await db.Artifacts
+        List<Artifact> artifacts = !includeActivityDetails ? [] : await db.Artifacts
             .AsNoTracking()
             .Where(a => a.TaskId == id)
             .OrderBy(a => a.CreatedAt)
             .ToListAsync(cancellationToken);
 
-        var events = await db.StatusEvents
+        List<StatusEvent> events = !includeActivityDetails ? [] : await db.StatusEvents
             .AsNoTracking()
             .Where(e => e.TaskId == id)
             .OrderByDescending(e => e.CreatedAt)

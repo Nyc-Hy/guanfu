@@ -36,6 +36,9 @@ else
         <button class="wb-tab @(ActiveTab == "pending" ? "wb-tab-active" : "")" @onclick='() => GoTab("pending")'>
             待处理
         </button>
+        <button class="wb-tab @(ActiveTab == "recap" ? "wb-tab-active" : "")" @onclick='() => GoTab("recap")'>
+            自上次查看以来
+        </button>
         <button class="wb-tab @(ActiveTab == "activity" ? "wb-tab-active" : "")" @onclick='() => GoTab("activity")'>
             最近活动
         </button>
@@ -44,7 +47,11 @@ else
         </button>
     </div>
 
-    @if (ActiveTab == "spec")
+    @if (ActiveTab == "recap")
+    {
+        <TaskRecap />
+    }
+    else if (ActiveTab == "spec")
     {
     <section class="wb-panel">
         <div class="wb-card-head">
@@ -582,6 +589,7 @@ else
         "now" => "now",
         "pending" => "pending",
         "activity" => "activity",
+        "recap" => "recap",
         _ => Data is { Projects.Count: > 0 } ? "projects" : "now"
     };
 

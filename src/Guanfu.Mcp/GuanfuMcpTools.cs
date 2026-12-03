@@ -266,10 +266,10 @@ public sealed class GuanfuMcpTools(
 
     [McpServerTool(Name = "guanfu_update_task")]
     [Description(
-        "更新任务的标题、描述或绑定分支。taskId 和 taskKey 至少给一个；" +
+        "更新任务的标题、描述、绑定分支或迭代归属。taskId 和 taskKey 至少给一个；" +
         "taskKey 是编号（如 REQ-001），只在绑定了会话或传了 projectId 时可用。" +
         "title / description 传了的才改：标题不能是空的；description 传空字符串表示清空。branch 设置本地守卫的分支，空字符串解除绑定。" +
-        "改了会在流水里留一笔，内容没变则什么都不记。")]
+        "milestoneId 指定同一项目下的迭代，传 null 移到未排期，省略则保留归属。改动写入流水。")]
     public async Task<TaskSummaryDto> UpdateTaskAsync(
         Guid? taskId = null,
         string? taskKey = null,
@@ -279,11 +279,16 @@ public sealed class GuanfuMcpTools(
         [Description("谁改的。不传就按凭证 / 会话 / 请求头自动记；带 agent 凭证时以凭证为准")]
         string? actor = null,
         CancellationToken cancellationToken = default,
-        string? branch = null)
+        string? branch = null,
+        [Description("目标迭代 ID。传 null 移到未排期，省略保留当前迭代。")]
+        Guid? milestoneId = null,
+        RequestContext<CallToolRequestParams>? requestContext = null)
     {
-        if (title is null && description is null && branch is null)
+        var changesMilestone = milestoneId.HasValue ||
+            requestContext?.Params.Arguments?.ContainsKey("milestoneId") == true;
+        if (title is null && description is null && branch is null && !changesMilestone)
         {
-            throw new GuanfuException("title、description、branch 至少要给一个。");
+            throw new GuanfuException("title、description、branch、milestoneId 至少要给一个。");
         }
 
         var id = await ResolveTaskIdAsync(taskId, taskKey, cancellationToken, projectId);
@@ -291,7 +296,8 @@ public sealed class GuanfuMcpTools(
         return await tasks.UpdateDetailsAsync(
             id, title, description,
             await ResolveActorAsync(actor, cancellationToken),
-            TaskEventSource.Agent, cancellationToken, branch);
+            TaskEventSource.Agent, cancellationToken, branch,
+            changesMilestone ? new TaskMilestoneChange(milestoneId) : null);
     }
 
     [McpServerTool(Name = "guanfu_get_task")]

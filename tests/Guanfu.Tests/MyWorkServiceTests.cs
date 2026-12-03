@@ -45,6 +45,21 @@ public sealed class MyWorkServiceTests
         Assert.NotNull(work.CurrentTask);
         Assert.Equal(task.Id, work.CurrentTask!.Id);
         Assert.Single(work.MyTasks);
+        Assert.Equal(["DocsReady", "Cancelled"], work.AllowedTransitions);
+    }
+
+    [Fact]
+    public async Task 没有任务时工作包仍返回项目规约()
+    {
+        var (host, service, projectId) = await SetupAsync();
+        using var _ = host;
+        await host.Specs.UpdateAsync(projectId, new ProjectSpecInput("项目目标", ["项目验收"]));
+
+        var work = await service.GetAsync(projectId, "agent-a");
+
+        Assert.Null(work.CurrentTask);
+        Assert.Equal("项目目标", work.Spec?.Purpose);
+        Assert.Equal(["项目验收"], work.Spec?.DefinitionOfDone);
     }
 
     [Fact]

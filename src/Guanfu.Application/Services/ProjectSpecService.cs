@@ -35,6 +35,8 @@ public interface IProjectSpecService
     /// </summary>
     Task<ProjectSpecDto> GetEffectiveAsync(Guid taskId, CancellationToken cancellationToken = default);
 
+    Task<ProjectSpecDto> GetEffectiveForProjectAsync(Guid projectId, CancellationToken cancellationToken = default);
+
     /// <summary>
     /// 这个任务**生效**的完成定义：项目级的 + 它所在里程碑的（去重）。
     ///
@@ -121,8 +123,17 @@ public sealed class ProjectSpecService(IAppDbContext db, IClock clock) : IProjec
             return ProjectSpecDto.Empty(Guid.Empty);
         }
 
+        return await GetEffectiveForScopeAsync(task.ProjectId, task.MilestoneId, cancellationToken);
+    }
+
+    public Task<ProjectSpecDto> GetEffectiveForProjectAsync(Guid projectId, CancellationToken cancellationToken = default) =>
+        GetEffectiveForScopeAsync(projectId, null, cancellationToken);
+
+    private async Task<ProjectSpecDto> GetEffectiveForScopeAsync(
+        Guid projectId, Guid? milestoneScope, CancellationToken cancellationToken)
+    {
         var workspaceId = await db.Projects.AsNoTracking()
-            .Where(p => p.Id == task.ProjectId)
+            .Where(p => p.Id == projectId)
             .Select(p => p.WorkspaceId)
             .FirstOrDefaultAsync(cancellationToken);
 
@@ -130,21 +141,21 @@ public sealed class ProjectSpecService(IAppDbContext db, IClock clock) : IProjec
             .FirstOrDefaultAsync(s => s.WorkspaceId == workspaceId, cancellationToken);
 
         var project = await db.ProjectSpecs.AsNoTracking()
-            .FirstOrDefaultAsync(s => s.ProjectId == task.ProjectId, cancellationToken);
+            .FirstOrDefaultAsync(s => s.ProjectId == projectId, cancellationToken);
 
-        var milestone = task.MilestoneId is Guid milestoneId
+        var milestone = milestoneScope is Guid milestoneId
             ? await db.MilestoneSpecs.AsNoTracking()
                 .FirstOrDefaultAsync(s => s.MilestoneId == milestoneId, cancellationToken)
             : null;
 
         if (workspace is null && project is null && milestone is null)
         {
-            return ProjectSpecDto.Empty(task.ProjectId);
+            return ProjectSpecDto.Empty(projectId);
         }
 
         // 越具体的越优先（工作区 → 项目 → 里程碑），DoD 是三层叠加
         return new ProjectSpecDto(
-            task.ProjectId,
+            projectId,
             Pick(milestone?.Purpose, Pick(project?.Purpose, workspace?.Purpose)),
             SplitLines(workspace?.DefinitionOfDone)
                 .Concat(SplitLines(project?.DefinitionOfDone))

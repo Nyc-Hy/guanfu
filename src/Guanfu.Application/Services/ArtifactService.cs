@@ -16,6 +16,11 @@ public interface IArtifactService
     /// <summary>列某个任务的产物（新到旧）。</summary>
     Task<IReadOnlyList<ArtifactDto>> ListAsync(Guid taskId, CancellationToken cancellationToken = default);
 
+    Task<TaskHistoryPage<ArtifactDto>> ListPageAsync(Guid taskId, int pageIndex, int pageSize,
+        ArtifactType? type = null, string? keyword = null, CancellationToken cancellationToken = default, Guid? focus = null);
+
+    Task<ArtifactDto> GetAsync(Guid taskId, Guid artifactId, CancellationToken cancellationToken = default);
+
     /// <summary>
     /// 改产物。title / content 传 null 表示不动那个字段。
     /// 每次改动都会把新的一版写进历史，并留一条流水。
@@ -66,6 +71,49 @@ public sealed class ArtifactService(
             .ToListAsync(cancellationToken);
 
         return rows.Select(ToDto).ToList();
+    }
+
+    private IQueryable<Artifact> VisibleArtifacts(Guid taskId)
+    {
+        var visibleTasks = db.Tasks.VisibleTo(currentMember?.Current).Where(task => task.Id == taskId);
+        return db.Artifacts.AsNoTracking().Where(artifact => visibleTasks.Any(task => task.Id == artifact.TaskId));
+    }
+
+    public async Task<TaskHistoryPage<ArtifactDto>> ListPageAsync(Guid taskId, int pageIndex, int pageSize,
+        ArtifactType? type = null, string? keyword = null, CancellationToken cancellationToken = default, Guid? focus = null)
+    {
+        var query = VisibleArtifacts(taskId);
+        if (type is not null)
+        {
+            query = query.Where(artifact => artifact.Type == type.Value);
+        }
+
+        if (!string.IsNullOrWhiteSpace(keyword))
+        {
+            var term = keyword.Trim().ToLowerInvariant();
+            query = query.Where(artifact => artifact.Title.ToLower().Contains(term) ||
+                (artifact.ExternalPath != null && artifact.ExternalPath.ToLower().Contains(term)));
+        }
+
+        var total = await query.CountAsync(cancellationToken);
+        pageSize = Math.Clamp(pageSize, 1, 100);
+        pageIndex = Math.Clamp(pageIndex, 0, Math.Max(0, (total - 1) / pageSize));
+        var ordered = focus is { } focused
+            ? query.OrderByDescending(artifact => artifact.Id == focused).ThenByDescending(artifact => artifact.CreatedAt)
+            : query.OrderByDescending(artifact => artifact.CreatedAt);
+        var rows = await ordered.ThenByDescending(artifact => artifact.Id)
+            .Skip(pageIndex * pageSize).Take(pageSize)
+            .Select(a => new ArtifactDto(a.Id, a.Type.ToString(), a.Title, null, a.ExternalPath, a.CommitSha, a.Branch,
+                a.Author, a.CreatedAt, a.Revision, a.UpdatedAt, a.EditedBy))
+            .ToListAsync(cancellationToken);
+        return new(rows, total, pageIndex);
+    }
+
+    public async Task<ArtifactDto> GetAsync(Guid taskId, Guid artifactId, CancellationToken cancellationToken = default)
+    {
+        var artifact = await VisibleArtifacts(taskId).SingleOrDefaultAsync(a => a.Id == artifactId, cancellationToken)
+                       ?? throw new NotFoundException("产物", artifactId);
+        return ToDto(artifact);
     }
 
     public async Task<ArtifactDto> UpdateAsync(

@@ -1,0 +1,175 @@
+@inject IServiceScopeFactory ScopeFactory
+
+<section class="wb-panel">
+    <div class="wb-card-head">
+        <h3>任务流水</h3>
+        <button type="button" class="wb-btn" disabled="@Loading" @onclick="() => LoadAsync(Page.PageIndex)">刷新</button>
+    </div>
+    <TransientNotice Error="Error" />
+    <div class="wb-filter-bar">
+        <select class="wb-input" aria-label="事件类型" @bind="TypeFilter" @bind:after="() => ChangePageAsync(0)">
+            <option value="">全部事件</option>
+            @foreach (var type in EventTypes.OrderBy(UiText.EventType))
+            {
+                <option value="@type">@UiText.EventType(type)</option>
+            }
+        </select>
+        <select class="wb-input" aria-label="事件来源" @bind="SourceFilter" @bind:after="() => ChangePageAsync(0)">
+            <option value="">全部来源</option>
+            @foreach (var source in Enum.GetValues<TaskEventSource>())
+            {
+                <option value="@source">@UiText.EventSource(source.ToString())</option>
+            }
+        </select>
+        <input class="wb-input" type="search" aria-label="搜索流水" placeholder="按操作人或说明搜索"
+               @bind="Keyword" @bind:after="() => ChangePageAsync(0)" />
+    </div>
+
+    @if (Page.Rows.Count == 0)
+    {
+        <p class="wb-muted">@(Loading ? "正在加载…" : "没有符合条件的事件。")</p>
+    }
+    else
+    {
+        <div class="wb-table-scroll">
+            <table class="wb-table">
+                <thead><tr><th>发生时间</th><th>事件</th><th>来源</th><th>操作人</th><th>说明</th><th>详情</th></tr></thead>
+                <tbody>
+                    @foreach (var evt in Page.Rows)
+                    {
+                        <tr @key="evt.Id">
+                            <td class="wb-history-time">
+                                @UiText.AbsoluteTime(evt.OccurredAt ?? evt.CreatedAt, withSeconds: true)
+                                @if (evt.OccurredAt is not null)
+                                {
+                                    <span class="wb-chip wb-chip-warn">补报</span>
+                                }
+                            </td>
+                            <td><span class="wb-chip @UiText.EventColorClass(evt.EventType)">@UiText.EventType(evt.EventType)</span></td>
+                            <td>@UiText.EventSource(evt.Source)</td>
+                            <td>@(evt.Actor ?? "—")</td>
+                            <td class="wb-history-summary">
+                                @if (evt.From is not null && evt.To is not null && evt.From != evt.To)
+                                {
+                                    <span class="wb-cell-preview">@UiText.Status(evt.From) → @UiText.Status(evt.To)</span>
+                                }
+                                <span class="wb-cell-preview wb-muted">@(evt.Note ?? "—")</span>
+                            </td>
+                            <td class="wb-history-actions">
+                                <button type="button" class="wb-btn wb-btn-link" aria-expanded="@(Expanded == evt.Id ? "true" : "false")"
+                                        @onclick="() => Expanded = Expanded == evt.Id ? null : evt.Id">
+                                    @(Expanded == evt.Id ? "收起详情" : "查看详情")
+                                </button>
+                            </td>
+                        </tr>
+                        @if (Expanded == evt.Id)
+                        {
+                            <tr class="wb-history-detail">
+                                <td colspan="6">
+                                    <section aria-label="事件详情">
+                                        <p class="wb-muted">
+                                            记录于 @UiText.AbsoluteTime(evt.CreatedAt, withSeconds: true)
+                                            @if (evt.OccurredAt is { } occurredAt)
+                                            {
+                                                <span> · 实际发生于 @UiText.AbsoluteTime(occurredAt, withSeconds: true)</span>
+                                            }
+                                        </p>
+                                        @if (!string.IsNullOrWhiteSpace(evt.Note))
+                                        {
+                                            <p class="wb-pre">@evt.Note</p>
+                                        }
+                                        @if (!string.IsNullOrWhiteSpace(evt.Payload))
+                                        {
+                                            <details>
+                                                <summary>查看原始数据</summary>
+                                                <pre class="wb-sql">@evt.Payload</pre>
+                                            </details>
+                                        }
+                                    </section>
+                                </td>
+                            </tr>
+                        }
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    <ListPager Label="任务流水" PageSize="PageSize" PageSizeChanged="ChangePageSizeAsync"
+               PageIndex="Page.PageIndex" PageIndexChanged="ChangePageAsync" TotalCount="Page.Total" Loading="Loading" />
+</section>
+
+@code {
+    [Parameter] public Guid TaskId { get; set; }
+    [Parameter] public int RefreshVersion { get; set; }
+    [Parameter] public IReadOnlyList<string> EventTypes { get; set; } = [];
+
+    private TaskHistoryPage<StatusEventDto> Page { get; set; } = new([], 0, 0);
+    private int PageSize { get; set; } = ListPager.DefaultSize;
+    private string TypeFilter { get; set; } = "";
+    private string SourceFilter { get; set; } = "";
+    private string Keyword { get; set; } = "";
+    private Guid? Expanded { get; set; }
+    private PageError? Error { get; set; }
+    private bool Loading { get; set; }
+    private int _refreshVersion = -1;
+    private int _listRequest;
+
+    protected override Task OnParametersSetAsync()
+    {
+        if (_refreshVersion == RefreshVersion)
+        {
+            return Task.CompletedTask;
+        }
+
+        _refreshVersion = RefreshVersion;
+        return LoadAsync(Page.PageIndex);
+    }
+
+    private Task ChangePageSizeAsync(int size)
+    {
+        PageSize = size;
+        return ChangePageAsync(0);
+    }
+
+    private Task ChangePageAsync(int page)
+    {
+        Expanded = null;
+        return LoadAsync(page);
+    }
+
+    private async Task LoadAsync(int index)
+    {
+        var request = ++_listRequest;
+        Loading = true;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var tasks = scope.ServiceProvider.GetRequiredService<ITaskService>();
+            var source = Enum.TryParse<TaskEventSource>(SourceFilter, out var parsed) ? parsed : (TaskEventSource?)null;
+            var result = await tasks.ListEventPageAsync(TaskId, index, PageSize, TypeFilter, source, Keyword);
+            if (request == _listRequest)
+            {
+                Page = result;
+                if (Expanded is Guid expanded && !Page.Rows.Any(row => row.Id == expanded))
+                {
+                    Expanded = null;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            if (request == _listRequest)
+            {
+                Error = PageError.From(ex, "加载任务流水");
+            }
+        }
+        finally
+        {
+            if (request == _listRequest)
+            {
+                Loading = false;
+            }
+        }
+    }
+}

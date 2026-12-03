@@ -956,6 +956,11 @@ a.wb-chip:hover { text-decoration: none; border-color: var(--wb-accent-line); ba
 .wb-col-finding { min-width: 190px; }
 .wb-col-reviewer { min-width: 96px; }
 
+/* 通用长文本列（回顾表的产物 / 当前卡点、产物版本历史的说明）：
+   auto 布局按内容分宽度，分不到就把内容压成一竖条。
+   给个下限，宁可让表在容器里横着滚。 */
+.wb-col-text { min-width: 12rem; }
+
 /* 搜索结果的任务表：首列是编号，短得很。
    跟着 .wb-task-table 的 60% 走会把标题挤到天边。 */
 .wb-hit-table th:first-child, .wb-hit-table td:first-child { width: 120px; }
@@ -1220,6 +1225,18 @@ a.wb-chip:hover { text-decoration: none; border-color: var(--wb-accent-line); ba
     min-width: 6rem;
     max-width: 24rem;
     white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.wb-history-summary { min-width: 13rem; max-width: 22rem; }
+.wb-history-time, .wb-history-actions { white-space: nowrap; }
+.wb-history-detail > td { background: var(--wb-surface-2); }
+.wb-history-detail section {
+    position: sticky;
+    left: var(--wb-gap-2);
+    width: min(52rem, calc(100vw - 5rem));
+    max-width: 100%;
+    padding: var(--wb-gap-2);
+    white-space: normal;
     overflow-wrap: anywhere;
 }
 

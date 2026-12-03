@@ -337,13 +337,19 @@ public sealed class DeliveryPackageService(
             throw new GuanfuException("勾选的条目里没有能装进包的内容。");
         }
 
-        var manifest = BuildManifest(project?.Name ?? "未命名项目", milestone.Name, who, now, items);
+        var manifest = BuildManifest(project?.Name ?? "未命名项目", milestone, who, now, items);
         var machine = GuanfuJson.Serialize(new
         {
             project = project?.Name,
             milestone = milestone.Name,
             createdBy = who,
             createdAt = now,
+            acceptance = new
+            {
+                accepted = milestone.AcceptedAt.HasValue,
+                acceptedAt = milestone.AcceptedAt,
+                acceptedBy = milestone.AcceptedBy
+            },
             release = releaseTasks is null ? null : new
             {
                 acceptedAt = milestone.AcceptedAt,
@@ -430,6 +436,9 @@ public sealed class DeliveryPackageService(
             Items = GuanfuJson.Serialize(items),
             TaskIds = GuanfuJson.Serialize(involvedTaskIds),
             Manifest = manifest,
+            WasAccepted = milestone.AcceptedAt.HasValue,
+            AcceptedAt = milestone.AcceptedAt,
+            AcceptedBy = milestone.AcceptedBy,
             CreatedBy = who,
             CreatedAt = now
         };
@@ -889,7 +898,7 @@ public sealed class DeliveryPackageService(
 
     private static string BuildManifest(
         string projectName,
-        string milestoneName,
+        Milestone milestone,
         string who,
         DateTimeOffset now,
         IReadOnlyList<DeliveryPackageItemDto> items)
@@ -899,9 +908,15 @@ public sealed class DeliveryPackageService(
         sb.AppendLine("# 交付清单");
         sb.AppendLine();
         sb.AppendLine($"- 项目：{projectName}");
-        sb.AppendLine($"- 迭代版本：{milestoneName}");
+        sb.AppendLine($"- 迭代版本：{milestone.Name}");
         sb.AppendLine($"- 打包时间：{now.ToLocalTime():yyyy-MM-dd HH:mm}");
         sb.AppendLine($"- 打包人：{who}");
+        sb.AppendLine($"- 打包时验收状态：{(milestone.AcceptedAt.HasValue ? "已验收" : "未验收")}");
+        if (milestone.AcceptedAt is { } acceptedAt)
+        {
+            sb.AppendLine($"- 验收时间：{acceptedAt.ToLocalTime():yyyy-MM-dd HH:mm}");
+            sb.AppendLine($"- 验收人：{milestone.AcceptedBy ?? "—"}");
+        }
         sb.AppendLine($"- 条目数：{items.Count}");
         sb.AppendLine();
         sb.AppendLine("| 类别 | 名称 | 包内路径 | 来源 | 大小（字节） |");
@@ -1037,5 +1052,8 @@ public sealed class DeliveryPackageService(
         package.CreatedBy,
         package.CreatedAt,
         package.ShareExpiresAt,
-        package.ShareRevokedAt);
+        package.ShareRevokedAt,
+        package.WasAccepted,
+        package.AcceptedAt,
+        package.AcceptedBy);
 }

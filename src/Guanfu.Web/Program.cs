@@ -114,6 +114,7 @@ builder.Services.AddHostedService<DatabaseBackupService>();
 
 // 定时把审计链头归档到观复的数据目录之外。没配路径就什么都不做。
 builder.Services.AddHostedService<AuditChainArchiveJob>();
+builder.Services.AddHostedService<DocumentIndexJob>();
 
 // 人工凭证：token 落在 数据目录/.human-token（0600），重启不变。
 // 用工厂延迟到第一次解析时才读 —— 那时 IOptions<GuanfuOptions> 已经有值了，

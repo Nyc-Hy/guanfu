@@ -260,6 +260,11 @@ def main() -> int:
         "result" in listed and len(listed["result"].get("tools", [])) > 0,
         "没建成员、没发凭证的观复：本机 agent 不带凭证就能列工具",
     )
+    update_tool = next((tool for tool in listed.get("result", {}).get("tools", [])
+                        if tool["name"] == "guanfu_update_task"), {})
+    update_params = update_tool.get("inputSchema", {}).get("properties", {})
+    expect("milestoneId" in update_params and "requestContext" not in update_params,
+           "任务更新应向 MCP 客户端声明 milestoneId")
     # 请求头只能是 latin-1：钥匙用 ASCII，错没错看的是值对不对
     wrong_key = Mcp(args.url, headers={"X-Guanfu-Token": "wrong-key"})
     try:
@@ -370,6 +375,32 @@ def main() -> int:
 
     patched = rest_json(rest, "PATCH", f"/api/tasks/{task_id}", {"title": "e2e 任务（REST 改的）"})
     expect(patched.get("title") == "e2e 任务（REST 改的）", "REST 的 PATCH /tasks/{id} 也能改标题")
+
+    print("\n-- 更新任务的迭代归属 --")
+    destination = mcp.call("guanfu_create_milestone", {"projectId": project_id, "name": f"改归属版本 {suffix}"})
+    destination_id = destination["milestone"]["id"]
+    updated = mcp.call("guanfu_update_task", {
+        "projectId": project_id, "taskKey": "REQ-001", "milestoneId": destination_id,
+        "title": "e2e 任务（换迭代）", "actor": "e2e-agent",
+    })
+    expect(updated.get("milestoneId") == destination_id and updated.get("title") == "e2e 任务（换迭代）",
+           "按编号更新任务应同时返回新迭代和标题")
+    events = mcp.call("guanfu_list_events", {"taskId": task_id, "limit": 5})
+    expect(isinstance(events, list) and any(e.get("eventType") == "milestone.assigned" and e.get("actor") == "e2e-agent"
+                                           for e in events), "改迭代应记录归属流水与操作人")
+    unchanged = mcp.call("guanfu_update_task", {"taskId": task_id, "description": "迭代保持原样"})
+    expect(unchanged.get("milestoneId") == destination_id, "省略 milestoneId 应保留归属")
+    rejected = mcp.call("guanfu_update_task", {
+        "taskId": task_id, "milestoneId": "00000000-0000-0000-0000-000000000000", "title": "不应保存",
+    })
+    persisted = mcp.call("guanfu_get_task", {"taskId": task_id})
+    expect(not rejected.get("ok") and persisted.get("milestoneId") == destination_id and
+           persisted.get("title") == "e2e 任务（换迭代）", "迭代无效时组合更新不应留下部分改动")
+    cleared = mcp.call("guanfu_update_task", {"taskId": task_id, "milestoneId": None})
+    expect(cleared.get("id") == task_id and cleared.get("milestoneId") is None,
+           "显式传 null 应从迭代摘出")
+    restored = mcp.call("guanfu_update_task", {"taskId": task_id, "milestoneId": milestone_id})
+    expect(restored.get("milestoneId") == milestone_id, "单传有效 milestoneId 应归入迭代")
 
     print("\n-- claim / 上下文 / 计划 --")
     claim = mcp.call("guanfu_claim_task", {"taskId": task_id, "agentId": "e2e-agent", "leaseMinutes": 60})
@@ -830,6 +861,9 @@ def main() -> int:
         accepted.get("acceptedAt") is not None,
         f"里程碑验收应通过（实际：{accepted}）",
     )
+    denied_move = mcp.call("guanfu_update_task", {"taskId": milestone_task_id, "milestoneId": milestone_id})
+    expect(not denied_move.get("ok") and "验收" in (denied_move.get("error") or ""),
+           "已验收里程碑中的任务移出时应返回门禁原因")
 
     history = mcp.call("guanfu_list_reviews", {"taskId": task_id}).get("rounds") or []
     expect(len(history) == 1 and len(history[0].get("items") or []) == 7, "历史应留一轮 7 条")

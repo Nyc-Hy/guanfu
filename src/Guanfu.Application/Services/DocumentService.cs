@@ -114,6 +114,10 @@ public interface IDocumentService
     /// 文档一条查询取回、解析缓存成批读 —— 别在调用方里逐任务、逐文档地各查两次，
     /// 那样一次搜索就是几百条查询。
     /// </summary>
+    Task<DocumentSearchResultDto> SearchGlobalAsync(string query, int limit, CancellationToken cancellationToken = default);
+
+    Task<int> IndexPendingAsync(int limit, CancellationToken cancellationToken = default);
+
     Task<DocumentSearchResultDto> SearchAcrossTasksAsync(
         DocumentSearchScope scope, string query, CancellationToken cancellationToken = default);
 
@@ -156,7 +160,8 @@ public sealed record DocumentSearchScope(
 
 /// <param name="Hits">按扫描顺序排好的命中。</param>
 /// <param name="Skipped">有几篇文档读不了（解析失败），没参与内容匹配。</param>
-public sealed record DocumentSearchResultDto(IReadOnlyList<DocumentSearchHitDto> Hits, int Skipped);
+public sealed record DocumentSearchResultDto(
+    IReadOnlyList<DocumentSearchHitDto> Hits, int Skipped, int Pending = 0);
 
 public sealed class DocumentService(
     IAppDbContext db,
@@ -170,6 +175,9 @@ public sealed class DocumentService(
 
     /// <summary>搜索时解析缓存每批读多少篇。批太大就得把几百篇的正文同时握在内存里。</summary>
     private const int ParseCacheChunkSize = 25;
+
+    // 正文索引的文本结构有变化时递增。旧文档会从已有解析缓存或原件回填。
+    private const int CurrentSearchIndexVersion = 1;
 
     private static readonly JsonSerializerOptions JsonOptions = GuanfuJson.Options;
 
@@ -542,13 +550,17 @@ public sealed class DocumentService(
                 var deserialized = JsonSerializer.Deserialize<ParsedDocDto>(cached.Json, JsonOptions);
                 if (deserialized is not null)
                 {
+                    if (document.SearchIndexVersion != CurrentSearchIndexVersion)
+                    {
+                        SetSearchIndex(document, deserialized, document.ParseError);
+                        await db.SaveChangesAsync(cancellationToken);
+                    }
                     return deserialized;
                 }
             }
         }
 
         var absolutePath = store.ResolveAbsolutePath(document.StoredPath);
-
         ParsedDocDto parsed;
         string? error = null;
         try
@@ -580,6 +592,7 @@ public sealed class DocumentService(
         // 解析器自己兜住的失败（损坏的 docx / pdf）通过 parsed.Error 报上来
         document.Parsed = error is null && parsed.Error is null;
         document.ParseError = error ?? parsed.Error;
+        SetSearchIndex(document, parsed, document.ParseError);
         await db.SaveChangesAsync(cancellationToken);
 
         return parsed;
@@ -643,6 +656,122 @@ public sealed class DocumentService(
 
         var parsed = await ParseAsync(documentId, false, cancellationToken);
         return FindHits(parsed, query.Trim());
+    }
+
+    private static void SetSearchIndex(Document document, ParsedDocDto parsed, string? error)
+    {
+        document.SearchText = error is null && parsed.Error is null
+            ? string.Join('\u001f', parsed.Blocks.Select(Flatten)).ToLowerInvariant()
+            : null;
+        document.SearchIndexVersion = CurrentSearchIndexVersion;
+    }
+
+    private static IQueryable<Document> PendingIndex(IQueryable<Document> documents) =>
+        documents.Where(document => document.SearchIndexVersion == null ||
+            document.SearchIndexVersion != CurrentSearchIndexVersion);
+
+    public async Task<int> IndexPendingAsync(int limit, CancellationToken cancellationToken = default)
+    {
+        var ids = await PendingIndex(VisibleDocuments().AsNoTracking())
+            .OrderBy(document => document.UploadedAt).ThenBy(document => document.Id)
+            .Select(document => document.Id).Take(Math.Clamp(limit, 1, 100)).ToListAsync(cancellationToken);
+        foreach (var id in ids)
+        {
+            try
+            {
+                await ParseAsync(id, cancellationToken: cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (NotFoundException)
+            {
+                // 等待回填时归属已删除。
+            }
+            catch (Exception ex)
+            {
+                // 单篇读不了不拖住整批：标成「这一版索引里没有正文」，队列接着走下一篇。
+                // 以前只认得四种异常，解析器抛出的别的异常（NotSupported、Argument…）会让
+                // 整批中断 —— 后台作业下一轮又从同一篇排头开始，等于永远卡在这一篇上。
+                var message = ex.Message;
+                await PendingIndex(VisibleDocuments()).Where(document => document.Id == id)
+                    .ExecuteUpdateAsync(update => update
+                        .SetProperty(document => document.SearchIndexVersion, (int?)CurrentSearchIndexVersion)
+                        .SetProperty(document => document.SearchText, (string?)null)
+                        .SetProperty(document => document.ParseError, message), cancellationToken);
+            }
+        }
+        return ids.Count;
+    }
+
+    public async Task<DocumentSearchResultDto> SearchGlobalAsync(
+        string query, int limit, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            return new DocumentSearchResultDto([], 0);
+        }
+
+        var keyword = query.Trim();
+        var match = keyword.ToLowerInvariant();
+        var visible = VisibleDocuments().AsNoTracking();
+
+        // 文件名在内存里比：SQLite 的 lower() 只折叠 ASCII，中文与带重音的字母
+        // 大小写就退化了（`Ünïcode.md` 搜 `ünïcode` 搜不到）。文件名短，投影出来比不贵。
+        // 正文仍走 SQL —— 索引文本入库时已经按 invariant 小写过，子串匹配是纯字节比较，
+        // 不依赖 SQLite 的大小写折叠。
+        var candidates = await visible
+            .Select(document => new
+            {
+                document.Id, document.FileName, document.ProjectId, document.MilestoneId, document.UploadedAt
+            })
+            .ToListAsync(cancellationToken);
+        var bodyIds = await visible
+            .Where(document => document.SearchIndexVersion == CurrentSearchIndexVersion &&
+                document.SearchText != null && document.SearchText.Contains(match))
+            .Select(document => document.Id)
+            .ToListAsync(cancellationToken);
+        var bodySet = bodyIds.ToHashSet();
+
+        var found = candidates
+            .Select(document => new
+            {
+                document.Id,
+                document.ProjectId,
+                document.MilestoneId,
+                document.UploadedAt,
+                NameMatch = document.FileName.Contains(keyword, StringComparison.OrdinalIgnoreCase),
+                BodyMatch = bodySet.Contains(document.Id)
+            })
+            .Where(row => row.NameMatch || row.BodyMatch)
+            .OrderByDescending(row => row.NameMatch)
+            .ThenBy(row => row.ProjectId != null ? 0 : row.MilestoneId != null ? 1 : 2)
+            .ThenByDescending(row => row.UploadedAt)
+            .ThenBy(row => row.Id)
+            .Take(Math.Clamp(limit, 1, 100)).ToList();
+
+        var ids = found.Select(row => row.Id).ToArray();
+        var documents = await visible.Where(document => ids.Contains(document.Id))
+            .Select(document => new Document
+            {
+                Id = document.Id, TaskId = document.TaskId, MilestoneId = document.MilestoneId, ProjectId = document.ProjectId,
+                FileName = document.FileName, StoredPath = document.StoredPath, SizeBytes = document.SizeBytes, Kind = document.Kind, Format = document.Format,
+                UploadedAt = document.UploadedAt, Parsed = document.Parsed, ParseError = document.ParseError
+            }).ToDictionaryAsync(document => document.Id, cancellationToken);
+        var parsed = await LoadCachedParsesAsync(found.Where(row => row.BodyMatch && documents.ContainsKey(row.Id))
+            .Select(row => documents[row.Id]).ToList(), cancellationToken);
+        var hits = found.Where(row => documents.ContainsKey(row.Id)).Select(row =>
+        {
+            var document = documents[row.Id];
+            var excerpts = parsed.TryGetValue(row.Id, out var body) ? FindHits(body, keyword) : [];
+            return new DocumentSearchHitDto(document.TaskId, TaskService.ToDocumentDto(document), row.NameMatch, excerpts);
+        }).ToList();
+
+        var pending = await PendingIndex(visible).CountAsync(cancellationToken);
+        var skipped = await visible.CountAsync(document => document.SearchIndexVersion == CurrentSearchIndexVersion &&
+            document.SearchText == null, cancellationToken);
+        return new DocumentSearchResultDto(hits, skipped, pending);
     }
 
     public async Task<DocumentSearchResultDto> SearchAcrossTasksAsync(

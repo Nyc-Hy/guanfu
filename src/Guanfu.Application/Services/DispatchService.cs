@@ -19,6 +19,9 @@ namespace Guanfu.Application.Services;
 /// </summary>
 public interface IDispatchService
 {
+    Task<DispatchPage> GetPageAsync(Guid projectId, DispatchFilter filter, int pageIndex, int pageSize,
+        CancellationToken cancellationToken = default);
+
     Task<DispatchBoardDto> GetAsync(Guid projectId, int limit = 20, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -36,6 +39,25 @@ public interface IDispatchService
         /// <summary>谁在问。指派给他的活排前面（人工指派也是干预）。</summary>
         string? forAgentId = null);
 }
+
+public sealed record DispatchFilter(
+    string View, Guid? MilestoneId, bool Unscheduled, string Keyword, string? Assignee, TaskStatus? Status)
+{
+    public bool MatchesScope(Guid? milestoneId) =>
+        Unscheduled ? milestoneId is null : MilestoneId is null || MilestoneId == milestoneId;
+
+    public bool MatchesText(string title, string? key, string? assignee) =>
+        (string.IsNullOrWhiteSpace(Assignee) || assignee == Assignee) &&
+        (title.Contains(Keyword, StringComparison.OrdinalIgnoreCase) ||
+         key?.Contains(Keyword, StringComparison.OrdinalIgnoreCase) == true);
+}
+
+public sealed record DispatchPage(
+    DispatchBoardDto Board,
+    IReadOnlyList<DispatchTaskDto> Tasks,
+    IReadOnlyList<DispatchSuggestionDto> Suggestions,
+    IReadOnlyDictionary<TaskStatus, int> StatusCounts,
+    int Total, int PageIndex);
 
 /// <summary>调度板上的一条任务。</summary>
 public sealed record DispatchTaskDto(
@@ -55,7 +77,10 @@ public sealed record DispatchTaskDto(
     int BlockDepth,
     /// <summary>在项目进度里的权重。</summary>
     double Weight,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt)
+{
+    public string? BlockReason { get; init; }
+}
 
 /// <summary>一条调度建议：这个活为什么排在这儿。</summary>
 public sealed record DispatchSuggestionDto(
@@ -95,14 +120,18 @@ public sealed class DispatchService(
 {
     /// <summary>当前身份（没人登录 = 单人本机模式 = 不过滤）。</summary>
     private MemberScope? Scope => currentMember?.Current;
-    public async Task<IReadOnlyList<DispatchSuggestionDto>> SuggestAsync(
+    public Task<IReadOnlyList<DispatchSuggestionDto>> SuggestAsync(
         Guid projectId,
         int limit = 10,
         string? excludeAgentId = null,
         CancellationToken cancellationToken = default,
-        string? forAgentId = null)
+        string? forAgentId = null) =>
+        RankSuggestionsAsync(projectId, Math.Clamp(limit, 1, 50), null, excludeAgentId, forAgentId, cancellationToken);
+
+    private async Task<IReadOnlyList<DispatchSuggestionDto>> RankSuggestionsAsync(
+        Guid projectId, int take, DispatchFilter? filter, string? excludeAgentId, string? forAgentId,
+        CancellationToken cancellationToken)
     {
-        var take = Math.Clamp(limit, 1, 50);
         var now = clock.UtcNow;
 
         // 可见性：调度板也是一条「读」的路 —— 成员不该在「现在能干」里
@@ -117,7 +146,7 @@ public sealed class DispatchService(
             {
                 t.Id, t.Key, t.Title, t.Type, t.Priority, t.Weight, t.Status,
                 t.CreatedAt, t.ClaimedByAgentId, t.LeaseExpiresAt,
-                t.Assignee, t.PinnedOrder
+                t.Assignee, t.PinnedOrder, t.MilestoneId
             })
             .ToListAsync(cancellationToken);
 
@@ -169,6 +198,13 @@ public sealed class DispatchService(
 
         foreach (var task in tasks)
         {
+            if (task.Status == TaskStatus.Blocked ||
+                (filter is not null && (!filter.MatchesScope(task.MilestoneId) ||
+                    !filter.MatchesText(task.Title, task.Key, task.Assignee))))
+            {
+                continue;
+            }
+
             // 前置没做完 → 现在不能开工
             var blockers = forward.TryGetValue(task.Id, out var list)
                 ? list.Where(b => !done.Contains(b)).ToList()
@@ -274,6 +310,7 @@ public sealed class DispatchService(
         return suggestions
             .OrderByDescending(s => s.Score)
             .ThenBy(s => s.CreatedAt)
+            .ThenBy(s => s.TaskId)
             .Take(take)
             .ToList();
     }
@@ -286,12 +323,49 @@ public sealed class DispatchService(
         _ => 10
     };
 
-    public async Task<DispatchBoardDto> GetAsync(
+    public Task<DispatchBoardDto> GetAsync(
         Guid projectId,
         int limit = 20,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        BuildBoardAsync(projectId, Math.Clamp(limit, 1, 200), null, cancellationToken);
+
+    public async Task<DispatchPage> GetPageAsync(
+        Guid projectId, DispatchFilter filter, int pageIndex, int pageSize, CancellationToken cancellationToken = default)
     {
-        var take = Math.Clamp(limit, 1, 200);
+        var board = await BuildBoardAsync(projectId, int.MaxValue, filter, cancellationToken);
+        IReadOnlyList<DispatchSuggestionDto> suggestions = filter.View == "suggest"
+            ? await RankSuggestionsAsync(projectId, 10, filter, null, null, cancellationToken)
+            : [];
+        var tasks = filter.View switch
+        {
+            "ready" => board.Ready,
+            "blocked" => board.Blocked,
+            "inprogress" => board.InProgress,
+            "suggest" => OrderSuggestions(suggestions, board.Ready),
+            _ => []
+        };
+
+        var matching = tasks.Where(task => filter.MatchesText(task.Title, task.Key, task.Assignee)).ToList();
+        var counts = matching.GroupBy(task => task.Status).ToDictionary(group => group.Key, group => group.Count());
+        var filtered = filter.Status is { } status ? matching.Where(task => task.Status == status).ToList() : matching;
+        var size = Math.Clamp(pageSize, 1, 100);
+        var index = Math.Clamp(pageIndex, 0, Math.Max(0, (filtered.Count - 1) / size));
+        var page = filtered.Skip(index * size).Take(size).ToList();
+        return new DispatchPage(board with { Ready = [], InProgress = [], Blocked = [] },
+            page, suggestions, counts, filtered.Count, index);
+    }
+
+    private static IReadOnlyList<DispatchTaskDto> OrderSuggestions(
+        IReadOnlyList<DispatchSuggestionDto> suggestions, IReadOnlyList<DispatchTaskDto> ready)
+    {
+        var byId = ready.ToDictionary(task => task.Id);
+        return suggestions.Where(suggestion => byId.ContainsKey(suggestion.TaskId))
+            .Select(suggestion => byId[suggestion.TaskId]).ToList();
+    }
+
+    private async Task<DispatchBoardDto> BuildBoardAsync(
+        Guid projectId, int take, DispatchFilter? filter, CancellationToken cancellationToken)
+    {
         var now = clock.UtcNow;
 
         var tasks = await db.Tasks.AsNoTracking()
@@ -335,6 +409,19 @@ public sealed class DispatchService(
         var doneSet = allTaskStates.Where(s => s.Status == TaskStatus.Done).Select(s => s.Id).ToHashSet();
         doneSet.UnionWith(doneIds);
 
+        var scopedTasks = filter is null ? tasks : tasks.Where(task => filter.MatchesScope(task.MilestoneId)).ToList();
+        var blockedIds = scopedTasks.Where(task => task.Status == TaskStatus.Blocked).Select(task => task.Id).ToList();
+        var reasons = await db.StatusEvents.AsNoTracking()
+            .Where(evt => blockedIds.Contains(evt.TaskId) && evt.ToStatus == TaskStatus.Blocked)
+            .GroupBy(evt => evt.TaskId)
+            .Select(group => new
+            {
+                TaskId = group.Key,
+                Note = group.OrderByDescending(evt => evt.CreatedAt).ThenByDescending(evt => evt.Id)
+                    .Select(evt => evt.Note).FirstOrDefault()
+            })
+            .ToDictionaryAsync(evt => evt.TaskId, evt => evt.Note, cancellationToken);
+
         var depthCache = new Dictionary<Guid, int>();
 
         int DepthOf(Guid taskId, HashSet<Guid> visiting)
@@ -373,7 +460,7 @@ public sealed class DispatchService(
         var inProgress = new List<DispatchTaskDto>();
         var blocked = new List<DispatchTaskDto>();
 
-        foreach (var task in tasks)
+        foreach (var task in scopedTasks)
         {
             var blockers = depsByTask.TryGetValue(task.Id, out var list)
                 ? list.Where(b => !doneSet.Contains(b)).ToList()
@@ -404,9 +491,12 @@ public sealed class DispatchService(
                     .ToList(),
                 depth,
                 task.Weight,
-                task.CreatedAt);
+                task.CreatedAt)
+            {
+                BlockReason = task.Status == TaskStatus.Blocked ? reasons.GetValueOrDefault(task.Id) : null
+            };
 
-            if (blockers.Count > 0)
+            if (task.Status == TaskStatus.Blocked || blockers.Count > 0)
             {
                 blocked.Add(dto);
             }
@@ -425,13 +515,15 @@ public sealed class DispatchService(
         ready = ready
             .OrderByDescending(t => t.Weight)
             .ThenBy(t => t.CreatedAt)
+            .ThenBy(t => t.Id)
             .ToList();
 
-        inProgress = inProgress.OrderBy(t => t.CreatedAt).ToList();
+        inProgress = inProgress.OrderBy(t => t.CreatedAt).ThenBy(t => t.Id).ToList();
 
         blocked = blocked
             .OrderByDescending(t => t.BlockDepth)
             .ThenBy(t => t.CreatedAt)
+            .ThenBy(t => t.Id)
             .ToList();
 
         return new DispatchBoardDto(

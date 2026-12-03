@@ -153,6 +153,7 @@ public static class UiText
         "status.changed" => "状态变更",
         "plan.saved" => "回写计划",
         "artifact.added" => "登记产物",
+        "artifact.updated" => "修改产物",
         "test.reported" => "回写测试",
         "dependency.added" => "加依赖",
         "dependency.removed" => "去依赖",
@@ -163,15 +164,49 @@ public static class UiText
         "task.type_changed" => "改类型",
         "task.details_changed" => "改标题或描述",
         "task.branch_bound" => "绑分支",
+        "task.schedule_pinned" => "调整排期",
+        "task.handoff" => "交接",
         "review.round_opened" => "开评审",
         "review.dimension_result" => "评审结论",
         "review.round_closed" => "评审收口",
+        "review.round_reopened" => "评审重开",
+        "review.findings_imported" => "导入发现项",
+        "review.finding_decided" => "裁决发现项",
+        "review.spec_verdict" => "判定完成定义",
+        "review.dimension_claimed" => "认领评审维度",
+        "review.spec_claimed" => "认领完成定义",
         "agent.launched" => "启动 agent",
         "agent.exited" => "agent 退出",
+        "plugin.run" => "执行插件",
+        "delivery.packed" => "打包交付",
         "milestone.assigned" => "归组",
         "note" => "备注",
         null or "" => "动态",
         _ => eventType
+    };
+
+    /// <summary>
+    /// 事件类型的展示色（CSS 类）。
+    ///
+    /// 颜色本身在 CSS 里（<c>wb-ev-*</c>）—— 早先页面里直接返回 <c>#2563eb</c> 这种硬编码值
+    /// 内联进 style，亮色主题下那些颜色在浅底上对比度不够，而且颜色散在页面里，
+    /// 换主题时根本不知道还有哪些地方要改。映射也只留这一份：
+    /// 同一个事件在流水表、时间线上得是同一个颜色。
+    /// </summary>
+    public static string EventColorClass(string? eventType) => eventType switch
+    {
+        "status.changed" => "wb-ev-blue",
+        "plan.saved" => "wb-ev-purple",
+        "artifact.added" or "artifact.updated" => "wb-ev-cyan",
+        "test.reported" => "wb-ev-green",
+        "task.assigned" or "milestone.assigned" or "task.type_changed" or "task.details_changed"
+            or "task.schedule_pinned" => "wb-ev-amber",
+        "review.round_opened" or "review.dimension_result" or "review.round_closed" or "review.round_reopened"
+            or "review.findings_imported" or "review.finding_decided" or "review.spec_verdict"
+            or "review.dimension_claimed" or "review.spec_claimed" => "wb-ev-purple",
+        "agent.launched" => "wb-ev-green",
+        "task.branch_bound" or "task.claimed" or "task.released" or "task.handoff" => "wb-ev-cyan",
+        _ => "wb-ev-gray"
     };
 
     /// <summary>
@@ -217,7 +252,7 @@ public static class UiText
         "guanfu_run_plugin_tool" => "运行项目插件工具",
         "guanfu_get_project" => "查看项目",
         "guanfu_create_task" => "新建任务",
-        "guanfu_update_task" => "改任务标题或描述",
+        "guanfu_update_task" => "修改任务属性",
         "guanfu_list_tasks" => "查看任务列表",
         "guanfu_get_task" => "查看任务",
         "guanfu_get_task_by_key" => "按编号找任务",

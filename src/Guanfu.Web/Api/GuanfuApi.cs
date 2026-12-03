@@ -14,10 +14,8 @@ namespace Guanfu.Web.Api;
 public static class GuanfuApi
 {
     /// <summary>搜索时最多扫多少个任务（找文档命中用）。</summary>
-    private const int SearchTaskScanLimit = 200;
 
     /// <summary>搜索时最多解析多少篇文档。文档搜索要真去解析内容。</summary>
-    private const int SearchDocScanLimit = 200;
 
     public static IEndpointRouteBuilder MapGuanfuApi(this IEndpointRouteBuilder app)
     {
@@ -930,13 +928,7 @@ public static class GuanfuApi
         });
 
         // ---- 全局搜索 ----
-        // 任务按「归一化编号 + 标题/描述」两路找（归一化在服务层内存里做，
-        // 人嘴里的 req001 和库里的 REQ-001 是同一个编号）；项目按名；
-        // 文档走 DocumentService.SearchAsync 逐篇搜内容，文件名命中也算。
-        //
-        // **每一路都有上限**：文档搜索要真去解析文档内容，
-        // 不限量就是「全库解析」—— 任务一多这个接口就会把服务拖垮。
-        // 界面的搜索页早就有限量了（Search.razor），REST 这条也得有。
+        // 文档用保存的正文索引查找。每组限制返回条数，搜索范围覆盖全部可见文档。
         api.MapGet("/search", async (
             ITaskService tasks, IProjectService projects, IDocumentService documents,
             IArtifactService artifacts, IDbCallService dbCalls,
@@ -965,21 +957,8 @@ public static class GuanfuApi
                 .Where(p => p.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase))
                 .Take(take).ToList();
 
-            // 文档：一条查询取回候选、解析缓存成批读
-            // （以前是逐任务、逐文档各查两次，一次搜索就是几百条查询）。
-            // 命中数到了 take 就不再往下做内容匹配。
-            // 不挂在任务上的文档（挂在迭代版本 / 项目上的）也搜：需求文档多半在那儿。
-            var scanTasks = await tasks.ListAsync(limit: SearchTaskScanLimit, includeArchived: true, cancellationToken: ct);
-            var documentHits = (await documents.SearchAcrossTasksAsync(
-                    new DocumentSearchScope(
-                        scanTasks.Select(t => t.Id).ToList(),
-                        MaxScanDocuments: SearchDocScanLimit,
-                        StopAfter: take,
-                        IncludeShared: true),
-                    keyword,
-                    ct))
-                .Hits
-                .Take(take)
+            var documentSearch = await documents.SearchGlobalAsync(keyword, take, ct);
+            var documentHits = documentSearch.Hits
                 .Select(hit => new
                 {
                     id = hit.Document.Id,
@@ -1004,6 +983,8 @@ public static class GuanfuApi
                 tasks = taskHits,
                 projects = projectHits,
                 documents = documentHits,
+                documentsIndexing = documentSearch.Pending,
+                documentsUnsearchable = documentSearch.Skipped,
                 artifacts = artifactHits,
                 dbCalls = dbCallHits
             });

@@ -1,0 +1,347 @@
+@inject IServiceScopeFactory ScopeFactory
+
+<section class="wb-panel">
+    <div class="wb-card-head">
+        <h3>登记的产物</h3>
+        <button type="button" class="wb-btn" disabled="@Loading" @onclick="() => LoadAsync(Page.PageIndex)">刷新</button>
+    </div>
+    <TransientNotice Error="Error" />
+    <div class="wb-filter-bar">
+        <select class="wb-input" aria-label="产物类型" @bind="TypeFilter" @bind:after="FiltersChangedAsync">
+            <option value="">全部类型</option>
+            @foreach (var type in Enum.GetValues<ArtifactType>())
+            {
+                <option value="@type">@UiText.ArtifactTypeLabel(type)</option>
+            }
+        </select>
+        <input class="wb-input" type="search" aria-label="搜索产物" placeholder="按标题或路径搜索"
+               @bind="Keyword" @bind:after="FiltersChangedAsync" />
+    </div>
+
+    @* 选中项还在（哪怕它不在当页）时表要留着 —— 详情与编辑面板摆在表里，
+       不能因为「这一页没有行」就把它一起收掉。 *@
+    @if (Page.Rows.Count == 0 && _selectedId is null)
+    {
+        <p class="wb-muted">@(Loading ? "正在加载…" : "没有符合条件的产物。")</p>
+    }
+    else
+    {
+        @if (Page.Rows.Count == 0)
+        {
+            <p class="wb-muted">没有符合条件的产物。</p>
+        }
+        <div class="wb-table-scroll">
+            <table class="wb-table">
+                <thead><tr><th>产物</th><th>类型</th><th>版本</th><th>登记人</th><th>最近更新</th><th>操作</th></tr></thead>
+                <tbody>
+                    @foreach (var row in Page.Rows)
+                    {
+                        <tr @key="row.Id">
+                            <td class="wb-history-summary">
+                                <strong class="wb-cell-preview" title="@row.Title">@row.Title</strong>
+                                @if (!string.IsNullOrWhiteSpace(row.CommitSha))
+                                {
+                                    <span class="wb-chip wb-chip-muted" title="@row.CommitSha">@row.CommitSha[..Math.Min(8, row.CommitSha.Length)]</span>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(row.ExternalPath))
+                                {
+                                    <code class="wb-cell-preview wb-muted" title="@row.ExternalPath">@row.ExternalPath</code>
+                                }
+                            </td>
+                            <td><span class="wb-chip">@TypeLabel(row.Type)</span></td>
+                            <td>@row.Revision</td>
+                            <td>@(row.Author ?? "—")</td>
+                            <td class="wb-muted">@UiText.AbsoluteTime(row.UpdatedAt ?? row.CreatedAt)</td>
+                            <td class="wb-history-actions">
+                                <button type="button" class="wb-btn wb-btn-link" @onclick='() => OpenAsync(row.Id, "detail")'
+                                        aria-expanded="@(_selectedId == row.Id && Mode == "detail" ? "true" : "false")">
+                                    @(_selectedId == row.Id && Mode == "detail" ? "收起详情" : "查看详情")
+                                </button>
+                                <button type="button" class="wb-btn wb-btn-link" disabled="@Saving" @onclick='() => OpenAsync(row.Id, "edit")'>编辑</button>
+                                <button type="button" class="wb-btn wb-btn-link" @onclick='() => OpenAsync(row.Id, "history")'>版本历史</button>
+                            </td>
+                        </tr>
+                        @if (_selectedId == row.Id)
+                        {
+                            <tr class="wb-history-detail">
+                                <td colspan="6">@DetailPanel</td>
+                            </tr>
+                        }
+                    }
+                    @if (_selectedId is Guid pinned && !Page.Rows.Any(row => row.Id == pinned))
+                    {
+                        @* 选中项不在当页（翻了页 / 筛掉了 / 自动刷新把它挤走了）：
+                           面板跟着选中项走，不跟着行走 —— 编辑里的草稿不能被一次刷新关掉。 *@
+                        <tr class="wb-history-detail">
+                            <td colspan="6">@DetailPanel</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    <ListPager Label="产物列表" PageSize="PageSize" PageSizeChanged="ChangePageSizeAsync"
+               PageIndex="Page.PageIndex" PageIndexChanged="ChangePageAsync" TotalCount="Page.Total" Loading="@(Loading || Saving)" />
+</section>
+
+@code {
+    [Parameter] public Guid TaskId { get; set; }
+    [Parameter] public int RefreshVersion { get; set; }
+    [Parameter] public Guid? FocusArtifact { get; set; }
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private TaskHistoryPage<ArtifactDto> Page { get; set; } = new([], 0, 0);
+    private int PageSize { get; set; } = ListPager.DefaultSize;
+    private string TypeFilter { get; set; } = "";
+    private string Keyword { get; set; } = "";
+    private bool Loading { get; set; }
+    private bool Saving { get; set; }
+    private PageError? Error { get; set; }
+    private int _refreshVersion = -1;
+    private int _listRequest;
+    private int _detailRequest;
+    private Guid? _selectedId;
+    private string? Mode { get; set; }
+    private ArtifactDto? Selected { get; set; }
+    private IReadOnlyList<ArtifactRevisionDto> Revisions { get; set; } = [];
+    private string EditTitle { get; set; } = "";
+    private string EditContent { get; set; } = "";
+    private string EditNote { get; set; } = "";
+
+    private Guid? _lastFocus;
+
+    /// <summary>
+    /// 详情 / 编辑 / 版本历史面板。选中项在当页就摆在它那一行下面，
+    /// 不在当页就摆在表尾（见 markup）—— 面板跟着选中项走，不跟着行走。
+    /// </summary>
+    private RenderFragment DetailPanel => __builder =>
+    {
+        <section aria-label="产物详情">
+            @if (Selected is null)
+            {
+                <p class="wb-muted">正在加载…</p>
+            }
+            else if (Mode == "edit")
+            {
+                <div class="wb-field-row">
+                    <label class="wb-label" for="artifact-title">标题</label>
+                    <input id="artifact-title" class="wb-input" @bind="EditTitle" />
+                </div>
+                <div class="wb-field-row">
+                    <label class="wb-label" for="artifact-content">内容</label>
+                    <textarea id="artifact-content" class="wb-input wb-textarea" rows="12" @bind="EditContent"></textarea>
+                </div>
+                <div class="wb-field-row">
+                    <label class="wb-label" for="artifact-note">改动说明</label>
+                    <input id="artifact-note" class="wb-input" @bind="EditNote" />
+                </div>
+                <div class="wb-form-row wb-mt-2">
+                    <button type="button" class="wb-btn wb-btn-primary" disabled="@Saving" @onclick="SaveAsync">保存新版本</button>
+                    <button type="button" class="wb-btn" disabled="@Saving" @onclick="CloseDetail">取消</button>
+                </div>
+            }
+            else if (Mode == "history")
+            {
+                <div class="wb-table-scroll">
+                    <table class="wb-table">
+                        <thead><tr><th>版本</th><th class="wb-col-text">说明</th><th>编辑人</th><th>时间</th></tr></thead>
+                        <tbody>
+                            @foreach (var revision in Revisions)
+                            {
+                                <tr>
+                                    <td>第 @revision.Version 版</td>
+                                    <td>
+                                        @(revision.Note ?? "—")
+                                        @if (!string.IsNullOrWhiteSpace(revision.Content))
+                                        {
+                                            <details>
+                                                <summary>查看内容</summary>
+                                                <pre class="wb-sql">@revision.Content</pre>
+                                            </details>
+                                        }
+                                    </td>
+                                    <td>@(revision.Editor ?? "—")</td>
+                                    <td>@UiText.AbsoluteTime(revision.CreatedAt)</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+            else
+            {
+                @if (!string.IsNullOrWhiteSpace(Selected.ExternalPath))
+                {
+                    <p>路径 <code>@Selected.ExternalPath</code></p>
+                }
+                @if (!string.IsNullOrWhiteSpace(Selected.Branch) || !string.IsNullOrWhiteSpace(Selected.CommitSha))
+                {
+                    <p class="wb-muted">@Selected.Branch @Selected.CommitSha</p>
+                }
+                @if (string.IsNullOrWhiteSpace(Selected.Content))
+                {
+                    <p class="wb-muted">此产物没有登记正文。</p>
+                }
+                else if (MarkdownRenderer.LooksLikeMarkdown(Selected.Content))
+                {
+                    <div class="wb-doc">@((MarkupString)MarkdownRenderer.ToHtml(Selected.Content))</div>
+                }
+                else
+                {
+                    <pre class="wb-pre">@Selected.Content</pre>
+                }
+            }
+        </section>
+    };
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var focusChanged = FocusArtifact != _lastFocus;
+        if (_refreshVersion == RefreshVersion && !focusChanged)
+        {
+            return;
+        }
+
+        _refreshVersion = RefreshVersion;
+        _lastFocus = FocusArtifact;
+        if (focusChanged)
+        {
+            TypeFilter = "";
+            Keyword = "";
+        }
+        await LoadAsync(focusChanged ? 0 : Page.PageIndex);
+        if (focusChanged && FocusArtifact is { } focus)
+        {
+            await OpenAsync(focus, "detail");
+        }
+    }
+
+    private static string TypeLabel(string type) => Enum.TryParse<ArtifactType>(type, out var parsed)
+        ? UiText.ArtifactTypeLabel(parsed) : "其他";
+
+    private Task FiltersChangedAsync() => ChangePageAsync(0);
+
+    private Task ChangePageSizeAsync(int size)
+    {
+        PageSize = size;
+        return ChangePageAsync(0);
+    }
+
+    /// <summary>
+    /// 翻页、换筛选、15 秒自动刷新都不关详情面板：编辑里的草稿是组件状态，
+    /// 一次刷新把它关掉等于把没保存的字丢了。面板跟着选中项走 ——
+    /// 选中项不在当页时详情行改摆在表尾（见 markup）。
+    /// </summary>
+    private Task ChangePageAsync(int page) => LoadAsync(page);
+
+    private async Task LoadAsync(int index)
+    {
+        var request = ++_listRequest;
+        Loading = true;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var artifacts = scope.ServiceProvider.GetRequiredService<IArtifactService>();
+            var type = Enum.TryParse<ArtifactType>(TypeFilter, out var parsed) ? parsed : (ArtifactType?)null;
+            var result = await artifacts.ListPageAsync(TaskId, index, PageSize, type, Keyword, focus: FocusArtifact);
+            if (request == _listRequest)
+            {
+                Page = result;
+            }
+        }
+        catch (Exception ex)
+        {
+            if (request == _listRequest)
+            {
+                Error = PageError.From(ex, "加载产物");
+            }
+        }
+        finally
+        {
+            if (request == _listRequest)
+            {
+                Loading = false;
+            }
+        }
+    }
+
+    private void CloseDetail()
+    {
+        _detailRequest++;
+        _selectedId = null;
+        Selected = null;
+        Mode = null;
+        Revisions = [];
+    }
+
+    private async Task OpenAsync(Guid id, string mode)
+    {
+        if (Saving)
+        {
+            return;
+        }
+
+        if (_selectedId == id && Mode == mode)
+        {
+            CloseDetail();
+            return;
+        }
+
+        var request = ++_detailRequest;
+        _selectedId = id;
+        Selected = null;
+        Mode = mode;
+        Error = null;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var artifacts = scope.ServiceProvider.GetRequiredService<IArtifactService>();
+            var artifact = await artifacts.GetAsync(TaskId, id);
+            var revisions = mode == "history" ? await artifacts.ListRevisionsAsync(TaskId, id) : [];
+            if (request == _detailRequest)
+            {
+                Selected = artifact;
+                Revisions = revisions;
+                EditTitle = artifact.Title;
+                EditContent = artifact.Content ?? "";
+                EditNote = "";
+            }
+        }
+        catch (Exception ex)
+        {
+            if (request == _detailRequest)
+            {
+                CloseDetail();
+                Error = PageError.From(ex, "读取产物详情");
+            }
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (Saving || Selected is not { } artifact || Mode != "edit")
+        {
+            return;
+        }
+
+        Saving = true;
+        Error = null;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            Selected = await scope.ServiceProvider.GetRequiredService<IArtifactService>()
+                .UpdateAsync(TaskId, artifact.Id, EditTitle, EditContent, "human", EditNote);
+            Mode = "detail";
+            await OnChanged.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, "保存产物");
+        }
+        finally
+        {
+            Saving = false;
+        }
+    }
+}

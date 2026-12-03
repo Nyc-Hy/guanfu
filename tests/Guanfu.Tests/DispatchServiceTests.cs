@@ -28,6 +28,53 @@ public class DispatchServiceTests
     }
 
     [Fact]
+    public async Task 手动阻塞会退出开工和推荐列表并保留原因()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("测试项目");
+        var task = await host.Tasks.CreateAsync(project.Id, "等待外部确认");
+        await host.Tasks.ChangeStatusAsync(task.Id, Domain.TaskStatus.DocsReady);
+        await host.Tasks.ChangeStatusAsync(task.Id, Domain.TaskStatus.Blocked, "等外部确认");
+        var service = new DispatchService(host.Db, host.Clock);
+
+        var board = await service.GetAsync(project.Id);
+
+        Assert.Empty(board.Ready);
+        Assert.Equal("等外部确认", Assert.Single(board.Blocked).BlockReason);
+        Assert.Empty(await service.SuggestAsync(project.Id));
+        await host.Tasks.ChangeStatusAsync(task.Id, Domain.TaskStatus.DocsReady);
+        Assert.Equal(task.Id, Assert.Single(await service.SuggestAsync(project.Id)).TaskId);
+    }
+
+    [Fact]
+    public async Task 调度先确定迭代再分页且保留跨迭代依赖()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("测试项目");
+        var earlier = await host.Milestones.CreateAsync(project.Id, "先行版本");
+        var target = await host.Milestones.CreateAsync(project.Id, "目标版本");
+        var blocker = await host.Tasks.CreateAsync(project.Id, "外部前置", milestoneId: earlier.Id);
+        await host.Tasks.CreateAsync(project.Id, "待排期");
+        await host.Tasks.CreateAsync(project.Id, "目标一", milestoneId: target.Id);
+        await host.Tasks.CreateAsync(project.Id, "目标二", milestoneId: target.Id);
+        var waiting = await host.Tasks.CreateAsync(project.Id, "目标三", milestoneId: target.Id);
+        await host.Dependencies.AddAsync(waiting.Id, blocker.Id);
+        var service = new DispatchService(host.Db, host.Clock);
+        var filter = new DispatchFilter("ready", target.Id, false, "", null, null);
+
+        var first = await service.GetPageAsync(project.Id, filter, 0, 1);
+        var second = await service.GetPageAsync(project.Id, filter, 1, 1);
+
+        Assert.Equal(2, first.Total);
+        Assert.Equal(1, first.Board.BlockedCount);
+        Assert.NotEqual(Assert.Single(first.Tasks).Id, Assert.Single(second.Tasks).Id);
+        var blocked = await service.GetPageAsync(project.Id, filter with { View = "blocked" }, 0, 10);
+        Assert.Contains(blocker.Key!, Assert.Single(blocked.Tasks).BlockedBy);
+        var unscheduled = await service.GetPageAsync(project.Id, filter with { Unscheduled = true }, 0, 10);
+        Assert.Equal("待排期", Assert.Single(unscheduled.Tasks).Title);
+    }
+
+    [Fact]
     public async Task 前置没做完的活是卡着的()
     {
         using var host = new GuanfuTestHost();

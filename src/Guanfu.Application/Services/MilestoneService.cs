@@ -367,10 +367,24 @@ public sealed class MilestoneService(
         var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == taskId, cancellationToken)
                    ?? throw new NotFoundException("任务", taskId);
 
+        if (!await StageTaskAssignmentAsync(db, clock, task, milestoneId, TaskEventSource.Human, null, cancellationToken))
+        {
+            return;
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    // 调用方持有写事务，校验、归属改动和流水可以与其它任务字段一同提交。
+    internal static async Task<bool> StageTaskAssignmentAsync(
+        IAppDbContext db, IClock clock, TaskItem task, Guid? milestoneId, TaskEventSource source, string? actor,
+        CancellationToken cancellationToken)
+    {
         var before = task.MilestoneId;
         if (before == milestoneId)
         {
-            return;
+            return false;
         }
 
         await MilestoneAcceptanceLock.EnsureEditableAsync(db, task.ProjectId, before, cancellationToken);
@@ -399,11 +413,12 @@ public sealed class MilestoneService(
         // 挂载/摘出也是账本上的事：事后要能回答「这个任务什么时候进的哪个版本」
         db.StatusEvents.Add(new StatusEvent
         {
-            TaskId = taskId,
+            TaskId = task.Id,
             // 这不是状态迁移 —— from/to 留空
             FromStatus = null,
             ToStatus = null,
-            Source = TaskEventSource.Human,
+            Source = source,
+            Actor = actor,
             Note = milestoneId is null
                 ? "摘出里程碑"
                 : $"挂到里程碑「{milestoneName}」",
@@ -417,8 +432,7 @@ public sealed class MilestoneService(
             CreatedAt = clock.UtcNow
         });
 
-        await db.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        return true;
     }
 
     private static MilestoneDto Build(Milestone milestone, IReadOnlyList<TaskItem> tasks)

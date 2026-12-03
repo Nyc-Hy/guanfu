@@ -39,6 +39,7 @@ public static class ApplicationServiceCollectionExtensions
 
         // 首页总览：现在什么在动、等我批什么、最近产出了什么、最近碰了什么库。
         services.AddScoped<IOverviewService, OverviewService>();
+        services.AddScoped<TaskRecapService>();
 
         // 项目级规约：人填、agent 读
         services.AddScoped<IProjectSpecService, ProjectSpecService>();

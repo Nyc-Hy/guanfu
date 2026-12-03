@@ -32,16 +32,34 @@ public sealed class DocumentSearchTests : IDisposable
         public MemberScope? Current { get; set; } = scope;
     }
 
+    /// <summary>
+    /// 解析时抛一个「回填里以前认不出」的异常。
+    /// ParseAsync 自己只兜 IOException / InvalidOperationException / UnauthorizedAccessException，
+    /// 别的异常会一路冒到回填循环 —— 那里得按文档粒度兜住，不然整批卡在这一篇上。
+    /// </summary>
+    private sealed class ThrowingJsonParser : IDocumentParser
+    {
+        public DocFormat Format => DocFormat.Json;
+
+        public int ParserVersion => 1;
+
+        public bool CanParse(string fileName) => fileName.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
+
+        public Task<ParsedDocDto> ParseAsync(Stream stream, string fileName, CancellationToken cancellationToken) =>
+            throw new NotSupportedException("解析器炸了");
+    }
+
     private DocumentService NewService(
         GuanfuTestHost host,
         ICurrentMemberScope? scope = null,
-        QueryCounter? counter = null)
+        QueryCounter? counter = null,
+        IDocumentParserRegistry? parsers = null)
     {
         var options = counter is null
             ? new DbContextOptionsBuilder<GuanfuDbContext>().UseSqlite(host.Db.Database.GetDbConnection()).Options
             : QueryCounter.OptionsFor(host.Db, counter);
 
-        var registry = new DocumentParserRegistry([new MarkdownDocumentParser()]);
+        var registry = parsers ?? new DocumentParserRegistry([new MarkdownDocumentParser()]);
         return new DocumentService(
             new GuanfuDbContext(options),
             registry,
@@ -81,6 +99,35 @@ public sealed class DocumentSearchTests : IDisposable
         Assert.Equal(new Guid?[] { first.Id, second.Id }, result.Hits.Select(h => h.TaskId).ToArray());
         Assert.All(result.Hits, hit => Assert.False(hit.NameMatch));
         Assert.Contains("续期", result.Hits[0].Hits[0].Text);
+    }
+
+    [Fact]
+    public async Task 全局索引回填后能在旧任务文档中找到正文()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("测试项目");
+        var task = await host.Tasks.CreateAsync(project.Id, "旧任务");
+        var documents = NewService(host);
+        var old = await UploadAsync(documents, task.Id, "旧接口.md", "# 接口\n\n特有的续期字段");
+        for (var index = 0; index < 21; index++)
+        {
+            host.Clock.Advance(TimeSpan.FromDays(1));
+            await UploadAsync(documents, task.Id, $"材料{index}.md", "# 日常材料");
+        }
+
+        var before = await documents.SearchGlobalAsync("续期字段", 1);
+        Assert.Empty(before.Hits);
+        Assert.Equal(22, before.Pending);
+        while (await documents.IndexPendingAsync(10) == 10)
+        {
+        }
+
+        var result = await documents.SearchGlobalAsync("续期字段", 1);
+        var hit = Assert.Single(result.Hits);
+        Assert.Equal(old.Id, hit.Document.Id);
+        Assert.Equal(task.Id, hit.TaskId);
+        Assert.Contains("续期字段", Assert.Single(hit.Hits).Text);
+        Assert.Equal(0, result.Pending);
     }
 
     [Fact]
@@ -225,5 +272,52 @@ public sealed class DocumentSearchTests : IDisposable
             .SearchAcrossTasksAsync(scope, "续期");
 
         Assert.Equal(new[] { "我的.md" }, Names(asAlice));
+    }
+
+    [Fact]
+    public async Task 回填时单篇炸了不拖住整批()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("P");
+        var task = await host.Tasks.CreateAsync(project.Id, "甲");
+        var documents = NewService(host,
+            parsers: new DocumentParserRegistry([new ThrowingJsonParser(), new MarkdownDocumentParser()]));
+
+        // 排头那篇一解析就抛；后面那篇是好的
+        await UploadAsync(documents, task.Id, "炸了.json", "{}");
+        host.Clock.Advance(TimeSpan.FromSeconds(1));
+        await UploadAsync(documents, task.Id, "好的.md", "# 好\n\n续期要做。\n");
+
+        // 整批照常走完（以前会在这里抛出去，后台作业下一轮又从这一篇排头重来）
+        Assert.Equal(2, await documents.IndexPendingAsync(10));
+
+        var broken = await host.Db.Documents.AsNoTracking().SingleAsync(d => d.FileName == "炸了.json");
+        Assert.Null(broken.SearchText);
+        Assert.NotNull(broken.SearchIndexVersion);
+        Assert.Equal("解析器炸了", broken.ParseError);
+
+        var result = await documents.SearchGlobalAsync("续期", 10);
+        Assert.Equal(new[] { "好的.md" }, Names(result));
+        Assert.Equal(0, result.Pending);
+        Assert.Equal(1, result.Skipped);
+    }
+
+    [Fact]
+    public async Task 文件名大小写不敏感认非_ASCII()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("P");
+        var task = await host.Tasks.CreateAsync(project.Id, "甲");
+        var documents = NewService(host);
+
+        await UploadAsync(documents, task.Id, "Ünïcode-需求.md", "# 需求\n\n正文里没有那个词。\n");
+
+        // SQLite 的 lower() 只折叠 ASCII：以前这个搜不到（`Ü`/`ï` 原样留着）
+        var result = await documents.SearchGlobalAsync("ünïcode", 10);
+
+        var hit = Assert.Single(result.Hits);
+        Assert.Equal("Ünïcode-需求.md", hit.Document.FileName);
+        Assert.True(hit.NameMatch);
+        Assert.Empty(hit.Hits);
     }
 }

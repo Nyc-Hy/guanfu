@@ -248,6 +248,7 @@ else
                             <th>条目</th>
                             <th>大小</th>
                             <th>打包人</th>
+                            <th>打包时验收</th>
                             <th>时间</th>
                             <th></th>
                         </tr>
@@ -260,6 +261,13 @@ else
                                 <td>@package.ItemCount 项</td>
                                 <td class="wb-muted">@FormatSize(package.SizeBytes)</td>
                                 <td>@package.CreatedBy</td>
+                                <td>
+                                    @(package.WasAccepted switch { true => "已验收", false => "未验收", null => "历史包未记录" })
+                                    @if (package.AcceptedAt is { } acceptedAt)
+                                    {
+                                        <div class="wb-muted">@package.AcceptedBy · @UiText.AbsoluteTime(acceptedAt)</div>
+                                    }
+                                </td>
                                 <td class="wb-muted">@package.CreatedAt.ToLocalTime().ToString("MM-dd HH:mm")</td>
                                 <td>
                                     <a href="/api/delivery-packages/@package.Id/download">下载</a>
@@ -281,7 +289,7 @@ else
                             @if (IsManifestExpanded(package.Id))
                             {
                                 <tr>
-                                    <td colspan="6">
+                                    <td colspan="7">
                                         <div class="wb-doc">
                                             @if (!string.IsNullOrWhiteSpace(package.Manifest))
                                             {

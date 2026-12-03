@@ -388,12 +388,12 @@ else
            套进面板里会让它比下面的任务表还抢眼。 *@
         <section class="wb-panel wb-panel-flat">
             <div class="wb-filters">
-                <input class="wb-input wb-filter-key" placeholder="按标题 / 编号过滤" @bind="KeywordFilter" @bind:event="oninput" @bind:after="ResetPage" />
+                <input class="wb-input wb-filter-key" placeholder="按标题 / 编号过滤" @bind="KeywordFilter" @bind:event="oninput" @bind:after="OnKeywordInput" />
                 <select class="wb-input" @bind="StatusFilter" @bind:after="ResetPage">
-                    <option value="">状态：全部（@FilteredItems.Count）</option>
+                    <option value="">状态：全部（@StatusCount(null)）</option>
                     @foreach (var status in Columns)
                     {
-                        <option value="@status">@UiText.Status(status)（@FilteredItems.Count(t => t.Status == status)）</option>
+                        <option value="@status">@UiText.Status(status)（@StatusCount(status)）</option>
                     }
                 </select>
                 @* 视图：同一张表换一个看法。以前「现在能干」是单独一个页签、摆几张只读的表 ——
@@ -427,7 +427,7 @@ else
                         <option value="@m.Id">@m.Name（@m.DoneTasks/@m.TotalTasks）</option>
                     }
                 </select>
-                @if (UnscheduledOnly && MilestoneItems.Count > 0 && FilteredItems.Count > 0)
+                @if (UnscheduledOnly && ActiveView == "all" && MilestoneItems.Count > 0 && FilteredItems.Count > 0)
                 {
                     @* agent 建的活默认落在未排期：一次把它们都归到一个迭代里，不用一条条点 *@
                     <select class="wb-input" value="" aria-label="把这里的任务都归到某个迭代"
@@ -452,13 +452,13 @@ else
             <p class="wb-hint">
                 点「状态」那一格就能流转（菜单里只列当前合法的目标状态）。每 15 秒自动刷新，不拨页码。
             </p>
-            @if (Items.Count >= MaxTasks)
+            @if (ActiveView == "all" && Items.Count >= MaxTasks)
             {
                 <p class="wb-muted">这个项目任务太多，只拉了最近 @MaxTasks 条 —— 用筛选或搜索缩小范围。</p>
             }
         </section>
 
-        @if (TabItems.Count == 0)
+        @if (TaskTotal == 0)
         {
             <div class="wb-empty">
                 @if (Loading)
@@ -628,7 +628,7 @@ else
             }
 
             <ListPager Label="任务列表" PageSize="PageSize" PageSizeChanged="ChangePageSize"
-                       @bind-PageIndex="PageIndex" TotalCount="TabItems.Count" Loading="Loading" />
+                       PageIndex="PageIndex" PageIndexChanged="ChangePageAsync" TotalCount="TaskTotal" Loading="Loading" />
         }
     }
 }
@@ -720,14 +720,16 @@ else
     private string ScopeValue => MilestoneScope ?? string.Empty;
 
     /// <summary>任务表当前是哪个视图（见 <see cref="View"/>）。老链接 ?tab=dispatch 落到「建议先做」。</summary>
-    private string ActiveView => View switch
+    private string ActiveView => ResolveView(Team);
+
+    private string ResolveView(bool team) => View switch
     {
         "ready" => "ready",
         "blocked" => "blocked",
         "suggest" => "suggest",
 
         // 「谁在干」是团队才问的：单人形态下在干的就是你刚对话的那个 agent
-        "inprogress" when Team => "inprogress",
+        "inprogress" when team => "inprogress",
         _ => Tab == "dispatch" ? "suggest" : "all",
     };
 
@@ -738,34 +740,28 @@ else
 
     private bool ShowBlockedColumn => ActiveView == "blocked";
 
-    private Dictionary<Guid, DispatchTaskDto> ReadyById { get; set; } = [];
-    private Dictionary<Guid, DispatchTaskDto> InProgressById { get; set; } = [];
     private Dictionary<Guid, DispatchTaskDto> BlockedById { get; set; } = [];
     private Dictionary<Guid, DispatchSuggestionDto> SuggestionById { get; set; } = [];
+    private IReadOnlyList<TaskSummaryDto> DispatchRows { get; set; } = [];
+    private DispatchPage? DispatchResult { get; set; }
+    private int TaskTotal => ActiveView == "all" ? TabItems.Count : DispatchResult?.Total ?? 0;
 
-    /// <summary>当前视图下的任务，按视图自己的顺序；「全部任务」就是原样。</summary>
-    private IEnumerable<TaskSummaryDto> ViewItems => ActiveView switch
+    private int StatusCount(TaskStatus? status)
     {
-        "ready" => InRankOrder(ReadyById.Keys),
-        "blocked" => InRankOrder(BlockedById.Keys),
-        "inprogress" => InRankOrder(InProgressById.Keys),
-        "suggest" => InRankOrder(SuggestionById.Keys),
-        _ => Items,
-    };
+        if (ActiveView == "all")
+        {
+            return status is null ? FilteredItems.Count : FilteredItems.Count(task => task.Status == status);
+        }
 
-    /// <summary>只留视图里点到的那几个任务，并按视图给出的名次排。</summary>
-    private IEnumerable<TaskSummaryDto> InRankOrder(IEnumerable<Guid> order)
-    {
-        var rank = order.Select((id, index) => (id, index)).ToDictionary(x => x.id, x => x.index);
-
-        return Items.Where(t => rank.ContainsKey(t.Id)).OrderBy(t => rank[t.Id]);
+        return status is { } value ? DispatchResult?.StatusCounts.GetValueOrDefault(value) ?? 0
+            : DispatchResult?.StatusCounts.Values.Sum() ?? 0;
     }
 
     /// <summary>当前视图是按什么挑的、按什么排的 —— 一句话说清，人不用猜。</summary>
     private string ViewHint => ActiveView switch
     {
         "ready" => "现在能干：前置全清、没人占着的活，agent 可以直接领。",
-        "blocked" => "卡着的：还有前置没做完。做完卡着它的那个，它就能开工。",
+        "blocked" => "卡着的：任务已标记阻塞，或还有前置任务没完成。",
         "suggest" => "建议先做：同样能干的活里按优先级、权重、等了多久、做完能解锁几个排的。agent 拿到的建议也是这一份。",
         "inprogress" => "有人在干：现在被 agent 领着的活。",
         _ => string.Empty,
@@ -786,9 +782,6 @@ else
 
     /// <summary>建过成员（团队形态）才摆「负责人」「在谁手上」。</summary>
     private bool Team { get; set; } = true;
-
-    /// <summary>调度建议：先干哪个（含理由）。</summary>
-    private IReadOnlyList<DispatchSuggestionDto> Suggestions { get; set; } = [];
 
     /// <summary>调度板：现在什么能干、什么卡着、谁在干。</summary>
     private DispatchBoardDto Dispatch { get; set; } = new(Guid.Empty, [], [], [], 0, 0, 0);
@@ -858,7 +851,7 @@ else
         get
         {
             var keyword = KeywordFilter.Trim();
-            var query = ViewItems;
+            IEnumerable<TaskSummaryDto> query = Items;
 
             if (UnscheduledOnly)
             {
@@ -888,7 +881,7 @@ else
             : FilteredItems;
 
     private IReadOnlyList<TaskSummaryDto> PagedItems =>
-        TabItems.Skip(PageIndex * PageSize).Take(PageSize).ToList();
+        ActiveView == "all" ? TabItems.Skip(PageIndex * PageSize).Take(PageSize).ToList() : DispatchRows;
 
     /// <summary>任务表空着时说哪句话 —— 按「为什么空」给，别一律说「还没有任务」。</summary>
     private string? EmptyTaskMessage
@@ -929,12 +922,67 @@ else
         }
     }
 
-    private void ResetPage() => PageIndex = 0;
+    private Task ResetPage() => ChangePageAsync(0);
 
-    private void ChangePageSize(int size)
+    /// <summary>
+    /// 关键字每敲一个键都会走到这里。过滤框是给人边打边看的，所以分两种情况：
+    /// 「全部任务」视图里筛选在内存里做（任务已经在手上），立刻把页码拨回第一页就行；
+    /// 调度板视图（现在能干 / 卡着的 / 建议先做）的筛选要回库重算 ——
+    /// 每键一次全量重载就是连着六条查询，所以停下来 300ms 再发一次。
+    /// </summary>
+    private const int KeywordDebounceMs = 300;
+
+    private CancellationTokenSource? _keywordCts;
+
+    private void OnKeywordInput()
+    {
+        if (ActiveView == "all")
+        {
+            PageIndex = 0;
+            return;
+        }
+
+        _keywordCts?.Cancel();
+        _keywordCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _keywordCts = cts;
+        _ = RunKeywordReloadAsync(cts);
+    }
+
+    private async Task RunKeywordReloadAsync(CancellationTokenSource cts)
+    {
+        try
+        {
+            await Task.Delay(KeywordDebounceMs, cts.Token);
+            await InvokeAsync(async () =>
+            {
+                await ReloadAsync(resetPage: true);
+                StateHasChanged();
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            // 又敲了一个键：上一次的等待作废。
+        }
+        catch (ObjectDisposedException)
+        {
+            // 组件已经销毁。
+        }
+    }
+
+    private Task ChangePageSize(int size)
     {
         PageSize = size;
-        PageIndex = 0;
+        return ChangePageAsync(0);
+    }
+
+    private async Task ChangePageAsync(int pageIndex)
+    {
+        PageIndex = pageIndex;
+        if (ActiveView != "all")
+        {
+            await ReloadAsync();
+        }
     }
 
     /// <summary>
@@ -1000,7 +1048,8 @@ else
 
     private void CloseMenu() => _openMenuTaskId = null;
 
-    private TaskSummaryDto? OpenTask(Guid taskId) => Items.FirstOrDefault(t => t.Id == taskId);
+    private TaskSummaryDto? OpenTask(Guid taskId) =>
+        (ActiveView == "all" ? Items : DispatchRows).FirstOrDefault(task => task.Id == taskId);
 
     private void ClearDeleteConfirm() => _confirmDeleteMilestoneId = null;
 
@@ -1021,12 +1070,14 @@ else
     /// <summary>上一次参数里的页签与范围 —— 变了才重置页码、重读迭代属性。</summary>
     private string? _lastTab;
     private string? _lastScope;
+    private string? _lastView;
 
     protected override async Task OnParametersSetAsync()
     {
-        var viewChanged = Tab != _lastTab || MilestoneScope != _lastScope;
+        var viewChanged = Tab != _lastTab || MilestoneScope != _lastScope || View != _lastView;
         _lastTab = Tab;
         _lastScope = MilestoneScope;
+        _lastView = View;
 
         if (viewChanged)
         {
@@ -1269,8 +1320,20 @@ else
         }
     }
 
+    private int _taskLoadRequest;
+
     private async Task ReloadAsync(bool resetPage = false)
     {
+        var request = ++_taskLoadRequest;
+        var projectId = ProjectId;
+        var scopeKey = MilestoneScope;
+        var status = Enum.TryParse<TaskStatus>(StatusFilter, out var parsedStatus) ? parsedStatus : (TaskStatus?)null;
+        var keyword = KeywordFilter.Trim();
+        var assignee = AssigneeFilter;
+        var pageIndex = resetPage ? 0 : PageIndex;
+        var pageSize = PageSize;
+        var includeArchived = IncludeArchived;
+        var unscheduled = UnscheduledOnly;
         Loading = true;
 
         try
@@ -1281,30 +1344,48 @@ else
             var tasks = scope.ServiceProvider.GetRequiredService<ITaskService>();
             var dispatch = scope.ServiceProvider.GetRequiredService<IDispatchService>();
 
-            // 一个 scope、顺序 await：同一个 DbContext 不能并发用（规矩 21）
-            Project = await projects.GetAsync(ProjectId);
-            MilestoneItems = await milestones.ListAsync(ProjectId);
+            // 一个 scope、顺序 await：同一个 DbContext 不能并发用（规矩 21）。
+            var project = await projects.GetAsync(projectId);
+            var milestoneItems = await milestones.ListAsync(projectId);
+            var scopeFilter = Guid.TryParse(scopeKey, out var milestoneId) && milestoneItems.Any(m => m.Id == milestoneId)
+                ? milestoneId : (Guid?)null;
+            var team = await TeamMode.HasMembersAsync(ScopeFactory);
+            var view = ResolveView(team);
+            var items = await tasks.ListAsync(projectId, milestoneId: scopeFilter, includeArchived: includeArchived,
+                limit: MaxTasks, unscheduledOnly: unscheduled);
+            var filter = new DispatchFilter(view, scopeFilter, unscheduled, keyword, assignee, status);
+            var result = await dispatch.GetPageAsync(projectId, filter, pageIndex, pageSize);
 
-            // 进了某个迭代就只拉它里面的任务 —— 得先有迭代列表，才认得出地址栏上的那个 id；
-            // 其余视图要全量：「未排期」的数得从全量里数。
-            var scopeFilter = ScopedMilestone is { } scoped ? scoped.Id : (Guid?)null;
+            var ids = result.Tasks.Select(task => task.Id).ToArray();
+            IReadOnlyList<TaskSummaryDto> dispatchRows = [];
+            if (ids.Length > 0)
+            {
+                var rows = await tasks.ListAsync(projectId, taskIds: ids);
+                var byId = rows.ToDictionary(task => task.Id);
+                dispatchRows = ids.Where(byId.ContainsKey).Select(id => byId[id]).ToList();
+            }
 
-            // 一次最多拉 500 条。表格翻页兜着渲染，但拉取这步也不能没上限。
-            Items = await tasks.ListAsync(ProjectId, null, null, scopeFilter, includeArchived: IncludeArchived, limit: MaxTasks);
-            Dispatch = await dispatch.GetAsync(ProjectId, 50);
-            Suggestions = await dispatch.SuggestAsync(ProjectId, 10);
+            if (request != _taskLoadRequest)
+            {
+                return;
+            }
 
-            // 任务表的几个视图（现在能干 / 卡着的 / 建议先做）按 id 从这里取顺序和说明
-            ReadyById = Dispatch.Ready.ToDictionary(t => t.Id);
-            InProgressById = Dispatch.InProgress.ToDictionary(t => t.Id);
-            BlockedById = Dispatch.Blocked.ToDictionary(t => t.Id);
-            SuggestionById = Suggestions.ToDictionary(s => s.TaskId);
-
-            // 团队形态才摆「负责人」「谁在干」这类只有团队才用得上的东西
-            Team = await TeamMode.HasMembersAsync(ScopeFactory);
+            Project = project;
+            MilestoneItems = milestoneItems;
+            Items = items;
+            Team = team;
+            Dispatch = result.Board;
+            DispatchResult = result;
+            DispatchRows = dispatchRows;
+            BlockedById = result.Tasks.ToDictionary(task => task.Id);
+            SuggestionById = result.Suggestions.ToDictionary(suggestion => suggestion.TaskId);
             LoadError = null;
 
-            if (resetPage)
+            if (view != "all")
+            {
+                PageIndex = result.PageIndex;
+            }
+            else if (resetPage)
             {
                 PageIndex = 0;
             }
@@ -1316,12 +1397,17 @@ else
         }
         catch (Exception ex)
         {
-            // 别让异常从初始化方法冒出去 —— 冒出去就是整页白屏
-            LoadError = PageError.From(ex, "加载项目任务");
+            if (request == _taskLoadRequest)
+            {
+                LoadError = PageError.From(ex, "加载项目任务");
+            }
         }
         finally
         {
-            Loading = false;
+            if (request == _taskLoadRequest)
+            {
+                Loading = false;
+            }
         }
     }
 
@@ -1803,6 +1889,13 @@ else
 
     public async ValueTask DisposeAsync()
     {
+        if (_keywordCts is not null)
+        {
+            await _keywordCts.CancelAsync();
+            _keywordCts.Dispose();
+            _keywordCts = null;
+        }
+
         if (_timerCts is not null)
         {
             await _timerCts.CancelAsync();

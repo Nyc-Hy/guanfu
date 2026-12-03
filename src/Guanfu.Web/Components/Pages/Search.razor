@@ -214,12 +214,16 @@ else
     <p class="wb-hint">
         结果上限：任务 @TaskLimit 条、项目 @ProjectLimit 条、文档 @DocLimit 条、产物 @ArtifactLimit 条、
         SQL 执行记录 @DbCallLimit 条。
-        文档最多扫描 @DocScanTaskLimit 个任务下的文件（外加挂在迭代版本和项目上的），内容匹配最多解析 @DocContentScanLimit 个文档。
-        @if (SkippedDocs > 0)
-        {
-            <span>有 @SkippedDocs 个文档解析失败，已跳过。</span>
-        }
     </p>
+}
+
+@if (Searched && !Searching && PendingDocs > 0)
+{
+    <p class="wb-hint">还有 @PendingDocs 篇文档正在建立正文索引，稍后可重新搜索。</p>
+}
+@if (Searched && !Searching && SkippedDocs > 0)
+{
+    <p class="wb-hint">有 @SkippedDocs 篇文档的正文无法解析，仍可按文件名搜索。</p>
 }
 
 @code {
@@ -229,8 +233,6 @@ else
     private const int FileLimit = 20;
     private const int DbCallLimit = 20;
     private const int ArtifactLimit = 50;
-    private const int DocScanTaskLimit = 100;
-    private const int DocContentScanLimit = 20;
 
     private sealed record DocHit(DocumentDto Doc, string OwnerLabel, string OwnerHref, string? Snippet);
 
@@ -249,6 +251,7 @@ else
     private bool Searching { get; set; }
     private bool Searched { get; set; }
     private int SkippedDocs { get; set; }
+    private int PendingDocs { get; set; }
 
     private sealed record ResultGroup(string Key, string Label, int Count);
 
@@ -311,6 +314,7 @@ else
         DbHits = [];
         GroupErrors = [];
         SkippedDocs = 0;
+        PendingDocs = 0;
         StateHasChanged();
 
         try
@@ -408,25 +412,22 @@ else
 
         try
         {
-            // 文件名匹配覆盖扫描范围内的全部任务；内容匹配只对前 DocContentScanLimit 篇做
-            // （要真去读解析后的正文）。两件事都在服务里一次做完 —— 别逐任务、逐文档地查。
-            // 挂在迭代版本 / 项目上的文档也搜（需求文档多半在那儿）。
-            var tasks = await Tasks.ListAsync(limit: DocScanTaskLimit, includeArchived: true);
-            taskLabels = tasks.ToDictionary(
-                t => t.Id,
-                t => string.IsNullOrWhiteSpace(t.Key) ? t.Title : $"{t.Key} {t.Title}");
-            projectNames = (await Projects.ListAsync())
-                .ToDictionary(p => p.Id, p => string.IsNullOrWhiteSpace(p.Name) ? "未命名项目" : p.Name);
+            var result = await Documents.SearchGlobalAsync(query, DocLimit);
+            var taskIds = result.Hits.Select(hit => hit.TaskId).OfType<Guid>().Distinct().ToArray();
+            if (taskIds.Length > 0)
+            {
+                var tasks = await Tasks.ListAsync(includeArchived: true, taskIds: taskIds);
+                taskLabels = tasks.ToDictionary(task => task.Id, task => UiText.TaskRef(task.Key, task.Title));
+            }
+            var projectIds = result.Hits.Select(hit => hit.Document.ProjectId).OfType<Guid>().Distinct().ToArray();
+            if (projectIds.Length > 0)
+            {
+                projectNames = (await Projects.ListAsync(projectIds: projectIds, includeArchived: true))
+                    .ToDictionary(project => project.Id, project => project.Name);
+            }
 
-            var result = await Documents.SearchAcrossTasksAsync(
-                new DocumentSearchScope(
-                    tasks.Select(t => t.Id).ToList(),
-                    MaxNameHits: DocLimit,
-                    MaxScanDocuments: DocContentScanLimit,
-                    IncludeShared: true),
-                query);
-
-            SkippedDocs += result.Skipped;
+            SkippedDocs = result.Skipped;
+            PendingDocs = result.Pending;
 
             // 文件名命中排前面（各按扫描顺序），只有内容命中的跟在后面
             var byId = new Dictionary<Guid, DocHit>();

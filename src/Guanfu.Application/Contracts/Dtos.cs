@@ -108,6 +108,11 @@ public sealed record StatusEventDto(
     /// <summary>实际发生时间（补报时与记录时间不同）。为空表示没补报。</summary>
     DateTimeOffset? OccurredAt = null);
 
+public sealed record TaskHistoryPage<T>(IReadOnlyList<T> Rows, int Total, int PageIndex);
+
+public sealed record TaskActivityOverviewDto(
+    int ArtifactCount, int EventCount, IReadOnlyList<string> EventTypes, int HandoffCount, StatusEventDto? LastHandoff);
+
 public sealed record DocumentDto(
     Guid Id,
     string FileName,
@@ -225,7 +230,10 @@ public sealed record DeliveryPackageDto(
     /// <summary>分享链接的有效期。为空 = 没签发过。</summary>
     DateTimeOffset? ShareExpiresAt = null,
     /// <summary>分享链接被撤销的时刻。非空 = 链接已作废。</summary>
-    DateTimeOffset? ShareRevokedAt = null);
+    DateTimeOffset? ShareRevokedAt = null,
+    bool? WasAccepted = null,
+    DateTimeOffset? AcceptedAt = null,
+    string? AcceptedBy = null);
 
 /// <summary>
 /// 清单里的一条。<see cref="TaskKey"/> / <see cref="TaskTitle"/> 是它来自哪个活；

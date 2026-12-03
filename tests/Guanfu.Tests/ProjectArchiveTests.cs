@@ -1,4 +1,6 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Guanfu.Infrastructure;
 using Guanfu.Application.Contracts;
 using Guanfu.Application.Services;
 using Guanfu.Domain;
@@ -44,6 +46,38 @@ public class ProjectArchiveTests
 
         var listed = await host.Projects.ListAsync();
         Assert.Equal("在用的项目", Assert.Single(listed).Name);
+    }
+
+    [Fact]
+    public async Task 侧栏查询有一万条历史任务也只访问项目表()
+    {
+        using var host = new GuanfuTestHost();
+        var active = await host.Projects.CreateAsync("在用的项目");
+        var archived = await host.Projects.CreateAsync("归档项目");
+        await host.Projects.SetArchivedAsync(archived.Id, true);
+        host.Db.Tasks.AddRange(Enumerable.Range(0, 10_000).Select(index => new TaskItem
+        {
+            ProjectId = index % 2 == 0 ? active.Id : archived.Id,
+            Title = $"历史任务 {index}",
+            Status = Domain.TaskStatus.Done
+        }));
+        await host.Db.SaveChangesAsync();
+
+        var sql = new List<string>();
+        var options = new DbContextOptionsBuilder<GuanfuDbContext>()
+            .UseSqlite(host.Db.Database.GetDbConnection())
+            .LogTo(sql.Add, [RelationalEventId.CommandExecuted]).Options;
+        await using var db = new GuanfuDbContext(options);
+        var navigation = await new ProjectService(db, host.Clock).GetNavigationAsync();
+
+        Assert.Equal(new ProjectNavigationItem(active.Id, "在用的项目"), Assert.Single(navigation.Active));
+        Assert.Equal(1, navigation.ArchivedCount);
+        Assert.Equal(2, sql.Count);
+        Assert.All(sql, statement =>
+        {
+            Assert.Contains("FROM \"projects\"", statement);
+            Assert.DoesNotContain("\"tasks\"", statement);
+        });
     }
 
     [Fact]

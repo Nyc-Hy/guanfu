@@ -1,4 +1,5 @@
 using Guanfu.Application.Contracts;
+using Guanfu.Application.Services;
 using Guanfu.Domain;
 
 namespace Guanfu.Tests;
@@ -129,5 +130,71 @@ public class UiTextTests
 
         Assert.Matches(@"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$", text);
         Assert.Equal(UiText.AbsoluteTime(time) + ":07", text);
+    }
+
+    [Theory]
+    [InlineData("status.changed", "wb-ev-blue")]
+    [InlineData("artifact.added", "wb-ev-cyan")]
+    [InlineData("artifact.updated", "wb-ev-cyan")]
+    [InlineData("task.handoff", "wb-ev-cyan")]
+    [InlineData("task.assigned", "wb-ev-amber")]
+    [InlineData("task.schedule_pinned", "wb-ev-amber")]
+    [InlineData("review.round_opened", "wb-ev-purple")]
+    [InlineData("review.spec_verdict", "wb-ev-purple")]
+    [InlineData("test.reported", "wb-ev-green")]
+    [InlineData("note", "wb-ev-gray")]
+    [InlineData(null, "wb-ev-gray")]
+    [InlineData("??", "wb-ev-gray")]
+    public void 事件类型有对应的展示色(string? eventType, string expected)
+    {
+        // 流水表与时间线靠这一族着色；映射只留 UiText 这一份（规矩：别在页面里各写各的）
+        Assert.Equal(expected, UiText.EventColorClass(eventType));
+    }
+
+    [Fact]
+    public void 每个事件类型的展示色在样式表里都真有()
+    {
+        string[] types =
+        [
+            TaskEventTypes.StatusChanged, TaskEventTypes.PlanSaved, TaskEventTypes.ArtifactAdded,
+            TaskEventTypes.ArtifactUpdated, TaskEventTypes.TestReported, TaskEventTypes.DependencyAdded,
+            TaskEventTypes.DependencyRemoved, TaskEventTypes.Assigned, TaskEventTypes.Archived,
+            TaskEventTypes.Note, TaskEventTypes.Claimed, TaskEventTypes.Released,
+            TaskEventTypes.SchedulePinned, TaskEventTypes.Handoff, TaskEventTypes.ReviewRoundOpened,
+            TaskEventTypes.ReviewDimensionResult, TaskEventTypes.ReviewRoundClosed,
+            TaskEventTypes.ReviewRoundReopened, TaskEventTypes.ReviewFindingsImported,
+            TaskEventTypes.ReviewFindingDecided, TaskEventTypes.SpecVerdictResult,
+            TaskEventTypes.ReviewDimensionClaimed, TaskEventTypes.SpecVerdictClaimed,
+            TaskEventTypes.AgentLaunched, TaskEventTypes.AgentExited, TaskEventTypes.PluginRun,
+            TaskEventTypes.MilestoneAssigned, TaskEventTypes.TypeChanged, TaskEventTypes.BranchBound,
+            TaskEventTypes.DetailsChanged, TaskEventTypes.DeliveryPacked
+        ];
+        var css = File.ReadAllText(Path.Combine(RepoRoot(), "src", "Guanfu.Web", "wwwroot", "guanfu.css"));
+
+        // 映射里写了个样式表里没有的类名 = 界面上什么颜色都没有；
+        // 反过来样式表里留着没人用的类 = 死 CSS。两头都靠这一条钉住。
+        Assert.All(types, type =>
+        {
+            var cssClass = UiText.EventColorClass(type);
+            Assert.StartsWith("wb-ev-", cssClass);
+            Assert.Contains($".{cssClass} {{", css);
+        });
+    }
+
+    private static string RepoRoot()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+
+        while (directory is not null)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "Guanfu.sln")))
+            {
+                return directory.FullName;
+            }
+
+            directory = directory.Parent;
+        }
+
+        throw new InvalidOperationException("测试得从仓库里跑：往上找不到 Guanfu.sln");
     }
 }

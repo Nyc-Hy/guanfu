@@ -107,3 +107,12 @@ document.addEventListener('submit', async function (event) {
         button.disabled = false;
     }
 });
+
+window.guanfuRecap = {
+    markRead(key, position) {
+        const current = localStorage.getItem(key);
+        if (current === null || !/^\d+$/.test(current) || BigInt(current) < BigInt(position)) {
+            localStorage.setItem(key, position);
+        }
+    }
+};

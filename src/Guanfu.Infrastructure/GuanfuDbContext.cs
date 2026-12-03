@@ -57,6 +57,7 @@ public sealed class GuanfuDbContext(DbContextOptions<GuanfuDbContext> options) :
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
         FillKeyNormalized();
+        AddEventPositions();
         return base.SaveChanges(acceptAllChangesOnSuccess);
     }
 
@@ -65,7 +66,21 @@ public sealed class GuanfuDbContext(DbContextOptions<GuanfuDbContext> options) :
         CancellationToken cancellationToken = default)
     {
         FillKeyNormalized();
+        AddEventPositions();
         return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    private void AddEventPositions()
+    {
+        foreach (var entry in ChangeTracker.Entries<StatusEvent>().Where(entry => entry.State == EntityState.Added).ToList())
+        {
+            if (entry.Entity.Position is null)
+            {
+                var position = new StatusEventPosition { StatusEventId = entry.Entity.Id };
+                entry.Entity.Position = position;
+                Add(position);
+            }
+        }
     }
 
     private void FillKeyNormalized()
@@ -202,10 +217,21 @@ public sealed class GuanfuDbContext(DbContextOptions<GuanfuDbContext> options) :
             e.HasIndex(x => x.CreatedAt);
         });
 
+        modelBuilder.Entity<StatusEventPosition>(e =>
+        {
+            e.ToTable("status_event_positions");
+            e.HasKey(position => position.Sequence);
+            e.Property(position => position.Sequence).ValueGeneratedOnAdd();
+            e.HasOne<StatusEvent>().WithOne(evt => evt.Position)
+                .HasForeignKey<StatusEventPosition>(position => position.StatusEventId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
         modelBuilder.Entity<Document>(e =>
         {
             e.ToTable("documents");
             e.HasKey(x => x.Id);
+            e.HasIndex(x => new { x.SearchIndexVersion, x.UploadedAt });
             e.Property(x => x.FileName).HasMaxLength(500).IsRequired();
             e.Property(x => x.StoredPath).HasMaxLength(1000).IsRequired();
             e.Property(x => x.ContentType).HasMaxLength(200);

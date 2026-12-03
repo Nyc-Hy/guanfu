@@ -18,6 +18,8 @@ public interface IProjectService
         /// （老代码第 3 个位置传的是 ct，直接编译不过）。
         /// </summary>
         string? repoPath = null);
+    Task<ProjectNavigationDto> GetNavigationAsync(CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<ProjectSummaryDto>> ListAsync(
         CancellationToken cancellationToken = default,
         IReadOnlyList<Guid>? projectIds = null,
@@ -72,6 +74,10 @@ public interface IProjectService
         ReviewFindingTaxonomy? reviewFindingTaxonomy = null,
         ReleaseScriptTaxonomy? releaseScriptTaxonomy = null);
 }
+
+public sealed record ProjectNavigationItem(Guid Id, string Name);
+
+public sealed record ProjectNavigationDto(IReadOnlyList<ProjectNavigationItem> Active, int ArchivedCount);
 
 public sealed class ProjectService(
     IAppDbContext db,
@@ -228,6 +234,17 @@ public sealed class ProjectService(
         db.Workspaces.Add(workspace);
         await db.SaveChangesAsync(cancellationToken);
         return workspace;
+    }
+
+    public async Task<ProjectNavigationDto> GetNavigationAsync(CancellationToken cancellationToken = default)
+    {
+        var projects = db.Projects.AsNoTracking();
+        var active = await projects.Where(project => !project.IsArchived)
+            .OrderBy(project => project.CreatedAt).ThenBy(project => project.Id)
+            .Select(project => new ProjectNavigationItem(project.Id, project.Name))
+            .ToListAsync(cancellationToken);
+        var archivedCount = await projects.CountAsync(project => project.IsArchived, cancellationToken);
+        return new ProjectNavigationDto(active, archivedCount);
     }
 
     public async Task<IReadOnlyList<ProjectSummaryDto>> ListAsync(
