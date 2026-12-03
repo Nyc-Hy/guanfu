@@ -55,7 +55,8 @@ public sealed record TaskSummaryDto(
     /// <summary>还没完成的前置任务数。大于 0 表示这任务现在动不了。</summary>
     int PendingDependencies = 0,
     /// <summary>描述（需求说明）。以前只进不出：能填、能搜到，但哪儿都不显示 —— 现在随任务一起带出来。</summary>
-    string? Description = null);
+    string? Description = null,
+    string? Branch = null);
 
 /// <summary>项目配置。跟概览分开：概览是给人看的汇总，配置是给人和 agent 改的字段集合。</summary>
 public sealed record ProjectConfigDto(

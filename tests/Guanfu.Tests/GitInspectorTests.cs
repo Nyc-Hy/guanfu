@@ -151,6 +151,28 @@ public class GitInspectorTests : IDisposable
     }
 
     [Fact]
+    public async Task 守卫读取指定工作树自己的分支且支持首次提交前的仓库()
+    {
+        var repo = NewRepo();
+        var git = new GitInspector();
+        RunGit(repo, "symbolic-ref", "HEAD", "refs/heads/first");
+        Assert.Equal("first", await git.GetCurrentBranchAsync(repo));
+
+        CommitFile(repo, "README.md", "init");
+        var linked = Path.Combine(_root, "linked");
+        RunGit(repo, "worktree", "add", "-b", "feature/linked", linked);
+        RunGit(repo, "tag", "feature/linked");
+        Assert.Equal("feature/linked", await git.GetCurrentBranchAsync(linked));
+        Assert.Equal("first", await git.GetCurrentBranchAsync(repo));
+        RunGit(linked, "checkout", "--detach");
+        Assert.Null(await git.GetCurrentBranchAsync(linked));
+        await Assert.ThrowsAsync<Guanfu.Domain.GuanfuException>(() => git.GetCurrentBranchAsync(_root));
+        var bare = Path.Combine(_root, "bare.git");
+        RunGit(_root, "init", "--bare", bare);
+        await Assert.ThrowsAsync<Guanfu.Domain.GuanfuException>(() => git.GetCurrentBranchAsync(bare));
+    }
+
+    [Fact]
     public async Task 分支与HEAD和git一致()
     {
         var repo = NewRepo();

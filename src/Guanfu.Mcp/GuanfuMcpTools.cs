@@ -164,7 +164,7 @@ public sealed class GuanfuMcpTools(
         "requirement(需求，默认) / bug(缺陷) / optimization(优化)，" +
         "编号按类型分开分配（REQ-001 / BUG-001 / OPT-001，各类型独立计数）。" +
         "key 不给就自动分配下一个。milestoneId 把任务挂到某个迭代版本（如「12月版本」）下。" +
-        "观复不碰代码，也不判断分支 —— 那是你自己仓库里的事。")]
+        "branch 可选。已绑定分支的任务进入开发、测试或评审时检查项目本地仓库的当前分支。")]
     public async Task<TaskSummaryDto> CreateTaskAsync(
         Guid? projectId = null,
         string? title = null,
@@ -173,7 +173,8 @@ public sealed class GuanfuMcpTools(
         Guid? milestoneId = null,
         string? type = null,
         string? key = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? branch = null)
     {
         if (string.IsNullOrWhiteSpace(title))
         {
@@ -191,7 +192,7 @@ public sealed class GuanfuMcpTools(
         var scope = await ResolveScopeAsync(projectId, cancellationToken);
 
         return await tasks.CreateAsync(
-            scope.ProjectId, title!, description, parentTaskId, milestoneId, parsedType, key, cancellationToken);
+            scope.ProjectId, title!, description, parentTaskId, milestoneId, parsedType, key, cancellationToken, branch);
     }
 
     [McpServerTool(Name = "guanfu_list_tasks")]
@@ -265,9 +266,9 @@ public sealed class GuanfuMcpTools(
 
     [McpServerTool(Name = "guanfu_update_task")]
     [Description(
-        "改一个任务的标题和 / 或描述（建完之后也能改）。taskId 和 taskKey 至少给一个；" +
+        "更新任务的标题、描述或绑定分支。taskId 和 taskKey 至少给一个；" +
         "taskKey 是编号（如 REQ-001），只在绑定了会话或传了 projectId 时可用。" +
-        "title / description 传了的才改：标题不能是空的；description 传空字符串表示清空。" +
+        "title / description 传了的才改：标题不能是空的；description 传空字符串表示清空。branch 设置本地守卫的分支，空字符串解除绑定。" +
         "改了会在流水里留一笔，内容没变则什么都不记。")]
     public async Task<TaskSummaryDto> UpdateTaskAsync(
         Guid? taskId = null,
@@ -277,11 +278,12 @@ public sealed class GuanfuMcpTools(
         Guid? projectId = null,
         [Description("谁改的。不传就按凭证 / 会话 / 请求头自动记；带 agent 凭证时以凭证为准")]
         string? actor = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? branch = null)
     {
-        if (title is null && description is null)
+        if (title is null && description is null && branch is null)
         {
-            throw new GuanfuException("title 和 description 至少要给一个。");
+            throw new GuanfuException("title、description、branch 至少要给一个。");
         }
 
         var id = await ResolveTaskIdAsync(taskId, taskKey, cancellationToken, projectId);
@@ -289,7 +291,7 @@ public sealed class GuanfuMcpTools(
         return await tasks.UpdateDetailsAsync(
             id, title, description,
             await ResolveActorAsync(actor, cancellationToken),
-            TaskEventSource.Agent, cancellationToken);
+            TaskEventSource.Agent, cancellationToken, branch);
     }
 
     [McpServerTool(Name = "guanfu_get_task")]
@@ -594,7 +596,7 @@ public sealed class GuanfuMcpTools(
     [Description(
         "推进任务状态。非法迁移不会被执行，会返回 ok=false 与当前允许的迁移列表，" +
         "请据此重试。合法流转: Draft→DocsReady→Planned→InDev→Testing→Review→Done，" +
-        "任意态可进 Blocked，Review 可打回 InDev。" +
+        "Review 可打回 InDev。任务绑定分支时，进入 InDev、Testing、Review 会实时核对项目仓库当前分支。" +
         "注意: Review→Done 还有一道评审门禁 —— 开过评审的任务必须当前轮七个维度全部通过才能结项。")]
     public async Task<StatusChangeResult> UpdateStatusAsync(
         Guid taskId,

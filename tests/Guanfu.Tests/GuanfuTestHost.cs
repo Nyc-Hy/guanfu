@@ -129,6 +129,9 @@ public sealed class GuanfuTestHost : IDisposable
         public Task<GitState> InspectAsync(string repoPath, CancellationToken cancellationToken = default) =>
             Task.FromResult(new GitState(Branch, HeadSha, false, 0, Error));
 
+        public Task<string?> GetCurrentBranchAsync(string repoPath, CancellationToken cancellationToken = default) =>
+            Task.FromResult<string?>(Branch);
+
         public Task<string?> GetHeadShaAsync(string repoPath, CancellationToken cancellationToken = default) =>
             Task.FromResult(HeadSha);
     }

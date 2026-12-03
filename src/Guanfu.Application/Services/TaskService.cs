@@ -15,7 +15,8 @@ public interface ITaskService
         Guid? milestoneId = null,
         TaskType type = TaskType.Requirement,
         string? key = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        string? branch = null);
 
     /// <summary>
     /// 列任务。
@@ -51,8 +52,8 @@ public interface ITaskService
     Task<TaskSummaryDto> SetTypeAsync(Guid id, TaskType type, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// 改任务的标题 / 描述（建完之后也能改）。两个都可选，传了的才改：
-    /// 标题不能被改成空的；描述传空表示清空。改了在流水里留一笔「改了什么」。
+    /// 修改任务标题、描述或绑定分支。仅更新传入的字段：
+    /// 标题不能为空；描述或分支传空表示清空。改了在流水里留一笔「改了什么」。
     /// <paramref name="actor"/> 记在流水上，留空时按当前调用方补（见 <c>ResolveActor</c>）。
     /// </summary>
     Task<TaskSummaryDto> UpdateDetailsAsync(
@@ -61,7 +62,8 @@ public interface ITaskService
         string? description = null,
         string? actor = null,
         TaskEventSource source = TaskEventSource.Human,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        string? branch = null);
 
 
     /// <summary>
@@ -265,7 +267,8 @@ public sealed class TaskService(
         Guid? milestoneId = null,
         TaskType type = TaskType.Requirement,
         string? key = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? branch = null)
     {
         if (string.IsNullOrWhiteSpace(title))
         {
@@ -319,6 +322,7 @@ public sealed class TaskService(
             }
         }
 
+        var boundBranch = NormalizeBranch(branch);
         var explicitKey = !string.IsNullOrWhiteSpace(key);
         TaskItem task;
 
@@ -335,6 +339,7 @@ public sealed class TaskService(
                 MilestoneId = milestoneId,
                 Type = type,
                 Key = resolvedKey,
+                BoundBranch = boundBranch,
                 Title = title.Trim(),
                 Description = description,
                 Status = TaskStatus.Draft,
@@ -357,7 +362,8 @@ public sealed class TaskService(
                 {
                     from = (string?)null,
                     to = TaskStatus.Draft.ToString(),
-                    key = task.Key
+                    key = task.Key,
+                    branch = task.BoundBranch
                 }),
                 CreatedAt = clock.UtcNow
             });
@@ -633,11 +639,12 @@ public sealed class TaskService(
         string? description = null,
         string? actor = null,
         TaskEventSource source = TaskEventSource.Human,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? branch = null)
     {
-        if (title is null && description is null)
+        if (title is null && description is null && branch is null)
         {
-            throw new GuanfuException("标题和描述至少要改一个。");
+            throw new GuanfuException("标题、描述和绑定分支至少要改一个。");
         }
 
         // 标题不能被改成空的；描述传空 = 清空（与项目配置「空字符串表示清空该字段」同一个口径）
@@ -661,13 +668,17 @@ public sealed class TaskService(
             throw new GuanfuException($"任务描述太长了（最多 {DescriptionMaxLength} 个字符）。");
         }
 
-        var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == id, cancellationToken)
+        var newBranch = NormalizeBranch(branch);
+        var task = await db.Tasks.VisibleTo(Scope).FirstOrDefaultAsync(t => t.Id == id, cancellationToken)
                    ?? throw new NotFoundException("任务", id);
 
         var titleChanged = newTitle is not null && newTitle != task.Title;
         var descriptionChanged = description is not null && newDescription != task.Description;
 
-        if (!titleChanged && !descriptionChanged)
+        var oldBranch = task.BoundBranch;
+        var branchChanged = branch is not null && newBranch != oldBranch;
+
+        if (!titleChanged && !descriptionChanged && !branchChanged)
         {
             // 内容没变就别留一笔 —— 流水里全是「改了一模一样的」没人看得下去（产物修订同一个道理）
             return await SummaryWithPendingAsync(task, cancellationToken);
@@ -698,6 +709,12 @@ public sealed class TaskService(
             notes.Add(task.Description is null ? "描述清空了" : "描述改了");
         }
 
+        if (branchChanged)
+        {
+            task.BoundBranch = newBranch;
+            notes.Add(newBranch is null ? $"解除分支「{oldBranch}」的绑定" : $"绑定分支「{newBranch}」");
+        }
+
         db.StatusEvents.Add(new StatusEvent
         {
             TaskId = task.Id,
@@ -713,7 +730,10 @@ public sealed class TaskService(
                 titleChanged,
                 titleFrom = titleChanged ? oldTitle : null,
                 titleTo = titleChanged ? task.Title : null,
-                descriptionChanged
+                descriptionChanged,
+                branchChanged,
+                branchFrom = branchChanged ? oldBranch : null,
+                branchTo = branchChanged ? newBranch : null
             }),
             CreatedAt = clock.UtcNow
         });
@@ -745,6 +765,11 @@ public sealed class TaskService(
         if (to == TaskStatus.InDev)
         {
             await EnsureDependenciesSatisfiedAsync(id, cancellationToken);
+        }
+
+        if (to is TaskStatus.InDev or TaskStatus.Testing or TaskStatus.Review)
+        {
+            await EnsureBoundBranchAsync(id, to, cancellationToken);
         }
 
         // 验收门禁：里程碑签过字之后，里面的活不能悄悄回退 ——
@@ -1894,6 +1919,48 @@ public sealed class TaskService(
         return null;
     }
 
+    private static string? NormalizeBranch(string? branch)
+    {
+        if (string.IsNullOrWhiteSpace(branch)) return null;
+        var name = branch.Trim();
+        if (name.Any(char.IsControl) || name.Length > 1024)
+            throw new GuanfuException("分支名不能含控制字符，长度最多 1024 个字符。");
+        return name;
+    }
+
+    private async Task EnsureBoundBranchAsync(Guid taskId, TaskStatus target, CancellationToken ct)
+    {
+        // 在流转的写事务里读最新绑定，避免沿用长会话中跟踪的旧任务。
+        var binding = await db.Tasks.AsNoTracking().Where(t => t.Id == taskId && t.BoundBranch != null)
+            .Select(t => new { t.BoundBranch, t.Project!.RepoPath, t.Project.RepoRoot }).SingleOrDefaultAsync(ct);
+        if (binding is null) return;
+
+        var expected = binding.BoundBranch;
+        var prefix = $"无法进入「{UiText.Status(target)}」，任务绑定分支「{expected}」。";
+        if (string.IsNullOrWhiteSpace(binding.RepoPath) || string.IsNullOrWhiteSpace(binding.RepoRoot))
+            throw new GuanfuException(prefix + "请先在项目设置中绑定本地仓库。");
+
+        var directory = PathBoundary.ResolveRealPath(binding.RepoPath);
+        if (!PathBoundary.IsSameOrInside(binding.RepoRoot, directory))
+            throw new GuanfuException(prefix + "仓库目录已移出项目绑定范围，请检查项目设置。");
+
+        string? actual;
+        try
+        {
+            actual = await git.GetCurrentBranchAsync(directory, ct);
+        }
+        catch (GuanfuException ex)
+        {
+            throw new GuanfuException(prefix + ex.Message, ex);
+        }
+
+        if (!string.Equals(actual, expected, StringComparison.Ordinal))
+        {
+            var current = actual is null ? "仓库当前处于游离 HEAD" : $"仓库当前分支为「{actual}」";
+            throw new GuanfuException($"{prefix}{current}，请切回「{expected}」后重试。");
+        }
+    }
+
     /// <summary>
     /// 前置任务都做完了吗？没做完就拒。
     ///
@@ -2102,7 +2169,8 @@ public sealed class TaskService(
             task.DueAt,
             task.Weight,
             pendingDependencies,
-            task.Description);
+            task.Description,
+            task.BoundBranch);
     }
 
     internal static StatusEventDto ToEventDto(StatusEvent e) => new(

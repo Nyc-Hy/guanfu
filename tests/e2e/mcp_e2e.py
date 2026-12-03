@@ -159,7 +159,7 @@ def make_temp_repo(branch: str) -> str | None:
         with open(os.path.join(repo, "README.md"), "w", encoding="utf-8") as handle:
             handle.write("# e2e\n")
         git("add", ".")
-        git("-c", "user.email=e2e@example.com", "-c", "user.name=e2e", "commit", "-m", "init")
+        git("-c", "user.email=e2e@example.com", "-c", "user.name=e2e", "-c", "commit.gpgsign=false", "commit", "-m", "init")
         return repo
     except Exception:
         shutil.rmtree(repo, ignore_errors=True)
@@ -194,6 +194,49 @@ def new_project(rest: str, suffix: str) -> tuple[str, str]:
         rest, "POST", f"/api/projects/{project['id']}/milestones", {"name": "12月版本"}
     )
     return project["id"], milestone["id"]
+
+
+def check_local_branch_guard(rest: str, mcp: Mcp):
+    expected = "feature/登录"
+    other = "guard-other"
+    repo = make_temp_repo(expected)
+    if repo is None:
+        raise RuntimeError("无法创建分支守卫验收用的本地 Git 仓库")
+    try:
+        project = rest_json(rest, "POST", "/api/projects", {"name": "分支守卫", "repoPath": repo})
+        task = mcp.call("guanfu_create_task", {"projectId": project["id"], "title": "切分支验收", "branch": expected})
+        task_id = task["id"]
+        expect(task.get("branch") == expected, "MCP 建任务可绑定中文分支")
+
+        def move(status):
+            return mcp.call("guanfu_update_status", {"taskId": task_id, "status": status})
+
+        def checkout(*args):
+            subprocess.run(["git", "checkout", "--quiet", *args], cwd=repo, check=True)
+
+        checkout("-b", other)
+        for status in ("DocsReady", "Planned"):
+            expect(move(status).get("ok"), f"分支不符仍能准备任务到 {status}")
+        for target, previous in (("InDev", "Planned"), ("Testing", "InDev"), ("Review", "Testing")):
+            checkout(other)
+            blocked = move(target)
+            message = blocked.get("error") or ""
+            actual = rest_json(rest, "GET", f"/api/tasks/{task_id}")
+            expect(not blocked.get("ok") and expected in message and other in message
+                   and actual["status"] == previous, f"{target} 拒绝错分支并提示两支名称，保留原状态")
+            checkout(expected)
+            expect(move(target).get("ok"), f"切回绑定分支后立即放行 {target}")
+
+        checkout("--detach")
+        blocked = move("InDev")
+        expect(not blocked.get("ok") and "游离 HEAD" in (blocked.get("error") or ""), "游离 HEAD 时打回开发也受守卫")
+        cleared = rest_json(rest, "PATCH", f"/api/tasks/{task_id}", {"branch": ""})
+        expect(not cleared.get("branch") and move("InDev").get("ok"), "REST 解除绑定后正常流转")
+        updated = mcp.call("guanfu_update_task", {"taskId": task_id, "branch": other})
+        checkout(other)
+        expect(updated.get("branch") == other and move("Testing").get("ok"), "MCP 可重新绑定本地分支")
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
 
 
 def main() -> int:
@@ -985,6 +1028,9 @@ def main() -> int:
     report = mcp.call("guanfu_export_review", {"taskId": recheck_id, "format": "json"})
     expect(all(i.get("sourceRound") == first["round"] for i in json.loads(report["content"])["reportFindings"]),
         "MCP 导出保留跨轮来源")
+
+    section("本地分支守卫")
+    check_local_branch_guard(rest, mcp)
 
     section("结果")
     if FAILURES:

@@ -25,6 +25,9 @@ public interface IGitInspector
     /// </summary>
     Task<GitState> InspectAsync(string repoPath, CancellationToken cancellationToken = default);
 
+    /// <summary>实时读取当前分支。游离 HEAD 返回 null，读取失败抛出业务错误。</summary>
+    Task<string?> GetCurrentBranchAsync(string repoPath, CancellationToken cancellationToken = default);
+
     /// <summary>当前 HEAD 的 commit sha。读不到返回 null。</summary>
     Task<string?> GetHeadShaAsync(string repoPath, CancellationToken cancellationToken = default);
 }

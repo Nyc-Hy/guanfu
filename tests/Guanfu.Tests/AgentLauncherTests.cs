@@ -180,6 +180,9 @@ public class AgentLauncherTests : IDisposable
         public Task<GitState> InspectAsync(string repoPath, CancellationToken cancellationToken = default) =>
             Task.FromResult(new GitState(null, null, false, 0, "测试环境无 git"));
 
+        public Task<string?> GetCurrentBranchAsync(string repoPath, CancellationToken cancellationToken = default) =>
+            Task.FromResult<string?>(null);
+
         public Task<string?> GetHeadShaAsync(string repoPath, CancellationToken cancellationToken = default) =>
             Task.FromResult<string?>(null);
     }
