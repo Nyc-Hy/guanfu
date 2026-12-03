@@ -36,7 +36,10 @@ public interface IApprovalService
         /// 最多取多少条（最新的优先）。不设上限的话，审批页会把历史全拉进浏览器 ——
         /// 用得越久越卡。参数放在 CancellationToken 之后，是为了不破坏现有位置参数调用。
         /// </summary>
-        int limit = 500);
+        int limit = 500,
+        string? toolName = null,
+        string? keyword = null,
+        bool includePending = true);
 
     /// <summary>
     /// 待审批有几条（按身份过滤）。只要个数的时候用它，别拉列表回来数 ——
@@ -281,7 +284,10 @@ public sealed class ApprovalService(
         ApprovalStatus? status = null,
         Guid? projectId = null,
         CancellationToken cancellationToken = default,
-        int limit = 500)
+        int limit = 500,
+        string? toolName = null,
+        string? keyword = null,
+        bool includePending = true)
     {
         // 先把过期的待审落库 —— 不然「待审」列表里全是早就过期的单子，
         // 人还能点「批准」，而闸门只认状态不认过期时间。
@@ -297,10 +303,29 @@ public sealed class ApprovalService(
         {
             query = query.Where(a => a.Status == status.Value);
         }
+        else if (!includePending)
+        {
+            query = query.Where(a => a.Status != ApprovalStatus.Pending);
+        }
 
         if (projectId is not null)
         {
             query = query.Where(a => a.ProjectId == projectId);
+        }
+
+        if (!string.IsNullOrWhiteSpace(toolName))
+        {
+            query = query.Where(a => a.ToolName == toolName);
+        }
+
+        if (!string.IsNullOrWhiteSpace(keyword))
+        {
+            var term = keyword.Trim().ToLowerInvariant();
+            query = query.Where(a => a.Summary.ToLower().Contains(term) ||
+                (a.RequestedBy != null && a.RequestedBy.ToLower().Contains(term)) ||
+                (a.Project != null && a.Project.Name.ToLower().Contains(term)) ||
+                (a.Task != null && (a.Task.Title.ToLower().Contains(term) ||
+                    (a.Task.Key != null && a.Task.Key.ToLower().Contains(term)))));
         }
 
         var approvals = await query
@@ -309,6 +334,7 @@ public sealed class ApprovalService(
             .Include(a => a.Task)
             .Include(a => a.Project)
             .OrderByDescending(a => a.CreatedAt)
+            .ThenByDescending(a => a.Id)
             .Take(Math.Clamp(limit, 1, 2000))
             .ToListAsync(cancellationToken);
 

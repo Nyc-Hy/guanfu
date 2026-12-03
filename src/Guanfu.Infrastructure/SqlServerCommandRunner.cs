@@ -60,11 +60,19 @@ public interface ISqlCommandRunner
         CancellationToken cancellationToken = default);
 }
 
-public sealed class SqlServerCommandRunner(ISecretProtector protector) : ISqlCommandRunner
+public sealed class SqlServerCommandRunner(ISecretProtector protector) : ISqlCommandRunner, IDbConnectionProbe
 {
     private readonly ISecretProtector _protector = protector;
 
     public SqlStatementAnalysis Analyze(string sql) => SqlStatementClassifier.Classify(sql);
+
+    public async Task ProbeAsync(DbConnectionConfig config, CancellationToken cancellationToken = default)
+    {
+        await using var connection = new SqlConnection(BuildConnectionString(config));
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand("SELECT 1", connection) { CommandTimeout = 15 };
+        await command.ExecuteScalarAsync(cancellationToken);
+    }
 
     public async Task<SqlQueryResult> QueryAsync(
         DbConnectionConfig config,

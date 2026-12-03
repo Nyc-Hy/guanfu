@@ -586,7 +586,15 @@ public sealed record DbCallRecordDto(
     Guid? ApprovalId,
     string? CallerId,
     long DurationMs,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    bool HasQueryResult = false,
+    bool SqlTruncated = false,
+    bool TargetTablesTruncated = false);
+
+public sealed record DbQuerySnapshot(
+    IReadOnlyList<string> Columns,
+    IReadOnlyList<IReadOnlyList<string?>> Rows,
+    bool Truncated);
 
 /// <summary>搜索命中的数据库调用。</summary>
 public sealed record DbCallHitDto(

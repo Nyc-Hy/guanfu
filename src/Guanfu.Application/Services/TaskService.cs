@@ -140,7 +140,8 @@ public interface ITaskService
         string? branch = null,
         string? author = null,
         DateTimeOffset? occurredAt = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        TaskEventSource source = TaskEventSource.Agent);
 
     /// <summary>回写测试结果。<paramref name="occurredAt"/> 同上：实际发生时间（补报用）。</summary>
     Task<TestResultDto> ReportTestResultAsync(
@@ -1308,7 +1309,8 @@ public sealed class TaskService(
         string? branch = null,
         string? author = null,
         DateTimeOffset? occurredAt = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        TaskEventSource source = TaskEventSource.Agent)
     {
         author = ResolveActor(author);
         var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == id, cancellationToken)
@@ -1341,7 +1343,7 @@ public sealed class TaskService(
             // 这不是状态迁移 —— from/to 留空
             FromStatus = null,
             ToStatus = null,
-            Source = TaskEventSource.Agent,
+            Source = source,
             Actor = author,
             Note = $"回写产物 [{artifact.Title}]",
             EventType = TaskEventTypes.ArtifactAdded,

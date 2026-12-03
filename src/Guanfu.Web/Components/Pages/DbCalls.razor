@@ -3,6 +3,7 @@
 @inject IDbCallService Calls
 @inject IProjectService Projects
 @inject IDbConnectionService Connections
+@inject IServiceScopeFactory ScopeFactory
 
 <PageTitle>SQL 执行记录 · 观复</PageTitle>
 
@@ -69,7 +70,7 @@ else if (Rows.Count == 0)
 else
 {
     <div class="wb-table-scroll">
-        <table class="wb-table">
+        <table class="wb-table wb-table-wide">
             <thead>
             <tr>
                 <th>时间</th>
@@ -79,7 +80,7 @@ else
                 <th>SQL</th>
                 <th>读写与结果</th>
                 <th>目标表</th>
-                <th>影响行数</th>
+                <th>行数</th>
                 <th>调用方与审批</th>
                 <th>耗时</th>
             </tr>
@@ -87,7 +88,7 @@ else
             <tbody>
             @foreach (var row in Rows)
             {
-                <tr>
+                <tr @key="row.Id">
                     <td class="wb-muted">@row.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</td>
                     <td>
                         <a class="wb-link-title" href="/projects/@row.ProjectId">@(string.IsNullOrWhiteSpace(row.ProjectName) ? "未命名项目" : row.ProjectName)</a>
@@ -118,42 +119,40 @@ else
                             <span class="wb-muted">—</span>
                         }
                     </td>
-                    <td>
+                    <td class="wb-db-sql-cell">
                         @if (string.IsNullOrWhiteSpace(row.Sql))
                         {
                             <span class="wb-muted">—</span>
                         }
                         else
                         {
-                            <pre class="wb-sql">@ShortSql(row.Sql)</pre>
-                            @if (row.Sql.Length > SqlPreviewLength)
-                            {
-                                <details>
-                                    <summary class="wb-muted">查看全文</summary>
-                                    <pre class="wb-sql">@row.Sql</pre>
-                                </details>
-                            }
+                            <code class="wb-cell-preview">@ShortSql(row.Sql)</code>
+                            <button type="button" class="wb-btn wb-btn-link" @onclick='() => OpenDetailsAsync(row, "sql")'>查看 SQL</button>
                         }
                     </td>
                     <td>
                         <span class="wb-tag @KindClass(row.Kind)">@KindLabel(row.Kind)</span>
                         <span class="wb-tag @OutcomeClass(row.Outcome)">@OutcomeLabel(row.Outcome)</span>
                     </td>
-                    <td>
+                    <td class="wb-db-tables-cell">
                         @if (row.TargetTables.Count == 0)
                         {
                             <span class="wb-muted">—</span>
                         }
                         else
                         {
-                            @foreach (var table in row.TargetTables)
-                            {
-                                <span class="wb-chip">@table</span>
-                            }
+                            <span class="wb-cell-preview">@string.Join("、", row.TargetTables.Take(2))</span>
+                            <button type="button" class="wb-btn wb-btn-link" @onclick='() => OpenDetailsAsync(row, "tables")'>
+                                @(row.TargetTables.Count) 张表@(row.TargetTablesTruncated ? "+" : "")
+                            </button>
                         }
                     </td>
                     <td>
-                        @if (row.RowsAffected is null)
+                        @if (row.HasQueryResult)
+                        {
+                            <button type="button" class="wb-btn wb-btn-link" @onclick='() => OpenDetailsAsync(row, "results")'>查看 @row.RowsAffected 行结果</button>
+                        }
+                        else if (row.RowsAffected is null)
                         {
                             <span class="wb-muted">—</span>
                         }
@@ -199,14 +198,96 @@ else
     </div>
 }
 
+@if (SelectedRow is { } selected)
+{
+    <WorkbenchDialog Title="SQL 执行详情" OnClose="CloseDetails" @key="selected.Id">
+        <p class="wb-muted">@selected.ProjectName · @ServerText(selected) · @selected.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</p>
+        <div class="wb-tabs" aria-label="执行详情">
+            <button type="button" class="wb-tab @(DetailsTab == "sql" ? "wb-tab-active" : "")" @onclick='() => SelectDetailAsync("sql")'>SQL</button>
+            <button type="button" class="wb-tab @(DetailsTab == "tables" ? "wb-tab-active" : "")" @onclick='() => SelectDetailAsync("tables")'>目标表</button>
+            @if (selected.ToolName == "db_query")
+            {
+                <button type="button" class="wb-tab @(DetailsTab == "results" ? "wb-tab-active" : "")" @onclick='() => SelectDetailAsync("results")'>查询结果</button>
+            }
+        </div>
+        @if (DetailsTab == "sql")
+        {
+            @if (selected.SqlTruncated)
+            {
+                <p class="wb-muted">此记录的 SQL 已达到存储上限，以下为已保存部分。</p>
+            }
+            <pre class="wb-sql">@(selected.Sql ?? "没有 SQL 原文。")</pre>
+        }
+        else if (DetailsTab == "tables")
+        {
+            @if (selected.TargetTablesTruncated)
+            {
+                <p class="wb-muted">此记录只保存了部分目标表。</p>
+            }
+            @if (selected.TargetTables.Count == 0)
+            {
+                <p class="wb-muted">没有记录目标表。</p>
+            }
+            else
+            {
+                <ul class="wb-detail-list">
+                    @foreach (var table in selected.TargetTables)
+                    {
+                        <li><code>@table</code></li>
+                    }
+                </ul>
+            }
+        }
+        else
+        {
+            <ErrorNotice Error="ResultError" />
+            @if (LoadingResult)
+            {
+                <p role="status">正在加载查询结果…</p>
+            }
+            else if (Result is { } result)
+            {
+                <p class="wb-muted">已保存 @result.Rows.Count 行，调用返回 @selected.RowsAffected 行。@(result.Truncated ? "结果快照有截断。" : "")</p>
+                @if (result.Columns.Count > 0)
+                {
+                    <div class="wb-table-scroll">
+                        <table class="wb-table wb-query-result">
+                            <thead><tr>
+                                @foreach (var column in result.Columns)
+                                {
+                                    <th>@column</th>
+                                }
+                            </tr></thead>
+                            <tbody>
+                                @foreach (var row in result.Rows)
+                                {
+                                    <tr>
+                                        @foreach (var value in row)
+                                        {
+                                            <td>@if (value is null) { <span class="wb-muted">NULL</span> } else { @value }</td>
+                                        }
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            }
+            else if (ResultError is null)
+            {
+                <p class="wb-muted">这条记录没有保存查询结果。</p>
+            }
+        }
+    </WorkbenchDialog>
+}
+
 @code {
     private const int PageSize = 50;
 
     // 注入的 IDbCallService 属性叫 Calls 而不是 DbCalls ——
     // 页面类本身就叫 DbCalls，同名成员编译不过（CS0542）。
 
-    /// <summary>表格里 SQL 预览的长度；超出的部分折叠在「查看全文」里。</summary>
-    private const int SqlPreviewLength = 120;
+    private const int SqlPreviewLength = 100;
 
     private sealed record ConnectionOption(Guid Id, Guid ProjectId, string Name, string Server, string Database);
 
@@ -237,6 +318,64 @@ else
     private bool Loading { get; set; } = true;
     private bool _reloading;
     private PageError? LoadError { get; set; }
+    private DbCallRecordDto? SelectedRow { get; set; }
+    private string DetailsTab { get; set; } = "sql";
+    private DbQuerySnapshot? Result { get; set; }
+    private bool LoadingResult { get; set; }
+    private PageError? ResultError { get; set; }
+    private int _detailVersion;
+
+    private async Task OpenDetailsAsync(DbCallRecordDto row, string tab)
+    {
+        CloseDetails();
+        SelectedRow = row;
+        await SelectDetailAsync(tab);
+    }
+
+    private void CloseDetails()
+    {
+        _detailVersion++;
+        SelectedRow = null;
+        Result = null;
+        LoadingResult = false;
+        ResultError = null;
+    }
+
+    private async Task SelectDetailAsync(string tab)
+    {
+        DetailsTab = tab;
+        if (tab != "results" || SelectedRow is not { HasQueryResult: true } row || Result is not null || LoadingResult)
+        {
+            return;
+        }
+
+        var version = _detailVersion;
+        LoadingResult = true;
+        ResultError = null;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var result = await scope.ServiceProvider.GetRequiredService<IDbCallService>().GetQueryResultAsync(row.Id);
+            if (version == _detailVersion)
+            {
+                Result = result;
+            }
+        }
+        catch (Exception ex)
+        {
+            if (version == _detailVersion)
+            {
+                ResultError = PageError.From(ex, "加载查询结果");
+            }
+        }
+        finally
+        {
+            if (version == _detailVersion)
+            {
+                LoadingResult = false;
+            }
+        }
+    }
 
     /// <summary>选了项目就只看这个项目的连接；没选就全列。</summary>
     private IEnumerable<ConnectionOption> VisibleConnections =>
@@ -407,10 +546,10 @@ else
     /// <summary>SQL 预览：压掉空白再截断，免得一行撑爆表格。</summary>
     private static string ShortSql(string sql)
     {
-        var collapsed = string.Join(' ', sql.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-        return collapsed.Length <= SqlPreviewLength
-            ? collapsed
-            : string.Concat(collapsed.AsSpan(0, SqlPreviewLength - 1), "…");
+        var preview = sql.AsSpan().TrimStart();
+        return preview.Length <= SqlPreviewLength
+            ? preview.ToString()
+            : string.Concat(preview[..SqlPreviewLength], "…");
     }
 
     /// <summary>起始日期（本地）→ UTC 区间起点。</summary>

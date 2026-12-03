@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Text.Json;
 using ModelContextProtocol.Server;
 using Guanfu.Application;
+using Guanfu.Application.Contracts;
 using Guanfu.Application.Services;
 using Guanfu.Domain;
 using Guanfu.Infrastructure;
@@ -94,7 +95,7 @@ public sealed class DatabaseMcpTools(
 
     [McpServerTool(Name = "db_query")]
     [Description(
-        "只读查询项目配置的 SQL Server 数据库。默认放行（只记审计日志），返回列名与行数据。" +
+        "只读查询项目配置的 SQL Server 数据库。返回列名与行数据，执行记录保留有上限的查询结果快照。" +
         "只放行能确认为只读的语句（SELECT / WITH…SELECT 等）；" +
         "写操作或认不出来的语句会被拒，请改用 db_execute（会走人工审批）。" +
         "已绑定会话时不用传 projectId。")]
@@ -198,7 +199,7 @@ public sealed class DatabaseMcpTools(
                 Outcome: "success",
                 ResultSummary: $"{result.Rows.Count} 行",
                 RowsAffected: null,
-                DurationMs: duration), cancellationToken);
+                DurationMs: duration), CancellationToken.None);
 
             await RecordDbCallAsync(
                 "db_query", scope, null, config, sql,
@@ -208,7 +209,7 @@ public sealed class DatabaseMcpTools(
                 outcome: "success",
                 approvalId: null,
                 callerId: callerId ?? scope.AgentId,
-                started, cancellationToken);
+                started, CancellationToken.None, new DbQuerySnapshot(result.Columns, result.Rows, result.Truncated));
 
             return new DbQueryToolResult(
                 true, result.Columns, result.Rows, result.Truncated, result.RowLimit, duration);
@@ -837,7 +838,8 @@ public sealed class DatabaseMcpTools(
         Guid? approvalId,
         string? callerId,
         DateTimeOffset started,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        DbQuerySnapshot? queryResult = null)
     {
         if (dbCalls is null || scope is null)
         {
@@ -862,7 +864,8 @@ public sealed class DatabaseMcpTools(
                 Outcome: outcome,
                 ApprovalId: approvalId,
                 CallerId: callerId,
-                DurationMs: (long)(clock.UtcNow - started).TotalMilliseconds), cancellationToken);
+                DurationMs: (long)(clock.UtcNow - started).TotalMilliseconds,
+                QueryResult: queryResult), cancellationToken);
         }
         catch (Exception)
         {

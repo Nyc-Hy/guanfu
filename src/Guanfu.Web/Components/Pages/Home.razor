@@ -27,14 +27,20 @@
 else
 {
     <div class="wb-tabs">
-        <button class="wb-tab @(ActiveTab == "now" ? "wb-tab-active" : "")" @onclick="GoNow">
-            现在
+        <button class="wb-tab @(ActiveTab == "now" ? "wb-tab-active" : "")" @onclick='() => GoTab("now")'>
+            进行中
         </button>
-        <button class="wb-tab @(ActiveTab == "spec" ? "wb-tab-active" : "")" @onclick="GoSpec">
-            规约
+        <button class="wb-tab @(ActiveTab == "pending" ? "wb-tab-active" : "")" @onclick='() => GoTab("pending")'>
+            待处理
         </button>
-        <button class="wb-tab @(ActiveTab == "projects" ? "wb-tab-active" : "")" @onclick="GoProjects">
+        <button class="wb-tab @(ActiveTab == "activity" ? "wb-tab-active" : "")" @onclick='() => GoTab("activity")'>
+            最近活动
+        </button>
+        <button class="wb-tab @(ActiveTab == "projects" ? "wb-tab-active" : "")" @onclick='() => GoTab("projects")'>
             项目
+        </button>
+        <button class="wb-tab @(ActiveTab == "spec" ? "wb-tab-active" : "")" @onclick='() => GoTab("spec")'>
+            规约
         </button>
     </div>
 
@@ -108,9 +114,9 @@ else
         }
     </section>
     }
-    else if (ActiveTab == "now")
+    else if (ActiveTab is "now" or "pending" or "activity")
     {
-        @if (Data is null || Data.Projects.Count == 0)
+        @if (ActiveTab == "now" && (Data is null || Data.Projects.Count == 0))
         {
             @* 一个项目都没有的时候，三块空面板全是噪声 —— 直接给上手路标（跟上手页是同一套四步） *@
             <div class="wb-panel wb-onboard">
@@ -138,12 +144,9 @@ else
                 <p class="wb-hint">哪一步做完了会自动判断，<a href="/start">上手页</a>里一步一步带着做。</p>
             </div>
         }
-        else
+        else if (Data is not null && ActiveTab == "pending")
         {
-            <!-- ① 要你处理的 -->
-            @* 三块里有两块经常是空的。空的用虚线浅底矮一截，
-               别跟有内容的那块一样高 —— 一屏全是空框最劝退。 *@
-            @if (Data!.PendingApprovals.Count == 0)
+            @if (Data.PendingApprovals.Count == 0)
             {
                 <div class="wb-panel wb-panel-quiet">
                     <h3>要你处理的</h3>
@@ -202,8 +205,9 @@ else
                 </section>
             }
 
-            @* ①.5「我负责的」—— 人打开观复最先要看的：哪些活归我、哪些还没人认领。
-               这一块本身是团队的（只在登录成成员之后才有内容）；单人形态下没做完的活在「正在发生的」里。 *@
+        }
+        else if (Data is not null && ActiveTab == "now")
+        {
             @if (Data.MyTasks.Count > 0)
             {
                 <section class="wb-panel">
@@ -234,7 +238,6 @@ else
                 </section>
             }
 
-            <!-- ② 正在发生的 -->
             @if (Data.ActiveTasks.Count == 0 && Data.ActiveSessions.Count == 0)
             {
                 <div class="wb-panel wb-panel-quiet">
@@ -299,7 +302,9 @@ else
                 </div>
             }
 
-            <!-- ③ 最近产出 -->
+        }
+        else if (Data is not null && ActiveTab == "activity")
+        {
             @if (Activity.Count == 0)
             {
                 <div class="wb-panel wb-panel-quiet">
@@ -537,6 +542,8 @@ else
     {
         "projects" => "projects",
         "spec" => "spec",
+        "pending" => "pending",
+        "activity" => "activity",
         _ => "now"
     };
 
@@ -615,12 +622,6 @@ else
     }
 
     private void GoTab(string tab) => Nav.NavigateTo($"/?tab={tab}");
-
-    private void GoNow() => GoTab("now");
-
-    private void GoProjects() => GoTab("projects");
-
-    private void GoSpec() => GoTab("spec");
 
     private ProjectMetricsDto? MetricsFor(Guid projectId) =>
         Metrics.FirstOrDefault(m => m.ProjectId == projectId);

@@ -69,9 +69,10 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton<IDeliveryPackageStore, FileDeliveryPackageStore>();
         services.AddSingleton<IGitInspector, GitInspector>();
         services.AddSingleton<ISecretProtector, AesSecretProtector>();
-        services.AddScoped<ISqlCommandRunner, SqlServerCommandRunner>();
+        services.AddScoped<SqlServerCommandRunner>();
+        services.AddScoped<ISqlCommandRunner>(provider => provider.GetRequiredService<SqlServerCommandRunner>());
+        services.AddScoped<IDbConnectionProbe>(provider => provider.GetRequiredService<SqlServerCommandRunner>());
         services.AddScoped<IAgentLauncher, AgentLauncher>();
-        services.AddSingleton<IPluginProcess, LocalPluginProcess>();
         services.AddScoped<IWorkspaceArchiver, WorkspaceArchiver>();
         services.AddScoped<IAuditChainArchiveService, AuditChainArchiver>();
 
