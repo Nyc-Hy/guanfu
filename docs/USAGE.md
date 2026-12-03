@@ -572,6 +572,8 @@ AI 写的脚本能跑，但不一定合乎生产口径 —— **人改是常态*
 
 ## 11. 接 agent（MCP）
 
+项目自己的工具可以通过[项目插件](PROJECT_PLUGINS.md)接入。人在任务「属性」里运行，agent 通过 MCP 发现并调用项目已启用的工具。
+
 端点为 `http://127.0.0.1:5177/mcp`（Streamable HTTP）。工具使用下划线命名，当前目录见页面「MCP 工具」或协议 `tools/list`。
 **只支持走 HTTP 的客户端**（Claude Code / Codex / Cursor / ZCode / 其它）。
 只支持 stdio 的客户端不在支持范围内 —— 以前的 stdio 桥接（`guanfu mcp`）随命令行一起在 2026-11-29 移除。

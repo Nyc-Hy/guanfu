@@ -12,6 +12,7 @@ public sealed class GuanfuDbContext(DbContextOptions<GuanfuDbContext> options) :
 
     public DbSet<Workspace> Workspaces => Set<Workspace>();
     public DbSet<Project> Projects => Set<Project>();
+    public DbSet<ProjectPlugin> ProjectPlugins => Set<ProjectPlugin>();
     public DbSet<TaskItem> Tasks => Set<TaskItem>();
     public DbSet<StatusEvent> StatusEvents => Set<StatusEvent>();
     public DbSet<Document> Documents => Set<Document>();
@@ -93,7 +94,15 @@ public sealed class GuanfuDbContext(DbContextOptions<GuanfuDbContext> options) :
     }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
-    {        modelBuilder.Entity<Workspace>(e =>
+    {
+        modelBuilder.Entity<ProjectPlugin>(e =>
+        {
+            e.ToTable("project_plugins");
+            e.HasKey(x => new { x.ProjectId, x.PluginId });
+            e.HasOne<Project>().WithMany().HasForeignKey(x => x.ProjectId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<Workspace>(e =>
         {
             e.ToTable("workspaces");
             e.HasKey(x => x.Id);

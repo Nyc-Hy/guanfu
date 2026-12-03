@@ -71,6 +71,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton<ISecretProtector, AesSecretProtector>();
         services.AddScoped<ISqlCommandRunner, SqlServerCommandRunner>();
         services.AddScoped<IAgentLauncher, AgentLauncher>();
+        services.AddSingleton<IPluginProcess, LocalPluginProcess>();
         services.AddScoped<IWorkspaceArchiver, WorkspaceArchiver>();
         services.AddScoped<IAuditChainArchiveService, AuditChainArchiver>();
 

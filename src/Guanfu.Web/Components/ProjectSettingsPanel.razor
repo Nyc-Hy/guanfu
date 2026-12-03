@@ -133,6 +133,8 @@ else
         <label><input type="checkbox" @bind="ReverseRollback" /> 回滚按反向顺序执行</label>
     </section>
 
+    <ProjectPluginsPanel ProjectId="ProjectId" RequireHuman="RequireHuman" />
+
     @* 归档放在最下面、默认收起：它是「收走」的动作，不该跟「保存」挨在一起被误点 *@
     <section class="wb-panel">
         <div class="wb-card-head">

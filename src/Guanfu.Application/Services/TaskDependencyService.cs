@@ -386,6 +386,7 @@ public static class TaskEventTypes
     public const string SpecVerdictClaimed = "review.spec_claimed";
     public const string AgentLaunched = "agent.launched";
     public const string AgentExited = "agent.exited";
+    public const string PluginRun = "plugin.run";
     public const string MilestoneAssigned = "milestone.assigned";
     public const string TypeChanged = "task.type_changed";
     public const string BranchBound = "task.branch_bound";

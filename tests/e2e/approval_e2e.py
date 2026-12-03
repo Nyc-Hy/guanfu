@@ -121,6 +121,16 @@ def main() -> int:
     project_id = rest_json(rest, "POST", "/api/projects", {"name": f"审批门禁 e2e {suffix}"})["id"]
     other_project_id = rest_json(rest, "POST", "/api/projects", {"name": f"别的项目 {suffix}"})["id"]
 
+    section("项目插件须由人启用")
+    task_id = rest_json(rest, "POST", f"/api/projects/{project_id}/tasks", {"title": "插件启用门禁"})["id"]
+    denied = mcp.call("guanfu_run_plugin_tool", {
+        "taskId": task_id, "pluginId": "release-check", "toolId": "check",
+    })
+    expect(denied.get("ok") is False and "启用授权" in denied.get("error", ""),
+           "从 MCP 调用未启用插件被拒")
+    listed = mcp.call("guanfu_list_plugin_tools", {"projectId": project_id})
+    expect(listed.get("ok") is True and listed.get("tools") == [], "项目工具清单只包含已启用工具")
+
     with socket.socket() as database:
         database.bind(("127.0.0.1", 0))
         database.listen()

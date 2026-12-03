@@ -12,6 +12,7 @@ public interface IAppDbContext
 {
     DbSet<Workspace> Workspaces { get; }
     DbSet<Project> Projects { get; }
+    DbSet<ProjectPlugin> ProjectPlugins { get; }
     DbSet<TaskItem> Tasks { get; }
     DbSet<StatusEvent> StatusEvents { get; }
     DbSet<Document> Documents { get; }
