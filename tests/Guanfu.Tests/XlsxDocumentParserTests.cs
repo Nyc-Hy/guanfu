@@ -105,6 +105,81 @@ public class XlsxDocumentParserTests
         Assert.Equal("订单号", table.Rows[0][16383][0].Text);
     }
 
+    [Fact]
+    public async Task 行数乘列数超出总单元格上限按表格太大处理()
+    {
+        // 列上限只拦得住一行：每一行都照着最远的单元格补到 16384 列，
+        // 20 行就是 32 万多个单元格（实测 1000 行的这种文件只有 6.6 KB，解析时申请约 1.5 GB）
+        var parsed = await new XlsxDocumentParser().ParseAsync(
+            new MemoryStream(BuildWideWorkbook(sheetCount: 1, rowsPerSheet: 20)), "太多行.xlsx", default);
+
+        Assert.NotNull(parsed.Error);
+        Assert.Contains("表格太大", parsed.Error);
+        Assert.Contains("删掉用不到的行列", parsed.Error);
+        Assert.Empty(parsed.Blocks);
+    }
+
+    [Fact]
+    public async Task 总单元格数在上限之内照常解析()
+    {
+        // 15 行 × 16384 列 = 245760，在上限之内 —— 上限是总量，不是「宽表一律拒绝」
+        var parsed = await new XlsxDocumentParser().ParseAsync(
+            new MemoryStream(BuildWideWorkbook(sheetCount: 1, rowsPerSheet: 15)), "刚好够.xlsx", default);
+
+        Assert.Null(parsed.Error);
+        var table = Assert.Single(parsed.Blocks.Where(b => b.Kind == BlockKind.Table));
+        Assert.Equal(14, table.Rows!.Count);
+        Assert.All(table.Rows, row => Assert.Equal(16384, row.Count));
+    }
+
+    [Fact]
+    public async Task 单元格总上限是整本工作簿的_拆成多个工作表绕不过()
+    {
+        // 每个工作表单看都在上限之内，加起来超了 —— 预算按整本算
+        var parsed = await new XlsxDocumentParser().ParseAsync(
+            new MemoryStream(BuildWideWorkbook(sheetCount: 2, rowsPerSheet: 10)), "分表.xlsx", default);
+
+        Assert.NotNull(parsed.Error);
+        Assert.Contains("表格太大", parsed.Error);
+        Assert.Empty(parsed.Blocks);
+    }
+
+    /// <summary>
+    /// 每一行只在最后一列（XFD）写一个字符的工作簿 —— 文件很小，展开后每行 16384 个单元格。
+    /// </summary>
+    private static byte[] BuildWideWorkbook(int sheetCount, int rowsPerSheet)
+    {
+        using var buffer = new MemoryStream();
+        using (var document = SpreadsheetDocument.Create(buffer, SpreadsheetDocumentType.Workbook))
+        {
+            var workbookPart = document.AddWorkbookPart();
+            workbookPart.Workbook = new Workbook();
+            var sheets = workbookPart.Workbook.AppendChild(new Sheets());
+
+            for (var index = 1; index <= sheetCount; index++)
+            {
+                var worksheetPart = workbookPart.AddNewPart<WorksheetPart>();
+                var data = new SheetData();
+                for (var row = 1u; row <= rowsPerSheet; row++)
+                {
+                    data.Append(MakeRow(row, MakeCell($"XFD{row}", "x", CellValues.String)));
+                }
+
+                worksheetPart.Worksheet = new Worksheet(data);
+                sheets.Append(new Sheet
+                {
+                    Id = workbookPart.GetIdOfPart(worksheetPart),
+                    SheetId = (uint)index,
+                    Name = $"宽表{index}"
+                });
+            }
+
+            workbookPart.Workbook.Save();
+        }
+
+        return buffer.ToArray();
+    }
+
     private static byte[] BuildWorkbook(string lastReference = "C2")
     {
         using var buffer = new MemoryStream();

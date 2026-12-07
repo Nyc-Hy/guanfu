@@ -416,54 +416,107 @@ public sealed class SpecApprovalChannelTests
             Assert.Contains(item, approval.Summary);
         }
 
-        // 长到超出预算才截断，并且写明还差几条
+        // 条目再长也是每一条都露面、单条超长才截断 ——
+        // 以前超预算后整条丢掉、只写「等 N 条」，那几条就是签了个没看见
         var many = Enumerable.Range(1, 30).Select(i => $"第{i}条" + new string('长', 60)).ToArray();
         await tools.SetProjectSpecAsync(projectId: project.Id, definitionOfDone: many);
 
-        var truncated = (await host.Approvals.ListAsync(ApprovalStatus.Pending))
+        var listed = (await host.Approvals.ListAsync(ApprovalStatus.Pending))
             .Select(a => a.Summary)
-            .Single(s => s.Contains("新增", StringComparison.Ordinal) && s.Contains("等 ", StringComparison.Ordinal));
-        Assert.DoesNotContain("第30条", truncated);
-        Assert.Matches(@"等 \d+ 条", truncated);
+            .Single(s => s.Contains("完成定义 0 条 → 30 条", StringComparison.Ordinal));
+        foreach (var item in many)
+        {
+            Assert.Contains(item[..(item.IndexOf('条') + 1)], listed);
+        }
+        Assert.Contains("长…", listed);
+        Assert.DoesNotContain("等 ", listed);
+
+        // 只有一种情况收成「等 N 条」：条数多到离谱（整份重写上百条）——
+        // 那时逐条列出来，整句摘要又会撑爆审批页
+        var absurd = Enumerable.Range(1, 150).Select(i => $"条目{i}" + new string('长', 60)).ToArray();
+        await tools.SetProjectSpecAsync(projectId: project.Id, definitionOfDone: absurd);
+
+        var collapsed = (await host.Approvals.ListAsync(ApprovalStatus.Pending))
+            .Select(a => a.Summary)
+            .Single(s => s.Contains("完成定义 0 条 → 150 条", StringComparison.Ordinal));
+        Assert.Matches(@"等 \d+ 条", collapsed);
+        Assert.DoesNotContain("条目150", collapsed);
     }
 
     [Fact]
-    public async Task 摘要整体有预算_超了写明还差几项()
+    public async Task 移除那一段一条都列不下时也写得干净()
     {
         using var host = new GuanfuTestHost();
         var project = await host.Projects.CreateAsync("项目");
         var tools = SpecTools(host);
 
-        // 先落一份现成的规约：这样「移除」也会出现，摘要才够长
-        await host.Specs.UpdateAsync(project.Id, new ProjectSpecInput(
-            Purpose: "旧目标",
-            DefinitionOfDone: ["旧的一条"],
-            CommitConvention: "旧提交约定",
-            TestCommand: "旧测试命令",
-            BranchConvention: "旧分支约定",
-            Guardrails: "旧红线"), "测试");
+        // 现有的规约就有上百条，新规约整份换掉：「新增」那一段先把预算用光，
+        // 轮到「移除」时一条都列不下
+        var existing = Enumerable.Range(1, 150).Select(i => $"旧{i}条" + new string('长', 60)).ToArray();
+        await host.Specs.UpdateAsync(project.Id, new ProjectSpecInput(DefinitionOfDone: existing), "测试");
 
-        var longText = new string('长', 5000);
         await tools.SetProjectSpecAsync(
             projectId: project.Id,
-            purpose: longText,
+            definitionOfDone: Enumerable.Range(1, 150).Select(i => $"新{i}条" + new string('长', 60)).ToArray());
+
+        var summary = (await host.Approvals.ListAsync(ApprovalStatus.Pending))
+            .Select(a => a.Summary)
+            .Single(s => s.Contains("完成定义 150 条 → 150 条", StringComparison.Ordinal));
+        Assert.Contains("移除：等 150 条。", summary);
+    }
+
+    [Fact]
+    public async Task 文本字段的改动有预算_但哪几个字段改了永远说全()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("项目");
+        var tools = SpecTools(host);
+
+        // 先落一份现成的规约，五个文本字段也都是长文：前后各带全文的话，一句摘要能到几万字
+        var oldText = new string('旧', 5000);
+        var newText = new string('新', 5000);
+        await host.Specs.UpdateAsync(project.Id, new ProjectSpecInput(
+            Purpose: oldText,
+            DefinitionOfDone: ["旧的一条"],
+            CommitConvention: oldText,
+            TestCommand: oldText,
+            BranchConvention: oldText,
+            Guardrails: oldText), "测试");
+
+        await tools.SetProjectSpecAsync(
+            projectId: project.Id,
+            purpose: newText,
             definitionOfDone: Enumerable.Range(1, 30).Select(i => $"第{i}条" + new string('长', 60)).ToArray(),
-            commitConvention: longText,
-            testCommand: longText,
-            branchConvention: longText,
-            guardrails: longText);
+            commitConvention: newText,
+            testCommand: newText,
+            branchConvention: newText,
+            guardrails: newText);
 
         var approval = Assert.Single(
             await host.Approvals.ListAsync(ApprovalStatus.Pending),
             a => a.Summary.Contains("完成定义 1 条 → 30 条"));
+        var summary = approval.Summary;
 
-        // 五个字段各带前后全文的话，这一句能到五万字 —— 审批页上人翻不到「批准」
-        Assert.True(approval.Summary.Length <= 2800, $"摘要 {approval.Summary.Length} 字，超出预算。");
-        Assert.Contains("没列出来", approval.Summary);
-        Assert.Contains("…", approval.Summary);
+        // 五个字段都改了，五个都得露面 —— 以前超预算后整项省略，只写「等 N 项改动没列出来」，
+        // 人签的字就覆盖不到他没看见的那一项
+        foreach (var label in new[] { "项目目标", "提交信息约定", "测试命令", "分支命名约定", "红线与禁忌" })
+        {
+            Assert.Contains(label, summary);
+        }
+        Assert.DoesNotContain("没列出来", summary);
+
+        // 完成定义的 30 条也逐条在（它那一段有自己的预算，不跟文本字段抢）
+        Assert.Contains("第30条", summary);
+
+        // 预算紧了：后面的字段先缩短片段，再紧就只列字段名
+        Assert.Contains("…", summary);
+        Assert.Contains("红线与禁忌也有改动（内容见原始请求）", summary);
+
+        // 但确实有预算：完成定义那一段（30 条 × 约 62 字）加文本字段那一段（两千字出头），不到四千二百字
+        Assert.True(summary.Length <= 4200, $"摘要 {summary.Length} 字，超出预算。");
 
         // 截断的只是给人看的那一句；全文仍在审批的原始请求里，人签之前看得全
-        Assert.Contains(longText, approval.Payload);
+        Assert.Contains(newText, approval.Payload);
     }
 
     private static CredentialIdentity MemberCredential(Guid memberId, MemberRole role) => new(

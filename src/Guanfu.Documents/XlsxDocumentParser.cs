@@ -61,11 +61,16 @@ public sealed class XlsxDocumentParser : IDocumentParser
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // 损坏 / 不是 xlsx 的文件：包格式异常不能穿到上层（上层只认 IO 异常，
-            // 接不住就变成页面 500）。解析器自己兜住，返回空结果 + 明确错误信息。
-            return ParseFailure.Create(fileName, DocFormat.Spreadsheet, ex, "xlsx 文件损坏或不是有效的 Excel 工作簿");
+            // 表格太大不是「文件坏了」—— 人拿着一份正经的大表，提示得说清该怎么办。
+            var hint = ex is SheetTooLargeException
+                ? "表格太大，没法解析"
+                : "xlsx 文件损坏或不是有效的 Excel 工作簿";
+            return ParseFailure.Create(fileName, DocFormat.Spreadsheet, ex, hint);
         }
     }
+
+    /// <summary>表格展开后超出单元格总上限（见 <see cref="MaxCells"/>）。</summary>
+    private sealed class SheetTooLargeException(string message) : Exception(message);
 
     private static ParsedDocDto ParseWorkbook(SpreadsheetDocument workbook, string fileName)
     {
@@ -77,6 +82,9 @@ public sealed class XlsxDocumentParser : IDocumentParser
         var sheets = workbookPart?.Workbook?.Sheets?.Elements<Sheet>().ToList() ?? [];
         var sharedStrings = workbookPart?.SharedStringTablePart?.SharedStringTable?
             .Elements<SharedStringItem>().ToList() ?? [];
+
+        // 单元格总预算是**整本工作簿**的：拆成十个工作表不该绕过它。
+        var remainingCells = MaxCells;
 
         foreach (var sheet in sheets)
         {
@@ -97,7 +105,7 @@ public sealed class XlsxDocumentParser : IDocumentParser
             }
 
             var rows = worksheet?.Worksheet?.Descendants<Row>().ToList() ?? [];
-            var table = BuildTable(rows, sharedStrings, plain);
+            var table = BuildTable(rows, sharedStrings, plain, ref remainingCells);
             if (table is null)
             {
                 plain.Append("（空工作表）").Append('\n');
@@ -125,11 +133,15 @@ public sealed class XlsxDocumentParser : IDocumentParser
     /// 第一行当表头，其余行是表体。全空的行丢掉（Excel 里常留着大片空行）。
     /// 单元格按 <c>r="C7"</c> 的列号归位 —— 稀疏行不能靠「第几个 cell」猜列，
     /// 那样空列一被跳过，后面整张表都错位。
+    ///
+    /// <paramref name="remainingCells"/> 是整本工作簿还剩多少单元格可用（按补齐后的列数算），
+    /// 超出就按「表格太大」处理。
     /// </summary>
     private static ParsedBlockDto? BuildTable(
         List<Row> rows,
         List<SharedStringItem> sharedStrings,
-        StringBuilder plain)
+        StringBuilder plain,
+        ref int remainingCells)
     {
         List<string>? headers = null;
         // 行 → 单元格 → 行内片段，三层，与 ParsedBlockDto.Rows 的形状一致
@@ -163,6 +175,19 @@ public sealed class XlsxDocumentParser : IDocumentParser
                 continue;
             }
 
+            // 列上限只拦得住**一行**里的列号；「很多行 × 最后一列」它管不着 ——
+            // 每一行都会照着最远的单元格补到 16384 列，一千行就是一千六百万个单元格。
+            // 实测过：一个 6.6 KB 的文件（1000 行，每行只在 XFD 写一个字符）解析时申请约 1.5 GB。
+            // 所以按补齐后的列数记账，整本加起来超了就停。记在转成行内片段**之前** ——
+            // 这一行此时还只是一列字符串，扔掉不心疼；真到撑爆的时候再停就晚了。
+            remainingCells -= cells.Count;
+            if (remainingCells < 0)
+            {
+                throw new SheetTooLargeException(
+                    $"表格展开后超过 {MaxCells} 个单元格（每一行都按最远的单元格补满列）。" +
+                    "请删掉用不到的行列另存一份，或者拆成几个文件再传。");
+            }
+
             plain.Append(string.Join('\t', cells)).Append('\n');
 
             if (headers is null)
@@ -186,6 +211,14 @@ public sealed class XlsxDocumentParser : IDocumentParser
 
     /// <summary>Excel 的最后一列是 XFD：一共 16384 列。</summary>
     private const int MaxColumns = 16384;
+
+    /// <summary>
+    /// 整本工作簿展开后的单元格总数上限（每行按补齐后的列数算）。
+    ///
+    /// 一张 5000 行 × 50 列的验收矩阵是 25 万，到顶；再大的表解析出来 agent 也读不完。
+    /// 没有这条的话，内存跟文件大小没关系 —— 几 KB 的文件就能让服务端申请几个 GB。
+    /// </summary>
+    internal const int MaxCells = 250_000;
 
     /// <summary>
     /// 单元格引用（<c>AB12</c>）→ 0 起的列号。认不出来就当第 0 列。

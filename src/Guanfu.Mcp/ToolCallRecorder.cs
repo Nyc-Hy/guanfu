@@ -49,13 +49,48 @@ public sealed class ToolCallRecorder(
         "password", "passwd", "secret", "token", "apikey", "api_key", "accesstoken", "access_token"
     };
 
-    /// <summary>留一条调用记录。失败也不影响调用本身 —— 审计写不进去不该把工具搞挂。</summary>
+    /// <summary>
+    /// 这次调用在审计里记成什么结果。
+    ///
+    /// 走审批闸门的工具（<c>guanfu_set_project_spec</c> / <c>guanfu_accept_milestone</c>）
+    /// 把「等审批」「被驳回」也返回成 ok=false，兜底过滤器一律标成 isError。
+    /// 那不是出错：记成 error 的话，agent 每申请一次就多一行红字，账上看着像一直在出故障，
+    /// 而「待审批」才是人该去找的那一行 —— db_execute 自己留痕时就是这么分的。
+    /// </summary>
+    internal static string OutcomeOf(bool isError, ToolResultShape? shape, bool toolDisabled)
+    {
+        if (!isError)
+        {
+            return "success";
+        }
+
+        if (toolDisabled)
+        {
+            return "denied";
+        }
+
+        if (shape is { IsPendingApproval: true })
+        {
+            return "pending";
+        }
+
+        return shape is { IsRejected: true } ? "denied" : "error";
+    }
+
+    /// <summary>
+    /// 留一条调用记录。失败也不影响调用本身 —— 审计写不进去不该把工具搞挂。
+    ///
+    /// <paramref name="approvalId"/> / <paramref name="resultSummary"/> 只给走审批闸门的调用用：
+    /// 「等审批」「被驳回」的那次要带得上审批号与说明，账上才追得到是哪一条。
+    /// </summary>
     public async Task RecordAsync(
         string toolName,
         IDictionary<string, JsonElement>? arguments,
         string outcome,
         long durationMs,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Guid? approvalId = null,
+        string? resultSummary = null)
     {
         try
         {
@@ -92,10 +127,10 @@ public sealed class ToolCallRecorder(
                 projectId,
                 taskId,
                 Redact(arguments),
-                RequiredApproval: false,
-                ApprovalId: null,
+                RequiredApproval: approvalId is not null,
+                ApprovalId: approvalId,
                 Outcome: outcome,
-                ResultSummary: null,
+                ResultSummary: resultSummary,
                 RowsAffected: null,
                 DurationMs: durationMs,
                 MemberName: memberName), cancellationToken);

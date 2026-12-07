@@ -380,6 +380,25 @@ def main() -> int:
         expect(milestone_row().get("acceptedAt") and milestone_row().get("acceptedBy") == "e2e-human",
                "落笔的是批准的人")
 
+        # 等审批不是出错：上面每一次「发起申请」「没批就续跑」都停在等审批 ——
+        # 审计里该记成「待审批」并带得上审批号。记成「错误」的话，
+        # agent 每申请一次账上就多一行红字，人反而找不到该去批的那一条。
+        def audit_outcomes(audit_project_id: str, approval_id: str) -> list:
+            rows = mcp.call("guanfu_list_audit", {"projectId": audit_project_id, "limit": 200}) or []
+            return [a.get("outcome") for a in rows if a.get("approvalId") == approval_id]
+
+        spec_outcomes = audit_outcomes(project_id, spec_approval_id)
+        expect(len(spec_outcomes) == 2,
+               f"规约申请：发起与没批的续跑各留一条带审批号的审计（实际：{len(spec_outcomes)} 条）")
+        expect(all(outcome == "pending" for outcome in spec_outcomes),
+               f"等审批的规约申请在审计里记成待审批，不记成出错（实际：{spec_outcomes}）")
+
+        accept_outcomes = audit_outcomes(accept_project_id, accept_approval_id)
+        expect(len(accept_outcomes) == 2,
+               f"验收申请：发起与没批的续跑各留一条带审批号的审计（实际：{len(accept_outcomes)} 条）")
+        expect(all(outcome == "pending" for outcome in accept_outcomes),
+               f"等审批的验收申请在审计里记成待审批，不记成出错（实际：{accept_outcomes}）")
+
         # ── D8 只读通道不许写 ──────────────────────────────────────────
         print("\n-- D8 只读通道不许写 --")
         write_via_query = mcp.call(

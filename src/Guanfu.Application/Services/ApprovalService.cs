@@ -492,20 +492,50 @@ public sealed class ApprovalService(
 
         SyncTracked(id, target, decisionReason: reason, decidedBy: decidedBy, decidedAt: now);
 
-        var decided = await db.Approvals.AsNoTracking().FirstAsync(a => a.Id == id, cancellationToken);
+        // 裁决到这里已经落库：之后的收尾不再用调用方的 token（规矩 4 的同一个道理）。
+        // 人点的是「批准并授权本会话」，浏览器在这一刻断开的话 —— 用调用方的 token，
+        // 审批已经生效、授权却没建，人回来看到的是「批了」，「写授权」页签里却什么都没有。
+        var finish = CancellationToken.None;
+
+        var decided = await db.Approvals.AsNoTracking().FirstAsync(a => a.Id == id, finish);
 
         // 人批准时勾了「授权本会话」→ 顺手给这个会话一张写授权。
         // 给不成的**照批**（人已经点头了，不能因为授权没给成就把人卡住），
-        // 只在返回里写清为什么没给成。
+        // 返回里写清为什么没给成，审批备注里也留一笔。
         if (approve && grantSessionWrites)
         {
-            var (grantId, grantNote) = await CreateSessionGrantAsync(
-                decided, decidedBy, grantMinutes, cancellationToken);
+            var (grantId, grantNote) = await CreateSessionGrantAsync(decided, decidedBy, grantMinutes);
 
-            return ToDto(decided) with { SessionGrantId = grantId, SessionGrantNote = grantNote };
+            // 授权给没给成，都要写进审批备注（规矩 80）：返回里的那句说明只闪一次，
+            // 刷新之后就没地方看得出「当时勾过授权、没给成」—— 事后翻账，这条审批跟没勾过的一样。
+            // 带上「还是已批准」的条件：中间被人撤销了（理由已经换成撤销的）就别盖掉人家的理由。
+            var withNote = AppendGrantNote(reason, grantNote);
+            await db.Approvals
+                .Where(a => a.Id == id && a.Status == ApprovalStatus.Approved)
+                .ExecuteUpdateAsync(s => s.SetProperty(a => a.DecisionReason, withNote), finish);
+            SyncTracked(id, target, decisionReason: withNote, decidedBy: decidedBy, decidedAt: now);
+
+            return ToDto(decided) with
+            {
+                DecisionReason = withNote,
+                SessionGrantId = grantId,
+                SessionGrantNote = grantNote
+            };
         }
 
         return ToDto(decided);
+    }
+
+    /// <summary>把会话授权的结果接在人写的裁决理由后面。界面上理由不保留换行，所以用分号接。</summary>
+    private static string? AppendGrantNote(string? reason, string? note)
+    {
+        if (string.IsNullOrWhiteSpace(note))
+        {
+            return reason;
+        }
+
+        var line = $"[会话授权] {note.Trim()}";
+        return string.IsNullOrWhiteSpace(reason) ? line : $"{reason.TrimEnd()}；{line}";
     }
 
     /// <summary>
@@ -514,12 +544,14 @@ public sealed class ApprovalService(
     /// 返回 (授权 id, 说明)。**说明一定要写**：
     /// 人批都批了，授权没给成时得让人知道为什么（没绑会话 / 不是数据库写 /
     /// 读不出连接），别让人以为勾上了。
+    ///
+    /// 这条路上**刻意不收 CancellationToken**：它跑在裁决落库之后，
+    /// 是「人点了头」这件事的后半截，调用方断开也不能不做（规矩 80）。
     /// </summary>
     private async Task<(Guid? GrantId, string? Note)> CreateSessionGrantAsync(
         Approval approval,
         string? decidedBy,
-        int? grantMinutes,
-        CancellationToken cancellationToken)
+        int? grantMinutes)
     {
         if (_sessionGrants is null)
         {
@@ -564,7 +596,7 @@ public sealed class ApprovalService(
                 grantedByMemberId: Scope?.MemberId,
                 approvalId: approval.Id,
                 ttlMinutes: minutes,
-                cancellationToken: cancellationToken);
+                cancellationToken: CancellationToken.None);
 
             // 给人看的时间用本地时区 —— 界面上别让人拿 UTC 去对表。
             // 范围照实说：是「这个库上的写操作」，不是「同一类写操作」——

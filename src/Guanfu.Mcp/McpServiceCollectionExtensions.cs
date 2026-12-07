@@ -101,16 +101,28 @@ public static class McpServiceCollectionExtensions
                             var recorder = context.Services?.GetService<ToolCallRecorder>();
                             var state = context.Services?.GetService<McpToolState>();
 
-                            var outcome = result.IsError == true
-                                ? (state is not null && !state.IsEnabled(name) ? "denied" : "error")
-                                : "success";
+                            // 走审批闸门的工具把「等审批」「被驳回」也返回成 ok=false，
+                            // 兜底过滤器一律标成 isError —— 那不是出错，得按审批停在哪儿来记。
+                            var shape = result.IsError == true ? ToolResultShape.Read(result) : null;
+                            var outcome = ToolCallRecorder.OutcomeOf(
+                                isError: result.IsError == true,
+                                shape,
+                                toolDisabled: state is not null && !state.IsEnabled(name));
 
                             if (recorder is not null)
                             {
+                                // 说明只带审批的那两种（等审批 / 被驳回），与 db_execute 自己留的那份一个口径；
+                                // 普通的业务失败照旧不带 —— 那些消息里常有整段的纠正清单。
+                                var summary = shape is { IsPendingApproval: true } or { IsRejected: true }
+                                    ? shape?.Message
+                                    : null;
+
                                 await recorder.RecordAsync(
                                     name, context.Params.Arguments, outcome,
                                     (long)(DateTimeOffset.UtcNow - started).TotalMilliseconds,
-                                    cancellationToken);
+                                    cancellationToken,
+                                    approvalId: shape?.ApprovalId,
+                                    resultSummary: summary);
                             }
                         }
 
@@ -145,16 +157,11 @@ public static class McpServiceCollectionExtensions
                     try
                     {
                         var result = await next(context, cancellationToken);
-                        if (result.IsError != true && result.Content is [TextContentBlock { Text: { } json }]
-                            && json.StartsWith('{') && json.Contains("\"ok\"", StringComparison.Ordinal))
+                        if (result.IsError != true && ToolResultShape.Read(result) is { IsFailure: true })
                         {
                             // SDK 把业务 DTO 放进文本块。保留原结果（含允许迁移、审批号等），
                             // 同时让协议客户端与外层审计看见业务失败。
-                            using var document = JsonDocument.Parse(json);
-                            if (document.RootElement.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.False)
-                            {
-                                result.IsError = true;
-                            }
+                            result.IsError = true;
                         }
                         return result;
                     }

@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Guanfu.Application;
+using Guanfu.Application.Contracts;
 using Guanfu.Application.Services;
 using Guanfu.Domain;
 
@@ -84,6 +85,92 @@ public class SessionWriteGrantTests
         Assert.True(live!.IsActive);
         Assert.Equal(approval.Id, live.ApprovalId);
         Assert.Equal("tester", live.GrantedBy);
+
+        // 授权这件事也留在审批备注里（规矩 80）：返回里的那句说明只闪一次，
+        // 事后翻账得看得出「这条审批给出过会话授权」。
+        var stored = await approvals.GetAsync(approval.Id);
+        Assert.Equal(ApprovalStatus.Approved.ToString(), stored!.Status);
+        Assert.StartsWith("[会话授权] 已授权", stored.DecisionReason);
+    }
+
+    [Fact]
+    public async Task 授权没给成的原因留在审批备注里_人写的理由还在()
+    {
+        var (host, projectId, connectionId, _) = await SetupAsync();
+        using var hostScope = host;
+        var (_, approvals) = NewServices(host);
+
+        // 没绑会话 → 授权给不成；人批的时候写了理由
+        var approval = await approvals.RequestAsync(
+            Tool, Kind, Payload(connectionId), "改订单", projectId: projectId);
+
+        var decided = await approvals.DecideAsync(
+            approval.Id, approve: true, decidedBy: "tester", reason: "同意上线",
+            grantSessionWrites: true);
+
+        Assert.Null(decided.SessionGrantId);
+        Assert.Equal(ApprovalStatus.Approved.ToString(), decided.Status);
+
+        // 返回里带着合并后的理由；落库的也是这一份 —— 刷新之后还看得到
+        Assert.StartsWith("同意上线；[会话授权]", decided.DecisionReason);
+        Assert.Contains("没有绑定会话", decided.DecisionReason);
+        Assert.Equal(decided.DecisionReason, (await approvals.GetAsync(approval.Id))!.DecisionReason);
+    }
+
+    [Fact]
+    public async Task 裁决之后调用方断开_授权照建备注照写()
+    {
+        var (host, projectId, connectionId, sessionId) = await SetupAsync();
+        using var hostScope = host;
+        var (grants, _) = NewServices(host);
+
+        // 人点的是「批准并授权本会话」；点到一半浏览器断开。
+        // 审批这时已经落库 —— 授权与备注是「人点了头」的后半截，不能跟着断。
+        var caller = new CancellationTokenSource();
+        var approvals = new ApprovalService(
+            host.Db, host.Clock, sessionGrants: new CancellingGrants(grants, caller));
+
+        var approval = await approvals.RequestAsync(
+            Tool, Kind, Payload(connectionId), "改订单", projectId: projectId, sessionId: sessionId);
+
+        var decided = await approvals.DecideAsync(
+            approval.Id, approve: true, decidedBy: "tester",
+            cancellationToken: caller.Token, grantSessionWrites: true);
+
+        Assert.True(caller.IsCancellationRequested, "前提没成立：调用方的 token 没有在裁决之后被取消");
+        Assert.NotNull(decided.SessionGrantId);
+        Assert.NotNull(await grants.FindLiveAsync(projectId, sessionId, connectionId, "srv", "db"));
+        Assert.StartsWith("[会话授权] 已授权", (await approvals.GetAsync(approval.Id))!.DecisionReason);
+    }
+
+    /// <summary>一进到「建授权」就把调用方的 token 取消 —— 模拟人点完批准之后浏览器断开。</summary>
+    private sealed class CancellingGrants(ISessionWriteGrantService inner, CancellationTokenSource caller)
+        : ISessionWriteGrantService
+    {
+        public async Task<SessionWriteGrantDto> GrantAsync(
+            Guid projectId, Guid sessionId, Guid connectionId, string server, string database, string grantedBy,
+            Guid? grantedByMemberId = null, Guid? approvalId = null, int ttlMinutes = 60,
+            CancellationToken cancellationToken = default)
+        {
+            caller.Cancel();
+            return await inner.GrantAsync(
+                projectId, sessionId, connectionId, server, database, grantedBy,
+                grantedByMemberId, approvalId, ttlMinutes, cancellationToken);
+        }
+
+        public Task<SessionWriteGrantDto?> RevokeAsync(
+            Guid id, string? revokedBy = null, CancellationToken cancellationToken = default)
+            => inner.RevokeAsync(id, revokedBy, cancellationToken);
+
+        public Task<IReadOnlyList<SessionWriteGrantDto>> ListAsync(
+            Guid? projectId = null, bool includeInactive = false, int limit = 200,
+            CancellationToken cancellationToken = default)
+            => inner.ListAsync(projectId, includeInactive, limit, cancellationToken);
+
+        public Task<SessionWriteGrantDto?> FindLiveAsync(
+            Guid projectId, Guid sessionId, Guid connectionId, string? server = null, string? database = null,
+            CancellationToken cancellationToken = default)
+            => inner.FindLiveAsync(projectId, sessionId, connectionId, server, database, cancellationToken);
     }
 
     [Fact]

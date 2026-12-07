@@ -1,6 +1,12 @@
+using System.Data.Common;
+using Guanfu.Application;
 using Guanfu.Application.Services;
 using Guanfu.Domain;
+using Guanfu.Infrastructure;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace Guanfu.Tests;
 
@@ -175,6 +181,114 @@ public sealed class TaskKeyAliasTests
     }
 
     [Fact]
+    public async Task 两个请求同时删同一条旧号_账上只记一笔()
+    {
+        // 并发要的是「一个在读、另一个能写」：内存库只有一条连接，这里用文件库 + WAL。
+        // 收摊交给 TestDirectory（清连接池 + 带重试）。
+        var path = TestDirectory.Reserve("wb-alias-race-") + ".db";
+        try
+        {
+            var clock = new GuanfuTestHost.TestClock(DateTimeOffset.UtcNow);
+            Guid taskId;
+            Guid aliasId;
+
+            await using (var seed = NewFileContext(path))
+            {
+                await seed.Database.EnsureCreatedAsync();
+                var (tasks, aliases) = NewFileServices(seed, clock);
+                var project = await new ProjectService(seed, clock).CreateAsync("迁移项目");
+                var task = await tasks.CreateAsync(project.Id, "老需求");
+                aliasId = (await aliases.RegisterAsync(task.Id, "LEGACY-1")).Id;
+                taskId = task.Id;
+            }
+
+            Assert.True(
+                string.Equals("wal", JournalMode(path), StringComparison.OrdinalIgnoreCase),
+                "前提没成立：库不在 WAL 模式，B 的写会被 A 的读挡住");
+
+            // 请求 B：趁请求 A「读完了旧号、还没开始写」的那一刻，把旧号删掉并提交
+            await using var rivalContext = NewFileContext(path);
+            var (_, rival) = NewFileServices(rivalContext, clock);
+            var rivalDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            // 请求 A：带着拦截器，那一读执行完先让 B 删，自己再接着往下走
+            await using var lateContext = NewFileContext(path, new RivalDeletesAfterRead(rival, aliasId, rivalDone));
+            var late = new TaskKeyAliasService(lateContext, clock);
+
+            // A 手里的旧号已经被 B 删了：删到 0 行，报「找不到」，不记账
+            var outcome = await Record.ExceptionAsync(() => late.RemoveAsync(aliasId));
+            Assert.True(rivalDone.Task.IsCompleted, "前提没成立：B 没有插在 A 的读与写之间");
+
+            // 账上只有 B 的那一笔「删除」—— A 删到 0 行，不能再记一笔
+            var removed = await lateContext.StatusEvents.AsNoTracking()
+                .Where(e => e.TaskId == taskId && e.EventType == TaskEventTypes.KeyAliasRemoved)
+                .ToListAsync();
+            Assert.True(removed.Count == 1, $"账上该只有一笔「删除」（实际 {removed.Count} 笔）");
+            Assert.IsType<NotFoundException>(outcome);
+        }
+        finally
+        {
+            TestDirectory.Delete(path);
+        }
+    }
+
+    /// <summary>
+    /// 文件库上的一个上下文。
+    ///
+    /// 连接**不走连接池**（Pooling=False）：关掉就是真的关，临时库不会被池里的连接握着删不掉；
+    /// WAL 由 <see cref="SqliteWalInterceptor"/> 在每条连接打开时设一遍（与生产同一个拦截器）。
+    /// </summary>
+    private static GuanfuDbContext NewFileContext(string path, params IInterceptor[] interceptors) =>
+        new(new DbContextOptionsBuilder<GuanfuDbContext>()
+            .UseSqlite($"Filename={path};Pooling=False")
+            .AddInterceptors(new SqliteWalInterceptor())
+            .AddInterceptors(interceptors)
+            .Options);
+
+    private static string JournalMode(string path)
+    {
+        using var connection = new SqliteConnection($"Filename={path};Pooling=False");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA journal_mode;";
+        return (string)command.ExecuteScalar()!;
+    }
+
+    /// <summary>文件库上的一套服务（与 GuanfuTestHost 同样的装配）。</summary>
+    private static (TaskService Tasks, TaskKeyAliasService Aliases) NewFileServices(
+        GuanfuDbContext db, IClock clock)
+    {
+        var git = new GuanfuTestHost.FakeGitInspector();
+        var specs = new ProjectSpecService(db, clock);
+        var reviews = new ReviewService(db, clock, git, specs);
+        return (new TaskService(db, clock, git, reviews), new TaskKeyAliasService(db, clock));
+    }
+
+    /// <summary>
+    /// 请求 A 的那一读执行完（行还没取走）时，让请求 B 把这条旧号删掉并提交 ——
+    /// 复现「A 读到旧号 → B 删掉 → A 才开始写」这个交错。
+    /// </summary>
+    private sealed class RivalDeletesAfterRead(
+        TaskKeyAliasService rival, Guid aliasId, TaskCompletionSource done) : DbCommandInterceptor
+    {
+        public override async ValueTask<DbDataReader> ReaderExecutedAsync(
+            DbCommand command,
+            CommandExecutedEventData eventData,
+            DbDataReader result,
+            CancellationToken cancellationToken = default)
+        {
+            if (!done.Task.IsCompleted
+                && command.CommandText.Contains("task_key_aliases", StringComparison.Ordinal))
+            {
+                await rival.RemoveAsync(aliasId, cancellationToken);
+                done.TrySetResult();
+            }
+
+            return result;
+        }
+    }
+
+    [Fact]
     public async Task MCP_里登记的旧号记成是_agent_干的()
     {
         using var host = new GuanfuTestHost();
@@ -194,6 +308,30 @@ public sealed class TaskKeyAliasTests
         var second = Assert.Single(
             await host.Tasks.ListEventsAsync(task.Id), e => e.Note is not null && e.Note.Contains("LEGACY-2"));
         Assert.Equal(nameof(TaskEventSource.Human), second.Source);
+    }
+
+    [Fact]
+    public async Task MCP_登记旧编号时登记人回落到请求头里的_agent()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("迁移项目");
+        var task = await host.Tasks.CreateAsync(project.Id, "老需求");
+
+        // 取身份用真的那一个：单人本机模式下 agent 没有凭证，
+        // 「是谁」只在请求头 X-Guanfu-Agent 里 —— 与别的工具回落到同一个地方
+        var accessor = new Guanfu.Mcp.AgentSessionAccessor(
+            new HeaderOnlyHttpContextAccessor("agent-x"), sessions: null);
+        var tools = new Guanfu.Mcp.TaskKeyAliasMcpTools(NewService(host), host.Tasks, sessions: accessor);
+
+        var result = await tools.RegisterAsync(taskId: task.Id, oldKey: "LEGACY-1");
+
+        Assert.True(result.Ok, result.Error);
+        // 以前这里是空的：界面上登记人只剩「—」，流水里的 actor 也是空的
+        Assert.Equal("agent-x", result.Alias!.CreatedBy);
+
+        var registered = Assert.Single(
+            await host.Tasks.ListEventsAsync(task.Id), e => e.EventType == TaskEventTypes.KeyAliasRegistered);
+        Assert.Equal("agent-x", registered.Actor);
     }
 
     [Fact]
@@ -354,5 +492,18 @@ public sealed class TaskKeyAliasTests
     private sealed class FakeScope(MemberScope? scope) : ICurrentMemberScope
     {
         public MemberScope? Current { get; set; } = scope;
+    }
+
+    /// <summary>一个只有 X-Guanfu-Agent 请求头的调用（没绑会话、没凭证）。</summary>
+    private sealed class HeaderOnlyHttpContextAccessor(string agentHeader) : IHttpContextAccessor
+    {
+        public HttpContext? HttpContext { get; set; } = Create(agentHeader);
+
+        private static HttpContext Create(string agentHeader)
+        {
+            var context = new DefaultHttpContext();
+            context.Request.Headers["X-Guanfu-Agent"] = agentHeader;
+            return context;
+        }
     }
 }

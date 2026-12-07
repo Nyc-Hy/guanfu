@@ -212,7 +212,8 @@ else
                         }
                         else if (row.ApprovalId is not null)
                         {
-                            <a class="wb-chip wb-chip-warn" href="/approvals?id=@row.ApprovalId">已审批</a>
+                            @* 带着审批号的调用，停在哪儿就说哪儿 —— 等审批的那一次别写成「已审批」 *@
+                            <a class="wb-chip wb-chip-warn" href="/approvals?id=@row.ApprovalId">@ApprovalChip(row.Outcome)</a>
                         }
                         else
                         {
@@ -552,5 +553,16 @@ else
         "error" => "wb-tag-danger",
         "pending" => "wb-tag-warn",
         _ => string.Empty
+    };
+
+    /// <summary>
+    /// 审批那一格的文案：同一条审批，这次调用停在哪儿就说哪儿 ——
+    /// 「已审批」只给批了并往下走了的那次，等审批的那次写「待审批」。
+    /// </summary>
+    private static string ApprovalChip(string outcome) => outcome switch
+    {
+        "pending" => "待审批",
+        "denied" => "已拒绝",
+        _ => "已审批"
     };
 }

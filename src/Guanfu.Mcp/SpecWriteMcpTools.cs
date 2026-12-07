@@ -100,11 +100,26 @@ public sealed class SpecWriteMcpTools(
     IProjectScopeResolver? scopeResolver = null,
     IAgentSessionAccessor? sessions = null)
 {
-    /// <summary>整条摘要的预算（字符）。审批页上只显示这一句，没上限的话人翻不到「批准」。</summary>
-    private const int SummaryBudget = 2000;
+    /// <summary>
+    /// 完成定义那一段（新增 + 移除）合计的上限。
+    ///
+    /// 每一条都露面（单条超长才截断，见 <see cref="DodItemBudget"/>）；
+    /// 只有一种情况收成「等 N 条」：条数多到离谱（上百条整份重写），
+    /// 那时候逐条列出来整句摘要又会撑爆审批页。
+    /// </summary>
+    private const int DodSectionBudget = 4000;
 
-    /// <summary>单个文本字段的前后值各截多少字符。</summary>
+    /// <summary>完成定义单条的预算（字符）—— 完成定义是一行一条的，超长的极少。</summary>
+    private const int DodItemBudget = 60;
+
+    /// <summary>五个文本字段的改动合计的预算（字符）。审批页上只显示这一句，没上限的话人翻不到「批准」。</summary>
+    private const int TextChangesBudget = 2000;
+
+    /// <summary>文本字段的前后值各截多少字符：预算宽裕时。</summary>
     private const int TextSnippetBudget = 300;
+
+    /// <summary>文本字段的前后值各截多少字符：预算紧了先缩到这里。</summary>
+    private const int TextBriefBudget = 60;
 
     [McpServerTool(Name = "guanfu_set_project_spec")]
     [McpRequiresApproval]
@@ -264,86 +279,117 @@ public sealed class SpecWriteMcpTools(
     /// <summary>
     /// 给人看的摘要 —— 审批页上除了这一句什么也没显示，
     /// 所以「改哪些字段、DoD 从几条变成几条」必须写在这里（规矩 20 的同一口气）。
+    ///
+    /// 两段各有各的预算（见 <see cref="ListDefinitionOfDone"/> 与 <see cref="AppendTextChanges"/>），
+    /// 但有一条是共同的：**哪几处改了永远说全** —— 人签的字得覆盖到他看见的每一处。
     /// </summary>
     private static string BuildSummary(ProjectSpecDto current, ProjectSpecInput next, string scopeLabel)
     {
-        var changes = new List<string>();
+        var parts = new List<string>();
 
         var currentDoD = current.DefinitionOfDone;
         var nextDoD = next.DefinitionOfDone ?? Array.Empty<string>();
 
-        changes.Add($"完成定义 {currentDoD.Count} 条 → {nextDoD.Count} 条");
+        parts.Add($"完成定义 {currentDoD.Count} 条 → {nextDoD.Count} 条");
 
         var added = nextDoD.Where(i => !currentDoD.Contains(i, StringComparer.Ordinal)).ToList();
         var removed = currentDoD.Where(i => !nextDoD.Contains(i, StringComparer.Ordinal)).ToList();
 
+        var dodBudget = DodSectionBudget;
         if (added.Count > 0)
         {
-            changes.Add($"新增：{ListDefinitionOfDone(added)}");
+            parts.Add($"新增：{ListDefinitionOfDone(added, ref dodBudget)}");
         }
 
         if (removed.Count > 0)
         {
-            changes.Add($"移除：{ListDefinitionOfDone(removed)}");
+            parts.Add($"移除：{ListDefinitionOfDone(removed, ref dodBudget)}");
         }
 
-        AddTextChange(changes, "项目目标", current.Purpose, next.Purpose);
-        AddTextChange(changes, "提交信息约定", current.CommitConvention, next.CommitConvention);
-        AddTextChange(changes, "测试命令", current.TestCommand, next.TestCommand);
-        AddTextChange(changes, "分支命名约定", current.BranchConvention, next.BranchConvention);
-        AddTextChange(changes, "红线与禁忌", current.Guardrails, next.Guardrails);
-
-        // 整条摘要也要有预算：五个文本字段各带前后全文的话，一句摘要能到几万字，
-        // 审批页上人翻不到「批准」按钮。超了就写明还差几项 —— 全文在审批的「查看原始请求」里。
-        // 第一条（完成定义几条 → 几条）永远留着：它最短，也最该让人一眼看见。
-        var parts = new List<string>();
-        var used = 0;
-        foreach (var change in changes)
-        {
-            if (parts.Count > 0 && used + change.Length > SummaryBudget)
-            {
-                parts.Add($"等 {changes.Count - parts.Count} 项改动没列出来");
-                break;
-            }
-
-            parts.Add(change);
-            used += change.Length + 1;
-        }
+        var textChanges = new List<(string Label, string? Before, string? After)>();
+        AddTextChange(textChanges, "项目目标", current.Purpose, next.Purpose);
+        AddTextChange(textChanges, "提交信息约定", current.CommitConvention, next.CommitConvention);
+        AddTextChange(textChanges, "测试命令", current.TestCommand, next.TestCommand);
+        AddTextChange(textChanges, "分支命名约定", current.BranchConvention, next.BranchConvention);
+        AddTextChange(textChanges, "红线与禁忌", current.Guardrails, next.Guardrails);
+        AppendTextChanges(parts, textChanges);
 
         return $"修改{scopeLabel}的规约：{string.Join("；", parts)}。";
     }
 
     /// <summary>
-    /// 完成定义的改动**逐条列全** —— 它是评审的尺子，人签的字得覆盖到每一条，
-    /// 只列前三条的话，第四条起是签了个没看见。超过预算才截断，并写明还差几条
-    /// （全文在审批的「查看原始请求」里）。
+    /// 完成定义的改动**逐条列全**（规矩 36）—— 它是评审的尺子，人签的字得覆盖到每一条：
+    /// 每一条都露面，单条超长才截断。整条丢掉、只写「等 N 条」的话，那几条就是签了个没看见。
+    ///
+    /// 唯一的例外是条数多到离谱（<paramref name="budget"/> 用完），
+    /// 那时收成「等 N 条」并写明还差几条 —— 全文在审批的「查看原始请求」里。
     /// </summary>
-    private static string ListDefinitionOfDone(IReadOnlyList<string> items)
+    private static string ListDefinitionOfDone(IReadOnlyList<string> items, ref int budget)
     {
-        const int budget = 700;
-        const int maxItemLength = 200;
-
         var listed = new List<string>();
-        var used = 0;
 
         foreach (var item in items)
         {
-            var text = item.Length > maxItemLength ? item[..maxItemLength] + "…" : item;
+            var text = item.Length > DodItemBudget ? item[..DodItemBudget] + "…" : item;
 
-            if (listed.Count > 0 && used + text.Length > budget)
+            if (budget < text.Length)
             {
-                return $"{string.Join("、", listed)} 等 {items.Count - listed.Count} 条";
+                // 这一段一条都还没列就超了（上一段「新增」把预算用光）：别写出「 等 N 条」这种带空档的
+                return listed.Count == 0
+                    ? $"等 {items.Count} 条"
+                    : $"{string.Join("、", listed)} 等 {items.Count - listed.Count} 条";
             }
 
+            budget -= text.Length + 1;
             listed.Add(text);
-            used += text.Length + 1;
         }
 
         return string.Join("、", listed);
     }
 
+    /// <summary>
+    /// 文本字段的改动合计有预算：五个字段各带前后全文的话，一句摘要能到几万字，
+    /// 审批页上人翻不到「批准」按钮。预算紧了先把片段缩短，再紧就只列字段名 ——
+    /// **哪几个字段改了永远说全**，整项省略的话，人签的字就覆盖不到他没看见的那一项。
+    /// 全文在审批的「查看原始请求」里。
+    /// </summary>
+    private static void AppendTextChanges(
+        List<string> parts,
+        List<(string Label, string? Before, string? After)> changes)
+    {
+        var used = 0;
+
+        foreach (var change in changes)
+        {
+            var full = Format(change, TextSnippetBudget);
+            var brief = Format(change, TextBriefBudget);
+
+            string text;
+            if (used + full.Length <= TextChangesBudget)
+            {
+                text = full;
+                used += full.Length;
+            }
+            else if (used + brief.Length <= TextChangesBudget)
+            {
+                text = brief;
+                used += brief.Length;
+            }
+            else
+            {
+                text = $"{change.Label}也有改动（内容见原始请求）";
+            }
+
+            parts.Add(text);
+        }
+    }
+
+    private static string Format((string Label, string? Before, string? After) change, int snippetBudget) =>
+        $"{change.Label}「{Snippet(change.Before, snippetBudget)}」→「{Snippet(change.After, snippetBudget)}」";
+
     /// <summary>只有真变了才写进摘要 —— 一样的东西不该占人的眼睛。</summary>
-    private static void AddTextChange(List<string> changes, string label, string? before, string? after)
+    private static void AddTextChange(
+        List<(string Label, string? Before, string? After)> changes, string label, string? before, string? after)
     {
         var b = string.IsNullOrWhiteSpace(before) ? null : before.Trim();
         var a = string.IsNullOrWhiteSpace(after) ? null : after.Trim();
@@ -353,15 +399,15 @@ public sealed class SpecWriteMcpTools(
             return;
         }
 
-        changes.Add($"{label}「{Snippet(b)}」→「{Snippet(a)}」");
+        changes.Add((label, b, a));
     }
 
     /// <summary>
-    /// 单个字段的前后值各截一段：全文照抄的话，一条摘要就能把审批页撑爆。
+    /// 字段值的片段：全文照抄的话，一条摘要就能把审批页撑爆。
     /// 截断处写省略号，全文在审批的「查看原始请求」里。
     /// </summary>
-    private static string Snippet(string? text) =>
+    private static string Snippet(string? text, int budget) =>
         text is null
             ? "（空）"
-            : text.Length > TextSnippetBudget ? text[..TextSnippetBudget] + "…" : text;
+            : text.Length > budget ? text[..budget] + "…" : text;
 }

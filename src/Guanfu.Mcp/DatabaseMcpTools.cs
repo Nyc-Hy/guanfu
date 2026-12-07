@@ -98,6 +98,12 @@ public sealed class DatabaseMcpTools(
             "当前调用没有绑定项目。请显式传 projectId。");
     }
 
+    /// <summary>
+    /// <c>callerId</c> 参数的说明 —— 原工具与别名共用一份，两处各写一遍迟早不一样。
+    /// </summary>
+    private const string CallerIdDescription =
+        "审计里的调用方标识，不是选库的参数：它要是本项目某个连接的名字（比如把库名误填到了这里），会被拒。选库请用 connectionId 或 connectionName。";
+
     [McpServerTool(Name = "db_query")]
     [Description(
         "只读查询 SQL Server。用 db_list_connections 查看连接，传 connectionId 或 connectionName 选库，省略则用默认连接。返回实际连接名、服务器、数据库和行集。" +
@@ -107,7 +113,8 @@ public sealed class DatabaseMcpTools(
     public async Task<DbQueryToolResult> QueryAsync(
         Guid? projectId = null,
         string? sql = null,
-        [Description("审计里的调用者标识。传此参数时请同时用 connectionId 或 connectionName 指定数据库。")] string? callerId = null,
+        [Description(CallerIdDescription)]
+        string? callerId = null,
         int maxRows = 200,
         CancellationToken cancellationToken = default,
         Guid? connectionId = null,
@@ -127,6 +134,9 @@ public sealed class DatabaseMcpTools(
             {
                 throw new GuanfuException("SQL 不能为空。");
             }
+
+            // 空白的调用方标识等于没给：别让一串空格落进审计的「谁调的」里
+            callerId = string.IsNullOrWhiteSpace(callerId) ? null : callerId.Trim();
 
             scope = await ResolveScopeAsync(projectId, cancellationToken);
 
@@ -263,7 +273,19 @@ public sealed class DatabaseMcpTools(
 
         if (callerId is not null && id is null && name is null)
         {
-            throw new GuanfuException("callerId 仅用于审计。请用 connectionId 或 connectionName 明确选择查询库。");
+            // callerId 是审计用的调用方标识，不是选库的参数。把连接名误填到这里时不能悄悄落到默认库上
+            // （那是查错库）—— 所以值恰好是本项目某个连接的名字就拒。
+            // 只拦这一种：正常的调用方标识（agent-1 这种）照常走默认库。
+            // 以前是「传了 callerId 就必须指定连接」一律拒，正当的调用也被挡在外面。
+            var looksLikeConnection = (await connections.ListAsync(projectId, ct))
+                .Any(c => string.Equals(c.Name, callerId.Trim(), StringComparison.OrdinalIgnoreCase));
+
+            if (looksLikeConnection)
+            {
+                throw new GuanfuException(
+                    "callerId 是审计用的调用方标识，不是选库的参数 —— 它正好是本项目一个连接的名字。" +
+                    "选库请用 connectionName 或 connectionId，callerId 另填调用方标识。");
+            }
         }
 
         if (name is not null)
@@ -932,7 +954,8 @@ public sealed class DatabaseMcpTools(
     public Task<DbQueryToolResult> QueryAliasAsync(
         Guid? projectId = null,
         string? sql = null,
-        [Description("审计里的调用者标识。传此参数时请同时用 connectionId 或 connectionName 指定数据库。")] string? callerId = null,
+        [Description(CallerIdDescription)]
+        string? callerId = null,
         int maxRows = 200,
         CancellationToken cancellationToken = default,
         Guid? connectionId = null,

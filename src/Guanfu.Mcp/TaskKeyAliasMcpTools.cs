@@ -50,7 +50,10 @@ public sealed class TaskKeyAliasMcpTools(
         try
         {
             var id = await ResolveTaskIdAsync(taskId, taskKey, projectId, cancellationToken);
-            var actor = sessions?.CurrentCredential?.Subject;
+            // 登记人与别的工具同一个口径（TaskService.ResolveActor）：agent 凭证说了算，
+            // 没有凭证时回落到会话 / 请求头里的 agent。只认凭证的话，单人本机模式下
+            // agent 没有凭证，登记人永远是空的，界面上只剩一个「—」，流水里的 actor 也是空的。
+            var actor = sessions?.CurrentAgentId;
             // 走工具登记的是 agent 干的 —— 账本上的来源别记成「人」
             var alias = await aliases.RegisterAsync(
                 id, oldKey ?? string.Empty, actor, note, cancellationToken, TaskEventSource.Agent);

@@ -240,7 +240,18 @@ public sealed class TaskKeyAliasService(
         // 重试还会再记一条。
         await using var transaction = await db.BeginWriteTransactionAsync(cancellationToken);
 
-        // 先记账再删：账本里留一笔「谁、什么时候把哪个旧号删了」，删完就查不到它曾经指过谁了
+        // 先删、删到了才记账（同一个写事务里，先后不影响原子性）：
+        // 别名是事务外读的 —— 两个请求同时删同一条时，后进来的那个删到 0 行，
+        // 这时候再记一笔就成了「两条删除流水，旧号却只删过一次」。
+        // 抛出去，事务随之回滚；对调用方来说就是「这条旧号已经不在了」，
+        // 与一开始读不到是同一个说法。
+        var removed = await db.TaskKeyAliases.Where(a => a.Id == aliasId).ExecuteDeleteAsync(cancellationToken);
+        if (removed == 0)
+        {
+            throw new NotFoundException("旧编号别名", aliasId);
+        }
+
+        // 账本里留一笔「谁、什么时候把哪个旧号删了」—— 删完就查不到它曾经指过谁了
         db.StatusEvents.Add(new StatusEvent
         {
             TaskId = alias.TaskId,
@@ -258,8 +269,6 @@ public sealed class TaskKeyAliasService(
             CreatedAt = clock.UtcNow
         });
         await db.SaveChangesAsync(cancellationToken);
-
-        await db.TaskKeyAliases.Where(a => a.Id == aliasId).ExecuteDeleteAsync(cancellationToken);
 
         await transaction.CommitAsync(cancellationToken);
     }

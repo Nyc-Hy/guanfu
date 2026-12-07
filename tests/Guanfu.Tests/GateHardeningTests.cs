@@ -167,8 +167,16 @@ public class GateHardeningTests
         var byName = await tools.QueryAsync(project.Id, "SELECT 1", connectionName: "cep-sit");
         var byId = await tools.QueryAsync(project.Id, "SELECT 1", callerId: "test-agent", connectionId: sit.Id);
         var fallback = await tools.QueryAsync(project.Id, "SELECT 1");
+
+        // 把连接名误填进 callerId：不能悄悄落到默认库上（那是查错库）
         var callerOnly = await tools.QueryAsync(project.Id, "SELECT 1", callerId: "CEP-SIT");
-        var callerOnlyWithSingleConnection = await tools.QueryAsync(other.Id, "SELECT 1", callerId: "CEP-SIT");
+        var callerOnlyOtherCase = await tools.QueryAsync(project.Id, "SELECT 1", callerId: "cep-sit");
+
+        // callerId 不是本项目的连接名：它就是个调用方标识，照常走默认库 ——
+        // 以前是「传了 callerId 就必须指定连接」一律拒，正当的调用也被挡在外面
+        var plainCaller = await tools.QueryAsync(project.Id, "SELECT 1", callerId: "test-agent");
+        var callerIsAnotherProjectsConnection = await tools.QueryAsync(other.Id, "SELECT 1", callerId: "CEP-SIT");
+
         var missing = await tools.QueryAsync(project.Id, "SELECT 1", connectionName: "missing");
         var crossed = await tools.QueryAsync(project.Id, "SELECT 1", connectionId: unrelated.Id);
         Assert.True(byName.Ok);
@@ -178,10 +186,16 @@ public class GateHardeningTests
         Assert.Equal(defaultConnection.Id, fallback.ConnectionId);
         Assert.False(callerOnly.Ok);
         Assert.Contains("connectionName", callerOnly.Error);
-        Assert.False(callerOnlyWithSingleConnection.Ok);
+        Assert.False(callerOnlyOtherCase.Ok);
+        Assert.True(plainCaller.Ok, plainCaller.Error);
+        Assert.Equal(defaultConnection.Id, plainCaller.ConnectionId);
+        Assert.True(callerIsAnotherProjectsConnection.Ok, callerIsAnotherProjectsConnection.Error);
+        Assert.Equal(unrelated.Id, callerIsAnotherProjectsConnection.ConnectionId);
         Assert.False(missing.Ok);
         Assert.False(crossed.Ok);
-        Assert.Equal(new[] { sit.Id, sit.Id, defaultConnection.Id }, runner.QueriedConnections);
+        Assert.Equal(
+            new[] { sit.Id, sit.Id, defaultConnection.Id, defaultConnection.Id, unrelated.Id },
+            runner.QueriedConnections);
     }
 
     [Fact]
