@@ -2166,13 +2166,23 @@ public sealed class TaskService(
         }
         catch (GuanfuException ex)
         {
-            throw new GuanfuException(prefix + ex.Message, ex);
+            // 读不到 git 时**照旧拒绝**（规矩 10）：读不出当前分支就没法证明人在对的分支上，
+            // 放行等于给「绕过守卫」开一条路。但要把「为什么读不到」和「怎么排查」写清楚 ——
+            // 以前只有一句「无法读取本地仓库的分支」，卡住的人不知道该找谁、怎么绕。
+            throw new GuanfuException(
+                prefix + "观复读不到本地仓库的当前分支，所以没法确认人在对的分支上。" + Environment.NewLine +
+                $"原因：{ex.Message}" + Environment.NewLine +
+                "排查：① 运行观复的那个账号能不能读这个目录；② git 在不在 PATH 上；" +
+                "③ 仓库是不是正在等 GPG 口令、索引被锁（.git/index.lock），或 10 秒内没响应。" + Environment.NewLine +
+                "确实要过这一关：把任务的分支绑定解除（branch 传空字符串），或修好仓库后重试。",
+                ex);
         }
 
         if (!string.Equals(actual, expected, StringComparison.Ordinal))
         {
             var current = actual is null ? "仓库当前处于游离 HEAD" : $"仓库当前分支为「{actual}」";
-            throw new GuanfuException($"{prefix}{current}，请切回「{expected}」后重试。");
+            throw new GuanfuException(
+                $"{prefix}{current}，请切回「{expected}」后重试（cd {directory} && git switch {expected}）。");
         }
     }
 
