@@ -26,14 +26,18 @@ public class GateHardeningTests
     private sealed class FakeSqlRunner : ISqlCommandRunner
     {
         public List<string> Executed { get; } = new();
+        public List<Guid> QueriedConnections { get; } = new();
         public Action? OnExecute { get; init; }
         public SqlQueryResult? QueryResult { get; init; }
 
         public SqlStatementAnalysis Analyze(string sql) => SqlStatementClassifier.Classify(sql);
 
         public Task<SqlQueryResult> QueryAsync(
-            DbConnectionConfig config, string sql, int maxRows = 200, CancellationToken cancellationToken = default) =>
-            Task.FromResult(QueryResult ?? new SqlQueryResult([], [], false, maxRows, TimeSpan.Zero));
+            DbConnectionConfig config, string sql, int maxRows = 200, CancellationToken cancellationToken = default)
+        {
+            QueriedConnections.Add(config.Id);
+            return Task.FromResult(QueryResult ?? new SqlQueryResult([], [], false, maxRows, TimeSpan.Zero));
+        }
 
         public Task<SqlExecResult> ExecuteAsync(
             DbConnectionConfig config, string sql, CancellationToken cancellationToken = default)
@@ -147,6 +151,38 @@ public class GateHardeningTests
     }
 
     // ---- B2：调用方取消也要把审批收干净 ----
+
+    [Fact]
+    public async Task 查询可明确选择非默认库且无效连接不会回退()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("多库");
+        var defaultConnection = await host.DbConnections.CreateAsync(project.Id, "UAT", "srv-uat", "uat", null, null);
+        var sit = await host.DbConnections.CreateAsync(project.Id, "CEP-SIT", "srv-sit", "sit", null, null, isDefault: false);
+        var other = await host.Projects.CreateAsync("别的项目");
+        var unrelated = await host.DbConnections.CreateAsync(other.Id, "OTHER", "srv-other", "other", null, null);
+        var runner = new FakeSqlRunner();
+        var tools = new DatabaseMcpTools(host.DbConnections, runner, host.Gate, host.Approvals, host.Audit, host.Clock);
+
+        var byName = await tools.QueryAsync(project.Id, "SELECT 1", connectionName: "cep-sit");
+        var byId = await tools.QueryAsync(project.Id, "SELECT 1", callerId: "test-agent", connectionId: sit.Id);
+        var fallback = await tools.QueryAsync(project.Id, "SELECT 1");
+        var callerOnly = await tools.QueryAsync(project.Id, "SELECT 1", callerId: "CEP-SIT");
+        var callerOnlyWithSingleConnection = await tools.QueryAsync(other.Id, "SELECT 1", callerId: "CEP-SIT");
+        var missing = await tools.QueryAsync(project.Id, "SELECT 1", connectionName: "missing");
+        var crossed = await tools.QueryAsync(project.Id, "SELECT 1", connectionId: unrelated.Id);
+        Assert.True(byName.Ok);
+        Assert.Equal(sit.Id, byName.ConnectionId);
+        Assert.Equal("srv-sit", byName.Server);
+        Assert.Equal("sit", byId.Database);
+        Assert.Equal(defaultConnection.Id, fallback.ConnectionId);
+        Assert.False(callerOnly.Ok);
+        Assert.Contains("connectionName", callerOnly.Error);
+        Assert.False(callerOnlyWithSingleConnection.Ok);
+        Assert.False(missing.Ok);
+        Assert.False(crossed.Ok);
+        Assert.Equal(new[] { sit.Id, sit.Id, defaultConnection.Id }, runner.QueriedConnections);
+    }
 
     [Fact]
     public async Task 调用方取消后审批不会卡在执行中()

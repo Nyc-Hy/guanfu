@@ -17,7 +17,8 @@ public interface IArtifactService
     Task<IReadOnlyList<ArtifactDto>> ListAsync(Guid taskId, CancellationToken cancellationToken = default);
 
     Task<TaskHistoryPage<ArtifactDto>> ListPageAsync(Guid taskId, int pageIndex, int pageSize,
-        ArtifactType? type = null, string? keyword = null, CancellationToken cancellationToken = default, Guid? focus = null);
+        ArtifactType? type = null, string? keyword = null, CancellationToken cancellationToken = default, Guid? focus = null,
+        bool documentsOnly = false);
 
     Task<ArtifactDto> GetAsync(Guid taskId, Guid artifactId, CancellationToken cancellationToken = default);
 
@@ -32,7 +33,8 @@ public interface IArtifactService
         string? content,
         string? editor,
         string? note,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        TaskEventSource source = TaskEventSource.Human);
 
     /// <summary>版本的改动历史（新到旧）。</summary>
     Task<IReadOnlyList<ArtifactRevisionDto>> ListRevisionsAsync(
@@ -59,6 +61,9 @@ public sealed class ArtifactService(
     IClock clock,
     ICurrentMemberScope? currentMember = null) : IArtifactService
 {
+    internal static readonly ArtifactType[] DocumentTypes =
+        [ArtifactType.Document, ArtifactType.DesignDoc, ArtifactType.Plan, ArtifactType.TestReport, ArtifactType.DeployRecord];
+
     public async Task<IReadOnlyList<ArtifactDto>> ListAsync(
         Guid taskId,
         CancellationToken cancellationToken = default)
@@ -80,9 +85,14 @@ public sealed class ArtifactService(
     }
 
     public async Task<TaskHistoryPage<ArtifactDto>> ListPageAsync(Guid taskId, int pageIndex, int pageSize,
-        ArtifactType? type = null, string? keyword = null, CancellationToken cancellationToken = default, Guid? focus = null)
+        ArtifactType? type = null, string? keyword = null, CancellationToken cancellationToken = default, Guid? focus = null,
+        bool documentsOnly = false)
     {
         var query = VisibleArtifacts(taskId);
+        if (documentsOnly)
+        {
+            query = query.Where(a => DocumentTypes.Contains(a.Type));
+        }
         if (type is not null)
         {
             query = query.Where(artifact => artifact.Type == type.Value);
@@ -101,13 +111,14 @@ public sealed class ArtifactService(
         var ordered = focus is { } focused
             ? query.OrderByDescending(artifact => artifact.Id == focused).ThenByDescending(artifact => artifact.CreatedAt)
             : query.OrderByDescending(artifact => artifact.CreatedAt);
-        var rows = await ordered.ThenByDescending(artifact => artifact.Id)
-            .Skip(pageIndex * pageSize).Take(pageSize)
-            .Select(a => new ArtifactDto(a.Id, a.Type.ToString(), a.Title, null, a.ExternalPath, a.CommitSha, a.Branch,
-                a.Author, a.CreatedAt, a.Revision, a.UpdatedAt, a.EditedBy))
-            .ToListAsync(cancellationToken);
+        var page = ordered.ThenByDescending(artifact => artifact.Id).Skip(pageIndex * pageSize).Take(pageSize);
+        var rows = await ProjectRows(page, includeContent: false).ToListAsync(cancellationToken);
         return new(rows, total, pageIndex);
     }
+
+    internal static IQueryable<ArtifactDto> ProjectRows(IQueryable<Artifact> rows, bool includeContent) =>
+        rows.Select(a => new ArtifactDto(a.Id, a.Type.ToString(), a.Title, includeContent ? a.Content : null,
+            a.ExternalPath, a.CommitSha, a.Branch, a.Author, a.CreatedAt, a.Revision, a.UpdatedAt, a.EditedBy));
 
     public async Task<ArtifactDto> GetAsync(Guid taskId, Guid artifactId, CancellationToken cancellationToken = default)
     {
@@ -123,7 +134,8 @@ public sealed class ArtifactService(
         string? content,
         string? editor,
         string? note,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        TaskEventSource source = TaskEventSource.Human)
     {
         // **当前值要从库里再读一遍**。
         //
@@ -132,38 +144,54 @@ public sealed class ArtifactService(
         // 拿到的还是旧值 —— 表现就是「版本号算错了」（同一个号出现两版）。
         //
         // 所以这里拿一份不走跟踪的快照当基准，改动写回跟踪的那份。
-        var current = await db.Artifacts
-            .AsNoTracking()
-            .FirstOrDefaultAsync(a => a.Id == artifactId && a.TaskId == taskId, cancellationToken)
+        await using var transaction = await db.BeginWriteTransactionAsync(cancellationToken);
+        var current = await VisibleArtifacts(taskId).SingleOrDefaultAsync(a => a.Id == artifactId, cancellationToken)
             ?? throw new NotFoundException("产物", artifactId);
+        var result = await ReviseAsync(db, current, title, content, editor, note, clock.UtcNow,
+            source, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return result;
+    }
 
-        var artifact = await db.Artifacts
-            .FirstOrDefaultAsync(a => a.Id == artifactId && a.TaskId == taskId, cancellationToken)
-            ?? throw new NotFoundException("产物", artifactId);
-
+    // 调用方已取得写事务。以同一份库中快照计算版本号和历史，覆盖重传与人工编辑。
+    internal static async Task<ArtifactDto> ReviseAsync(IAppDbContext db, Artifact current,
+        string? title, string? content, string? editor, string? note, DateTimeOffset now,
+        TaskEventSource source, CancellationToken cancellationToken, string? externalPath = null,
+        string? commitSha = null, string? branch = null, DateTimeOffset? occurredAt = null)
+    {
+        var taskId = current.TaskId;
         var task = await db.Tasks
             .FirstOrDefaultAsync(t => t.Id == taskId, cancellationToken)
             ?? throw new NotFoundException("任务", taskId);
 
-        var now = clock.UtcNow;
         var newTitle = title is null ? current.Title : title.Trim();
         var newContent = content ?? current.Content;
 
         if (string.Equals(newTitle, current.Title, StringComparison.Ordinal)
-            && string.Equals(newContent, current.Content, StringComparison.Ordinal))
+            && string.Equals(newContent, current.Content, StringComparison.Ordinal)
+            && (externalPath is null || externalPath == current.ExternalPath)
+            && (commitSha is null || commitSha == current.CommitSha)
+            && (branch is null || branch == current.Branch))
         {
             // 没改就别造一版 —— 历史里全是「改了一模一样的」没人看得下去
-            return ToDto(artifact);
+            return ToDto(current);
         }
 
         // 第一版（登记时那版）先补进历史，之后每一版都在表里。
-        await EnsureRevisionRowAsync(artifact, current, cancellationToken);
+        await EnsureRevisionRowAsync(db, current, cancellationToken);
+
+        var artifact = await db.Artifacts.SingleAsync(a => a.Id == current.Id, cancellationToken);
+        // 同一 DbContext 可能跟踪着人工打开详情时的旧值。
+        await db.Artifacts.Entry(artifact).ReloadAsync(cancellationToken);
 
         artifact.Revision = current.Revision + 1;
         artifact.Title = newTitle;
         artifact.Content = newContent;
+        artifact.ExternalPath = externalPath ?? current.ExternalPath;
+        artifact.CommitSha = commitSha ?? current.CommitSha;
+        artifact.Branch = branch ?? current.Branch;
         artifact.UpdatedAt = now;
-        artifact.EditedBy = string.IsNullOrWhiteSpace(editor) ? "human" : editor.Trim();
+        artifact.EditedBy = string.IsNullOrWhiteSpace(editor) ? (source == TaskEventSource.Human ? "human" : null) : editor.Trim();
 
         db.ArtifactRevisions.Add(new ArtifactRevision
         {
@@ -184,7 +212,7 @@ public sealed class ArtifactService(
             TaskId = taskId,
             FromStatus = null,
             ToStatus = null,
-            Source = TaskEventSource.Human,
+            Source = source,
             Actor = artifact.EditedBy,
             Note = $"改了产物「{artifact.Title}」（第 {artifact.Revision} 版）",
             EventType = TaskEventTypes.ArtifactUpdated,
@@ -194,9 +222,11 @@ public sealed class ArtifactService(
                 title = artifact.Title,
                 version = artifact.Revision,
                 editor = artifact.EditedBy,
+                artifact.ExternalPath, artifact.CommitSha, artifact.Branch, occurredAt,
                 note
             }),
-            CreatedAt = now
+            CreatedAt = now,
+            OccurredAt = occurredAt
         });
 
         await db.SaveChangesAsync(cancellationToken);
@@ -252,13 +282,13 @@ public sealed class ArtifactService(
     }
 
     /// <summary>当前这一版在历史表里没有就补一条（登记时那版）。</summary>
-    private async Task EnsureRevisionRowAsync(
-        Artifact artifact,
+    private static async Task EnsureRevisionRowAsync(
+        IAppDbContext db,
         Artifact current,
         CancellationToken cancellationToken)
     {
         var exists = await db.ArtifactRevisions
-            .AnyAsync(r => r.ArtifactId == artifact.Id && r.Version == current.Revision, cancellationToken);
+            .AnyAsync(r => r.ArtifactId == current.Id && r.Version == current.Revision, cancellationToken);
 
         if (exists)
         {
@@ -267,7 +297,7 @@ public sealed class ArtifactService(
 
         db.ArtifactRevisions.Add(new ArtifactRevision
         {
-            ArtifactId = artifact.Id,
+            ArtifactId = current.Id,
             Version = current.Revision,
             Title = current.Title,
             Content = current.Content,

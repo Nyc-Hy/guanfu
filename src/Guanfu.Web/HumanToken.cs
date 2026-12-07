@@ -34,7 +34,7 @@ public static class HumanTokenPolicy
     /// 多给一点信息就多给攻击者一点信息。
     /// </summary>
     public const string UnauthorizedBody =
-        "{\"ok\":false,\"error\":\"该端点需要人工凭证：请从启动观复的控制台复制 token，" +
+        "{\"ok\":false,\"error\":\"该端点需要人工凭证：请从服务端数据目录（GUANFU_HOME，默认 ~/.guanfu）的 .human-token 文件或启动控制台读取 token，" +
         "通过请求头 " + HeaderName + " 或 Cookie " + CookieName + " 传入。\"}";
 
     /// <summary>

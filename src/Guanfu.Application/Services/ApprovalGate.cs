@@ -69,13 +69,18 @@ public sealed class ApprovalGate(IApprovalService approvals) : IApprovalGate
             toolName, kind, payload, summary, requestedBy, taskId, projectId,
             ApprovalService.DefaultTtlMinutes, cancellationToken, requesterMemberId);
 
-        var decided = await approvals.AwaitAsync(approval.Id, Math.Clamp(waitSeconds, 1, 300), cancellationToken);
+        var decided = waitSeconds <= 0
+            ? approval
+            : await approvals.AwaitAsync(approval.Id, Math.Min(waitSeconds, 300), cancellationToken);
 
         if (decided.Status != nameof(ApprovalStatus.Approved))
         {
-            var message = decided.Status == nameof(ApprovalStatus.Rejected)
-                ? $"已被驳回，未执行。原因: {decided.DecisionReason}"
-                : $"仍在等待人工审批（当前状态 {decided.Status}）。批准后带 approvalId={decided.Id} 再次调用即可执行。";
+            var message = decided.Status switch
+            {
+                nameof(ApprovalStatus.Pending) => $"等待人工审批。用 guanfu_get_approval 查询，批准后带 approvalId={decided.Id} 和原 SQL 续跑。",
+                nameof(ApprovalStatus.Rejected) => $"已被驳回，未执行。原因: {decided.DecisionReason}",
+                _ => $"审批状态为 {decided.Status}，请查询审批记录并确认结果。"
+            };
 
             return new ApprovalGateResult(false, decided.Id, decided.Status, message);
         }

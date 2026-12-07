@@ -41,7 +41,7 @@ public sealed class PlanningMcpTools(
         }
 
         throw new GuanfuException(
-            "当前调用没有绑定项目，也没有传 projectId。请先调用 guanfu_bind_session。");
+            "当前调用没有绑定项目。请显式传 projectId。");
     }
 
     [McpServerTool(Name = "guanfu_list_milestones")]

@@ -55,9 +55,12 @@ def main() -> int:
     other = rest_json(rest, "POST", "/api/projects", {"name": f"别的项目 {suffix}"})
     other_id = other["id"]
 
-    # 带工作目录的客户端 —— 告诉观复「我在这个目录干活」（以前由命令行桥接代劳，现在客户端自己带）
-    bound = Mcp(args.url, headers={"X-Guanfu-Repo": repo, "X-Guanfu-Agent": "e2e-agent"})
+    # 只用协议会话 ID 关联显式绑定，后续请求没有仓库头。
+    bound = Mcp(args.url)
     bound.initialize()
+    explicit = bound.call("guanfu_bind_session", {"repoPath": repo, "agentId": "e2e-agent"})
+    expect(explicit.get("ok") and "Mcp-Session-Id" in explicit.get("nextCallHint", ""),
+           "有状态客户端显式绑定成功并明确后续归属条件")
 
     # ── F2 不传 projectId 也能干活 ─────────────────────────────────
     print("\n-- F2 不传 projectId 也能干活（会话自动归属）--")
@@ -93,6 +96,30 @@ def main() -> int:
     task_id = created["id"]
     task_key = created.get("key")
     expect(bool(task_key), f"任务应有编号（实际：{task_key}）")
+    found = bound.call("guanfu_get_task_by_key", {"key": task_key})
+    expect((found.get("tasks") or [{}])[0].get("id") == task_id, "显式绑定后按编号找任务可省 projectId")
+    expect(bound.call("guanfu_get_project_spec", {}).get("projectId") == project_id,
+           "显式绑定后读取项目规约可省 projectId")
+    expect(bound.call("db_list_connections", {}) == [], "显式绑定后列数据库连接可省 projectId")
+
+    stateless = Mcp(args.url, headers={"MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/call",
+                                      "Mcp-Name": "guanfu_bind_session"})
+    stateless_result = stateless.call("guanfu_bind_session", {"repoPath": repo, "agentId": "stateless-agent"})
+    expect(stateless_result.get("ok") and "projectId=" in stateless_result.get("nextCallHint", ""),
+           "无状态绑定明确返回后续要传的 projectId 或请求头")
+    stateless.headers["Mcp-Name"] = "guanfu_get_task_by_key"
+    failure = stateless.call("guanfu_get_task_by_key", {"key": task_key})
+    expect(failure.get("ok") is False and "请显式传 projectId" in failure.get("error", ""),
+           "没有会话信息时直接提示传 projectId")
+    found = stateless.call("guanfu_get_task_by_key", {
+        "key": task_key, "projectId": stateless_result["session"]["projectId"],
+    })
+    expect((found.get("tasks") or [{}])[0].get("id") == task_id,
+           "无状态客户端可用绑定结果的 projectId 查任务")
+    stateless.headers["X-Guanfu-Session"] = stateless_result["session"]["id"]
+    found = stateless.call("guanfu_get_task_by_key", {"key": task_key})
+    expect((found.get("tasks") or [{}])[0].get("id") == task_id,
+           "无状态客户端带 X-Guanfu-Session 可按绑定项目查任务")
 
     claimed = bound.call("guanfu_claim_task", {"taskKey": task_key, "agentId": "e2e-agent"})
     expect(claimed.get("ok") is True, f"按编号认领应成功（实际：{claimed.get('error')}）")

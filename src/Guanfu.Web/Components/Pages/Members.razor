@@ -48,7 +48,7 @@
             }
             @if (!TokenAuthorized)
             {
-                <input class="wb-input" type="password" placeholder="@(MemberItems.Count > 0 ? "或粘贴人工 token（控制台里那串）" : "粘贴人工 token（控制台里那串）")"
+                <input class="wb-input" type="password" placeholder="@(MemberItems.Count > 0 ? "或粘贴人工凭证" : "粘贴人工凭证")"
                        @oninput="OnTokenInputChanged" />
                 <button class="wb-btn"
                         disabled="@string.IsNullOrWhiteSpace(TokenInput)"

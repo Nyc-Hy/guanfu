@@ -43,7 +43,7 @@ public static class McpServiceCollectionExtensions
                     "观复记录状态与产出。用开发机上的工具读取仓库、修改代码、运行测试和 Git。" +
                     "远程接入时用 projectId 选择项目，或使用单项目凭证；拿到任务 ID 后可直接用 taskId。" +
                     "典型流程：guanfu_get_task_by_key 按编号找任务 → guanfu_claim_task 领任务（带租约）→ " +
-                    "guanfu_get_context 取全量上下文（文档、计划、产出、事件、当前允许的状态迁移）→ " +
+                    "guanfu_get_context 取任务上下文（文档、计划、产出、事件、当前允许的状态迁移）→ " +
                     "guanfu_set_plan 回写需求理解与开发计划 → 开发 → " +
                     "guanfu_report_test_result 回写测试 → guanfu_update_status 推进状态 → " +
                     "guanfu_get_review_pack 取评审上下文，在本机按变更范围检查与跑测试，" +
@@ -144,7 +144,19 @@ public static class McpServiceCollectionExtensions
                 {
                     try
                     {
-                        return await next(context, cancellationToken);
+                        var result = await next(context, cancellationToken);
+                        if (result.IsError != true && result.Content is [TextContentBlock { Text: { } json }]
+                            && json.StartsWith('{') && json.Contains("\"ok\"", StringComparison.Ordinal))
+                        {
+                            // SDK 把业务 DTO 放进文本块。保留原结果（含允许迁移、审批号等），
+                            // 同时让协议客户端与外层审计看见业务失败。
+                            using var document = JsonDocument.Parse(json);
+                            if (document.RootElement.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.False)
+                            {
+                                result.IsError = true;
+                            }
+                        }
+                        return result;
                     }
                     catch (Exception ex)
                     {

@@ -111,7 +111,8 @@ public sealed record StatusEventDto(
 public sealed record TaskHistoryPage<T>(IReadOnlyList<T> Rows, int Total, int PageIndex);
 
 public sealed record TaskActivityOverviewDto(
-    int ArtifactCount, int EventCount, IReadOnlyList<string> EventTypes, int HandoffCount, StatusEventDto? LastHandoff);
+    int ArtifactCount, int EventCount, IReadOnlyList<string> EventTypes, int HandoffCount, StatusEventDto? LastHandoff,
+    int DocumentArtifactCount = 0);
 
 public sealed record DocumentDto(
     Guid Id,
@@ -152,6 +153,8 @@ public sealed record ArtifactDto(
     int Revision = 1,
     DateTimeOffset? UpdatedAt = null,
     string? EditedBy = null);
+
+public sealed record ArtifactContentPage(ArtifactDto Artifact, int TotalLength, int? NextOffset);
 
 /// <summary>搜到的产物。</summary>
 public sealed record ArtifactSearchHitDto(
@@ -347,7 +350,8 @@ public sealed record TaskContextDto(
     /// 项目级规约（人定的规矩）。agent 开工前要读 ——
     /// 「什么算做完」「提交怎么写」「测试怎么跑」都在这儿。
     /// </summary>
-    ProjectSpecDto? Spec = null);
+    ProjectSpecDto? Spec = null,
+    int? ArtifactTotal = null);
 
 /// <summary>
 /// 交接包：这个活现在是什么样、上一位留下了什么。

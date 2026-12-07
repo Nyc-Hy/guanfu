@@ -419,7 +419,8 @@ JSON 导出的 `reportFindings` 提供合并后的结果，同时保留 `finding
   `WITH c AS (...) SELECT` 与 `WITH c AS (...) UPDATE` 首关键字都是 WITH，`SELECT ... INTO` 会建表——
   只有 AST 分得开。判定逐语句：批处理里有一条写或认不出来，整条就不是只读。
   `OPENROWSET` / `OPENQUERY` / `OPENDATASOURCE` / `OPENXML` 一律 `Unknown`（外层像 SELECT，实质能跑任意 SQL）。
-- **`db_execute` 写通道**：必须审批（§7）。
+- 用 `db_list_connections` 查看当前项目的连接。查询可传 `connectionId` 或 `connectionName`，结果带实际选用的服务器和数据库。连接名须唯一。传审计标识 `callerId` 时须同时明确选库。要查询默认库，调用方身份可由会话或 `X-Guanfu-Agent` 请求头提供。
+- `db_execute` 遇到需审批的写入，默认立即返回 `Pending` 和 `approvalId`。用 `guanfu_get_approval` 查状态，批准后以相同 SQL 和审批号续跑。显式传正数 `waitSeconds` 可限时等待。重启后未到期的待审单仍可处理，待审过期后可重新申请。如果执行中断且标记 `outcomeUnknown`，请先人工确认写入结果。
 - **表级规则**（`db_list_rules` / 连接页）：某些表免审批写、某些表不许读——把高频低风险操作放开，把敏感表锁死。
 - 每次数据库调用都留记录：SQL 原文、目标库、影响行数、审批号、结果摘要。`/db-calls` 可查、可深链。
 
@@ -640,7 +641,7 @@ Claude Code 加 `--header "X-Guanfu-Token: <凭证>"`；Codex 加一行 `bearer_
 会话与归属：
 
 - 老协议客户端在 `initialize` 时拿到 `Mcp-Session-Id`，之后每次请求带着它——观复靠它认出「还是那次干活」。
-  新协议客户端按请求无状态服务，两种都支持。
+  无状态客户端在后续调用传绑定结果中的 `session.projectId`，或随请求发送 `X-Guanfu-Session: <session.id>`。
 - `guanfu_bind_session` 按**仓库目录**认项目：agent 工作目录落在哪个项目绑定范围内就绑哪个
   （包含关系，子目录也算）；多个命中取**最具体**的；一样长（分不出来）**就不绑**，让调用方显式指定。
 - 认领成功后任务挂到会话上，之后调用自动带 taskId。
@@ -649,8 +650,11 @@ Claude Code 加 `--header "X-Guanfu-Token: <凭证>"`；Codex 加一行 `bearer_
 - 调用方身份三层来源：工具显式 `callerId` → 会话里的 agent → 请求头 `X-Guanfu-Agent`（旧名 `X-Workbench-Agent` 仍然认）。
   自己的客户端建议在连接头里表明身份，审计里才有一列「是谁」。
 
-结果形状全局统一：所有工具返回 `ok` + `error`（成功时 error 为空）。
-工具真抛异常时中央兜底过滤器转成 `{ok:false,error}`，agent 永远看得到原因。
+MCP 客户端检查工具结果的 `isError`。业务拒绝同时返回 `isError: true` 和含 `ok: false` 的 JSON 正文。解析正文可取得 `error`、`allowedTransitions` 或 `approvalId`。HTTP 200 表示已收到协议响应。
+
+`guanfu_get_context` 默认返回前 50 条产物的元数据，`artifactLimit` 可调至 100。按 `artifactTotal` 和 `artifactOffset` 翻页，`excludeContent=false` 可连同正文取回。大产物用 `guanfu_get_artifact(taskId, artifactId)` 读取，按 `nextOffset` 继续。
+
+同一任务里，MCP 重传相同标题和类型会沿用产物 ID，改动递增版本，重复同一内容保留版本。历史重名时用 `guanfu_update_artifact` 按 ID 选择。文档、设计、计划、测试报告和部署记录也可在任务「文档」页签点开产出原件。
 
 产出靠**登记**：agent 用 `guanfu_add_artifact` 把脚本 / 报告交上来，人可以改（改完留版本）。
 观复不去 git 里数改了哪些文件 —— 那是它不碰的那一面。
