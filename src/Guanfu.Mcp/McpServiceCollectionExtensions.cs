@@ -96,7 +96,7 @@ public static class McpServiceCollectionExtensions
 
                         // 工具自己留痕的那几个跳过：它们记得更细（审批号、影响行数、
                         // 结果摘要、SQL 原文），中央这份补不回来，两边都写就成了一行两条。
-                        if (!ToolCallRecorder.SelfAuditedTools.Contains(name))
+                        if (!ToolCallRecorder.IsSelfAudited(name))
                         {
                             var recorder = context.Services?.GetService<ToolCallRecorder>();
                             var state = context.Services?.GetService<McpToolState>();
@@ -120,7 +120,7 @@ public static class McpServiceCollectionExtensions
                     {
                         // 工具抛异常时（内层的兜底过滤器会把它转成结构化错误），
                         // 这里也留一条「出错」，然后照原样抛出去。
-                        if (!ToolCallRecorder.SelfAuditedTools.Contains(name))
+                        if (!ToolCallRecorder.IsSelfAudited(name))
                         {
                             var recorder = context.Services?.GetService<ToolCallRecorder>();
                             if (recorder is not null)
@@ -261,7 +261,7 @@ public static class McpServiceCollectionExtensions
                             await authorization.EnsureAllowedAsync(
                                 context.Params.Name, context.Params.Arguments, cancellationToken);
                         }
-                        catch (GuanfuException) when (ToolCallRecorder.SelfAuditedTools.Contains(context.Params.Name))
+                        catch (GuanfuException) when (ToolCallRecorder.IsSelfAudited(context.Params.Name))
                         {
                             // 工具没执行，自带的审计不会发生，由门禁记一条拒绝。
                             var recorder = context.Services?.GetService<ToolCallRecorder>();

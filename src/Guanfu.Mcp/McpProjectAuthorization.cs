@@ -15,6 +15,9 @@ internal sealed class McpProjectAuthorization(
     public async Task EnsureAllowedAsync(
         string toolName, IDictionary<string, JsonElement>? arguments, CancellationToken cancellationToken)
     {
+        // 别名与原名同一套口径（见 McpToolAliases）。
+        toolName = McpToolAliases.Canonical(toolName);
+
         if (sessions.CurrentCredential is not { ProjectScope.Count: > 0 } credential)
         {
             return;

@@ -36,6 +36,13 @@ public sealed class ToolCallRecorder(
         "db_execute", "db_query", "db_schema"
     };
 
+    /// <summary>
+    /// 这个工具（别名也算）是不是自己留痕的。
+    /// 别名跟着原名走 —— 否则调 <c>guanfu_db_execute</c> 会记两行（工具自己一行 + 中央一行）。
+    /// </summary>
+    internal static bool IsSelfAudited(string toolName) =>
+        SelfAuditedTools.Contains(McpToolAliases.Canonical(toolName));
+
     /// <summary>参数里这些名字的值要抹掉 —— 免得明文落进审计表。</summary>
     internal static readonly HashSet<string> SensitiveArgumentNames = new(StringComparer.OrdinalIgnoreCase)
     {

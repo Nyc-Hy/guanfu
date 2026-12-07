@@ -421,8 +421,12 @@ def main() -> int:
     expect(not nothing.get("ok"), "标题和描述都不传应报错")
 
     events_after_rename = mcp.call("guanfu_list_events", {"taskId": task_id, "limit": 5})
-    event_types = [e.get("eventType") for e in events_after_rename] if isinstance(events_after_rename, list) else []
+    expect(isinstance(events_after_rename, dict) and events_after_rename.get("ok"),
+           "list_events 应返回带 ok 的分页结果")
+    event_types = [e.get("eventType") for e in events_after_rename.get("events") or []]
     expect("task.details_changed" in event_types, "改标题应在流水里留一笔")
+    expect(events_after_rename.get("total", 0) >= len(event_types) and "hasMore" in events_after_rename,
+           "list_events 应带 total 与 hasMore")
 
     patched = rest_json(rest, "PATCH", f"/api/tasks/{task_id}", {"title": "e2e 任务（REST 改的）"})
     expect(patched.get("title") == "e2e 任务（REST 改的）", "REST 的 PATCH /tasks/{id} 也能改标题")
@@ -437,8 +441,8 @@ def main() -> int:
     expect(updated.get("milestoneId") == destination_id and updated.get("title") == "e2e 任务（换迭代）",
            "按编号更新任务应同时返回新迭代和标题")
     events = mcp.call("guanfu_list_events", {"taskId": task_id, "limit": 5})
-    expect(isinstance(events, list) and any(e.get("eventType") == "milestone.assigned" and e.get("actor") == "e2e-agent"
-                                           for e in events), "改迭代应记录归属流水与操作人")
+    expect(any(e.get("eventType") == "milestone.assigned" and e.get("actor") == "e2e-agent"
+               for e in (events.get("events") or [])), "改迭代应记录归属流水与操作人")
     unchanged = mcp.call("guanfu_update_task", {"taskId": task_id, "description": "迭代保持原样"})
     expect(unchanged.get("milestoneId") == destination_id, "省略 milestoneId 应保留归属")
     rejected = mcp.call("guanfu_update_task", {

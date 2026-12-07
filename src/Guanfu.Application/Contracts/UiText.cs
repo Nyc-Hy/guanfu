@@ -233,18 +233,37 @@ public static class UiText
         "db_list_connections" => "查看数据库连接",
         "db_list_rules" => "查看表级规则",
         "db_test_connection" => "测试数据库连接",
+        // 同一批工具的 guanfu_ 前缀别名（新名字，旧名照旧可用）
+        "guanfu_db_query" => "查询数据库",
+        "guanfu_db_execute" => "执行 SQL",
+        "guanfu_db_schema" => "查看表结构",
+        "guanfu_db_list_connections" => "查看数据库连接",
+        "guanfu_db_list_rules" => "查看表级规则",
+        "guanfu_db_test_connection" => "测试数据库连接",
 
         // 审批
         "guanfu_revoke_approval" => "撤销审批",
 
         // 文档
         "doc_parse" => "解析文档",
+        "doc_upload" => "上传文档",
         "doc_get_outline" => "查看文档大纲",
         "doc_get_text" => "读取文档正文",
         "doc_get_revisions" => "查看文档修订",
         "doc_list_struck" => "查看删除线内容",
         "doc_search" => "检索文档",
+        "doc_list" => "列出文档",
         "doc_list_formats" => "查看文档格式",
+        // 同一批工具的 guanfu_ 前缀别名（新名字，旧名照旧可用）
+        "guanfu_doc_parse" => "解析文档",
+        "guanfu_doc_upload" => "上传文档",
+        "guanfu_doc_get_outline" => "查看文档大纲",
+        "guanfu_doc_get_text" => "读取文档正文",
+        "guanfu_doc_get_revisions" => "查看文档修订",
+        "guanfu_doc_list_struck" => "查看删除线内容",
+        "guanfu_doc_search" => "检索文档",
+        "guanfu_doc_list" => "列出文档",
+        "guanfu_doc_list_formats" => "查看文档格式",
 
         // 观复
         "guanfu_list_projects" => "查看项目列表",

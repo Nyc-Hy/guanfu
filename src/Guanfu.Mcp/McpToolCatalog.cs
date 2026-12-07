@@ -64,6 +64,13 @@ public static class McpToolCatalog
                     ? ToSnakeCase(method.Name)
                     : attribute.Name.Trim();
 
+                // 别名不进目录：它不是一件独立的工具，开关跟着原名走（见 McpToolAliases）。
+                // 设置页与 REST 只列真工具，别名既不能单独关，也不该单独显示一行。
+                if (McpToolAliases.IsAlias(name))
+                {
+                    continue;
+                }
+
                 var description = method.GetCustomAttribute<DescriptionAttribute>()?.Description ?? string.Empty;
 
                 descriptors.Add(new McpToolDescriptor(

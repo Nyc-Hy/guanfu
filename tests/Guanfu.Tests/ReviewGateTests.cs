@@ -184,8 +184,10 @@ public class ReviewGateTests
         Assert.Equal(summary.Stale, pack.Task.Stale);
         Assert.Equal(summary.Key, pack.Task.Key);
 
-        // 映射只有一份：评审包与任务详情必须逐字段一致
-        Assert.Equal(summary, pack.Task);
+        // 映射只有一份：评审包与任务详情必须逐字段一致。
+        // （例外是事件摘要 eventCount / lastEvent —— 它只在按 id 取单个任务时填，
+        //   评审包自己就带着流水，不重复填一遍。）
+        Assert.Equal(summary with { EventCount = null, LastEvent = null }, pack.Task);
 
         Assert.NotNull(pack.Plan);
         Assert.Equal(1, pack.Plan!.Version);

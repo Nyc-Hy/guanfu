@@ -173,7 +173,8 @@ public sealed class PlanningMcpTools(
 
     [McpServerTool(Name = "guanfu_create_project")]
     [Description(
-        "创建一个新项目。name 必填，description 可选。返回 ok=true 与项目信息（含 id）；" +
+        "创建一个新项目。name 必填，description 可选。" +
+        "返回 ok=true 与项目信息：id / name / description 直接在顶层（扁平），project 里是完整对象；" +
         "失败时 error 给出原因（如名称为空），据此修正后重试。")]
     public async Task<ProjectCreateResult> CreateProjectAsync(
         string name,
@@ -183,11 +184,11 @@ public sealed class PlanningMcpTools(
         try
         {
             var project = await projects.CreateAsync(name, description, cancellationToken);
-            return new ProjectCreateResult(true, project);
+            return ProjectCreateResult.Success(project);
         }
         catch (Exception ex)
         {
-            return new ProjectCreateResult(false, null, ex.Message);
+            return ProjectCreateResult.Fail(ex.Message);
         }
     }
 
@@ -195,7 +196,9 @@ public sealed class PlanningMcpTools(
     [Description(
         "在项目下创建里程碑。kind 传 release（迭代版本，默认）或 group（需求组）；" +
         "parentId 把它挂到父里程碑下（构成 版本→需求组 层级）；dueAt 是截止日。" +
-        "返回 ok=true 与里程碑；失败时 error 给出原因（如种类非法、父里程碑不存在），据此修正后重试。")]
+        "返回 ok=true 与里程碑：id / projectId / name / kind / parentId / dueAt / order 直接在顶层（扁平），" +
+        "milestone 里是完整对象（含任务数与进度）；" +
+        "失败时 error 给出原因（如种类非法、父里程碑不存在），据此修正后重试。")]
     public async Task<MilestoneOpResult> CreateMilestoneAsync(
         Guid? projectId = null,
         string? name = null,
@@ -218,18 +221,17 @@ public sealed class PlanningMcpTools(
             if (!string.IsNullOrWhiteSpace(kind) &&
                 !Enum.TryParse<MilestoneKind>(kind, ignoreCase: true, out parsedKind))
             {
-                return new MilestoneOpResult(
-                    false, null,
+                return MilestoneOpResult.Fail(
                     $"未知里程碑种类: {kind}。合法值: {string.Join("、", Enum.GetNames<MilestoneKind>())}");
             }
 
             var dto = await milestones.CreateAsync(
                 scope.ProjectId, name!, description, dueAt, cancellationToken, parentId, parsedKind);
-            return new MilestoneOpResult(true, dto);
+            return MilestoneOpResult.Success(dto);
         }
         catch (Exception ex)
         {
-            return new MilestoneOpResult(false, null, ex.Message);
+            return MilestoneOpResult.Fail(ex.Message);
         }
     }
 
@@ -237,7 +239,8 @@ public sealed class PlanningMcpTools(
     [Description(
         "更新里程碑。不传的字段保持原值。要**清空**父里程碑用 clearParent=true，要**清空**截止日用 clearDue=true" +
         "——因为 parentId/dueAt 传 null 表示「不改」，没法表达「清空」，所以单独给两个布尔。" +
-        "kind 传 release / group 改种类。返回 ok=true 与更新后的里程碑；失败时 error 给出原因。")]
+        "kind 传 release / group 改种类。返回 ok=true 与更新后的里程碑：id / name / kind / parentId / dueAt / order " +
+        "直接在顶层（扁平），milestone 里是完整对象；失败时 error 给出原因。")]
     public async Task<MilestoneOpResult> UpdateMilestoneAsync(
         Guid milestoneId,
         string? name = null,
@@ -257,8 +260,7 @@ public sealed class PlanningMcpTools(
             {
                 if (!Enum.TryParse<MilestoneKind>(kind, ignoreCase: true, out var value))
                 {
-                    return new MilestoneOpResult(
-                        false, null,
+                    return MilestoneOpResult.Fail(
                         $"未知里程碑种类: {kind}。合法值: {string.Join("、", Enum.GetNames<MilestoneKind>())}");
                 }
 
@@ -268,11 +270,11 @@ public sealed class PlanningMcpTools(
             var dto = await milestones.UpdateAsync(
                 milestoneId, name, description, dueAt, order, cancellationToken,
                 parentId, parsedKind, clearParent, clearDue);
-            return new MilestoneOpResult(true, dto);
+            return MilestoneOpResult.Success(dto);
         }
         catch (Exception ex)
         {
-            return new MilestoneOpResult(false, null, ex.Message);
+            return MilestoneOpResult.Fail(ex.Message);
         }
     }
 
@@ -296,17 +298,56 @@ public sealed class PlanningMcpTools(
     }
 }
 
-/// <summary>创建项目的结果。</summary>
+/// <summary>
+/// 创建项目的结果。
+///
+/// 字段是**扁平**的：id / name / description 直接在顶层，
+/// 脚本按顶层取值就行；project 里仍是完整的项目对象（老脚本照旧能读）。
+/// </summary>
 public sealed record ProjectCreateResult(
     bool Ok,
     ProjectSummaryDto? Project,
-    string? Error = null);
+    string? Error = null,
+    Guid? Id = null,
+    string? Name = null,
+    string? Description = null)
+{
+    public static ProjectCreateResult Success(ProjectSummaryDto project) =>
+        new(true, project, null, project.Id, project.Name, project.Description);
 
-/// <summary>里程碑创建 / 更新的结果。</summary>
+    public static ProjectCreateResult Fail(string error) => new(false, null, error);
+}
+
+/// <summary>
+/// 里程碑创建 / 更新的结果。
+///
+/// 字段是**扁平**的：id / projectId / name / kind / parentId / dueAt / order / acceptedAt / acceptedBy
+/// 直接在顶层 —— 以前只有 milestone 一个嵌套对象，脚本按顶层取 id 就取不到。
+/// milestone 里仍是完整的里程碑对象（含任务数与进度），老脚本照旧能读。
+/// </summary>
 public sealed record MilestoneOpResult(
     bool Ok,
     MilestoneDto? Milestone,
-    string? Error = null);
+    string? Error = null,
+    Guid? Id = null,
+    Guid? ProjectId = null,
+    string? Name = null,
+    string? Description = null,
+    DateTimeOffset? DueAt = null,
+    int? Order = null,
+    Guid? ParentId = null,
+    string? Kind = null,
+    DateTimeOffset? AcceptedAt = null,
+    string? AcceptedBy = null)
+{
+    public static MilestoneOpResult Success(MilestoneDto milestone) => new(
+        true, milestone, null,
+        milestone.Id, milestone.ProjectId, milestone.Name, milestone.Description,
+        milestone.DueAt, milestone.Order, milestone.ParentId, milestone.Kind.ToString(),
+        milestone.AcceptedAt, milestone.AcceptedBy);
+
+    public static MilestoneOpResult Fail(string error) => new(false, null, error);
+}
 
 /// <summary>里程碑删除的结果。</summary>
 public sealed record MilestoneDeleteResult(

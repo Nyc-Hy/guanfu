@@ -149,7 +149,7 @@ def main() -> int:
             # 同一次调用审计说得出是谁，流水不能是空的（BUG-004）。
             def events_of(task_id: str) -> list:
                 listed = agent.call("guanfu_list_events", {"taskId": task_id})
-                return listed if isinstance(listed, list) else []
+                return (listed.get("events") or []) if isinstance(listed, dict) else []
 
             moves = {event["to"]: event.get("actor") for event in events_of(task["id"])
                      if event.get("eventType") == "status.changed"}

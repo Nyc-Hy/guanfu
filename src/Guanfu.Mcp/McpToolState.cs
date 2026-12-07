@@ -24,7 +24,12 @@ public sealed class McpToolState(IServiceScopeFactory scopeFactory)
     private volatile Dictionary<string, bool> _overrides = new(StringComparer.Ordinal);
     private volatile bool _loaded;
 
-    /// <summary>没被显式关掉的工具一律算开启（升级加新工具不用改数据）。</summary>
+    /// <summary>
+    /// 没被显式关掉的工具一律算开启（升级加新工具不用改数据）。
+    ///
+    /// 别名跟着原名走：关掉 <c>db_execute</c>，<c>guanfu_db_execute</c> 也算关掉 ——
+    /// 别名不是一件独立的工具（见 <see cref="McpToolAliases"/>）。
+    /// </summary>
     public bool IsEnabled(string toolName)
     {
         EnsureLoaded();
@@ -37,10 +42,11 @@ public sealed class McpToolState(IServiceScopeFactory scopeFactory)
         }
 
         var snapshot = _overrides;
-        return !snapshot.TryGetValue(toolName, out var enabled) || enabled;
+        var name = McpToolAliases.Canonical(toolName);
+        return !snapshot.TryGetValue(name, out var enabled) || enabled;
     }
 
-    /// <summary>覆盖某个工具的开关状态。</summary>
+    /// <summary>覆盖某个工具的开关状态（写的是原名）。</summary>
     public void SetOverride(string toolName, bool enabled)
     {
         _gate.Wait();
@@ -51,7 +57,7 @@ public sealed class McpToolState(IServiceScopeFactory scopeFactory)
             // 写时复制：在闸门里读-改-写，并发的 SetOverride 不会互相丢更新。
             var next = new Dictionary<string, bool>(_overrides, StringComparer.Ordinal)
             {
-                [toolName] = enabled
+                [McpToolAliases.Canonical(toolName)] = enabled
             };
             _overrides = next;
         }

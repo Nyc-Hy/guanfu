@@ -20,7 +20,10 @@ public sealed record DocUploadFailure(string FileName, string Error);
 /// <summary>
 /// 文档上传结果。ok=false 时 error 给出原因，不抛异常（MCP 会把异常吞成泛化信息）。
 ///
-/// 批量上传时 Document 只在恰好传进去一个文件时有值，Documents 始终是成功的清单，
+/// 形状是**固定的**：Documents 始终是成功清单（一个都没有就是空数组），
+/// Document 始终是清单里的第一个（一个都没传上去才是 null）。
+/// 以前单文件只给 document、多文件把 document 置空 —— 脚本得先判断形状才能取值，
+/// 批量上传一次就踩一次。现在两个字段永远都在，读哪个都不会踩空。
 /// Failures 是失败的文件（一个不行不牵连其它的）。
 /// </summary>
 public sealed record DocUploadToolResult(
@@ -108,7 +111,9 @@ public sealed class DocumentMcpTools(
         "③ 多个文件：给 documents 数组，每个元素是 {fileName, content?, contentBase64?, kind?}。" +
         "一次最多 50 个 —— 需求文档常是「PRD + 接口文档 + 用例」一起来的。" +
         "fileName 决定格式，扩展名要在白名单内；content 与 contentBase64 至少给一个，都给时以 contentBase64 为准。" +
-        "返回 ok=true 与文档信息（Documents 是成功的清单，Failures 是失败的文件及原因）；" +
+        "返回形状是固定的：documents 始终是成功清单（一个都没有就是空数组），" +
+        "document 始终是清单里的第一个（一个都没传上去才是 null）—— 不管这次传了几个，读哪个字段都不用先判断形状；" +
+        "failures 是失败的文件及原因（一个不行不牵连其它的）。" +
         "全部失败时 ok=false 且 error 给出原因（如扩展名不在白名单、内容为空、Base64 非法、" +
         "路径不是绝对路径、远程调用不能用 localPaths、归属给得不对），据此修正参数后重试，不要盲目重发。")]
     public async Task<DocUploadToolResult> UploadAsync(
@@ -238,12 +243,14 @@ public sealed class DocumentMcpTools(
             return new DocUploadToolResult(false, null, reason, [], failures);
         }
 
-        var single = uploaded.Count == 1 ? uploaded[0] : null;
+        // 形状固定：documents 永远是成功清单，document 永远是其中第一个 ——
+        // 多文件时不再把它置空，脚本读哪个字段都不用先判断这次传了几个。
+        var first = uploaded[0];
         var error = failures.Count == 0
             ? null
             : string.Join("；", failures.Select(f => $"{f.FileName}: {f.Error}"));
 
-        return new DocUploadToolResult(failures.Count == 0, single, error, uploaded, failures);
+        return new DocUploadToolResult(failures.Count == 0, first, error, uploaded, failures);
     }
 
     [McpServerTool(Name = "doc_get_outline")]
@@ -341,4 +348,147 @@ public sealed class DocumentMcpTools(
     public async Task<IReadOnlyList<ParserCapability>> ListFormatsAsync(
         CancellationToken cancellationToken = default)
         => await docs.GetCapabilitiesAsync(cancellationToken);
+
+    // ── 别名工具：guanfu_doc_* ─────────────────────────────────────────
+    //
+    // 为什么要有这一层：工具名前缀原来不统一（guanfu_* 与 doc_* 并存），
+    // agent 按前缀猜名字时猜错就直接撞一句 "Unknown tool"。
+    // 这里给每个 doc_* 工具补一个同前缀的别名 —— 参数、返回类型、行为完全一致，
+    // 实现直接委托给原方法：老客户端调 doc_* 不受影响，新 agent 猜 guanfu_doc_* 也不会落空。
+    //
+    // 参数列表必须与原方法**逐字一致**（含可选参数的默认值、参数级 [Description]
+    // 与末尾的 CancellationToken），否则 SDK 生成的 JSON Schema 跟原工具对不上。
+
+    [McpServerTool(Name = "guanfu_doc_parse")]
+    [Description(
+        "doc_parse 的别名（新名字），旧名 doc_parse 仍可用，两者完全等价。" +
+        "解析文档并返回结构化内容（标题 / 段落 / 列表 / 表格 / 代码块 / 引用 / diff）。" +
+        "结果会缓存，重复调用不重复解析。Markdown 与 DOCX 会保留删除线，DOCX 与 diff 会给出修订清单。" +
+        "返回 ok=true 与解析结果；解析失败时 ok=false 且 error 给出原因（内容会是空的，别当成「文档没写东西」）。")]
+    public async Task<DocParseToolResult> ParseAliasAsync(
+        Guid documentId,
+        bool force = false,
+        CancellationToken cancellationToken = default)
+        => await ParseAsync(documentId, force, cancellationToken);
+
+    [McpServerTool(Name = "guanfu_doc_upload")]
+    [Description(
+        "doc_upload 的别名（新名字），旧名 doc_upload 仍可用，两者完全等价。" +
+        "上传文档（存进工作区，之后可用 doc_parse / doc_get_text 等解读）。" +
+        "挂在谁身上，三选一：taskId（任务）、milestoneId（迭代版本）、projectId（项目），恰好给一个。" +
+        "任务自己的资料挂任务上；这个迭代里的活都该看的（需求文档、接口说明）挂迭代版本上；" +
+        "不分迭代的那一类（整份 PRD、架构说明）挂项目上。后两类会跟着 guanfu_get_context、" +
+        "guanfu_get_review_pack 一起给到相关的任务。" +
+        "三种给法：" +
+        "① 调用方与观复在同一台机器上时（单人形态）给 localPaths（本地文件的绝对路径）最省事：" +
+        "服务端直接读文件，内容不经过参数，大小也不受工具参数限制；" +
+        "② 单个文件：给 fileName 与 content（文本）或 contentBase64（二进制 Base64）；" +
+        "③ 多个文件：给 documents 数组，每个元素是 {fileName, content?, contentBase64?, kind?}。" +
+        "一次最多 50 个 —— 需求文档常是「PRD + 接口文档 + 用例」一起来的。" +
+        "fileName 决定格式，扩展名要在白名单内；content 与 contentBase64 至少给一个，都给时以 contentBase64 为准。" +
+        "返回形状是固定的：documents 始终是成功清单（一个都没有就是空数组），" +
+        "document 始终是清单里的第一个（一个都没传上去才是 null）—— 不管这次传了几个，读哪个字段都不用先判断形状；" +
+        "failures 是失败的文件及原因（一个不行不牵连其它的）。" +
+        "全部失败时 ok=false 且 error 给出原因（如扩展名不在白名单、内容为空、Base64 非法、" +
+        "路径不是绝对路径、远程调用不能用 localPaths、归属给得不对），据此修正参数后重试，不要盲目重发。")]
+    public async Task<DocUploadToolResult> UploadAliasAsync(
+        Guid? taskId = null,
+        string? fileName = null,
+        string? content = null,
+        string? contentBase64 = null,
+        string? kind = null,
+        IReadOnlyList<DocUploadItem>? documents = null,
+        [Description("本地文件的绝对路径。只在调用方与观复同一台机器时可用；文件名取路径末尾。")]
+        IReadOnlyList<string>? localPaths = null,
+        [Description("挂到这个迭代版本上（与 taskId、projectId 三选一）。")]
+        Guid? milestoneId = null,
+        [Description("直接挂到这个项目上（与 taskId、milestoneId 三选一）。")]
+        Guid? projectId = null,
+        CancellationToken cancellationToken = default)
+        => await UploadAsync(
+            taskId,
+            fileName,
+            content,
+            contentBase64,
+            kind,
+            documents,
+            localPaths,
+            milestoneId,
+            projectId,
+            cancellationToken);
+
+    [McpServerTool(Name = "guanfu_doc_get_outline")]
+    [Description(
+        "doc_get_outline 的别名（新名字），旧名 doc_get_outline 仍可用，两者完全等价。" +
+        "获取文档大纲（标题层级树）")]
+    public async Task<IReadOnlyList<ParsedOutlineDto>> GetOutlineAliasAsync(
+        Guid documentId,
+        CancellationToken cancellationToken = default)
+        => await GetOutlineAsync(documentId, cancellationToken);
+
+    [McpServerTool(Name = "guanfu_doc_get_text")]
+    [Description(
+        "doc_get_text 的别名（新名字），旧名 doc_get_text 仍可用，两者完全等价。" +
+        "获取文档纯文本全文。返回 ok=true 与 text；失败时 ok=false 且 error 给出原因。")]
+    public async Task<DocTextToolResult> GetTextAliasAsync(
+        Guid documentId,
+        CancellationToken cancellationToken = default)
+        => await GetTextAsync(documentId, cancellationToken);
+
+    [McpServerTool(Name = "guanfu_doc_get_revisions")]
+    [Description(
+        "doc_get_revisions 的别名（新名字），旧名 doc_get_revisions 仍可用，两者完全等价。" +
+        "获取文档的修订（补丁）清单：谁、什么时候、删除还是插入、改了什么内容。" +
+        "DOCX 的修订标记与 diff 文件的 +/- 行都会列在这里。")]
+    public async Task<IReadOnlyList<ParsedRevisionDto>> GetRevisionsAliasAsync(
+        Guid documentId,
+        CancellationToken cancellationToken = default)
+        => await GetRevisionsAsync(documentId, cancellationToken);
+
+    [McpServerTool(Name = "guanfu_doc_list_struck")]
+    [Description(
+        "doc_list_struck 的别名（新名字），旧名 doc_list_struck 仍可用，两者完全等价。" +
+        "列出文档里所有被划掉（删除线）的内容——「这份文档里已经废弃的部分」")]
+    public async Task<IReadOnlyList<StruckContentDto>> ListStruckAliasAsync(
+        Guid documentId,
+        CancellationToken cancellationToken = default)
+        => await ListStruckAsync(documentId, cancellationToken);
+
+    [McpServerTool(Name = "guanfu_doc_search")]
+    [Description(
+        "doc_search 的别名（新名字），旧名 doc_search 仍可用，两者完全等价。" +
+        "在文档里做块级检索")]
+    public async Task<IReadOnlyList<SearchHitDto>> SearchAliasAsync(
+        Guid documentId,
+        string query,
+        CancellationToken cancellationToken = default)
+        => await SearchAsync(documentId, query, cancellationToken);
+
+    [McpServerTool(Name = "guanfu_doc_list")]
+    [Description(
+        "doc_list 的别名（新名字），旧名 doc_list 仍可用，两者完全等价。" +
+        "列出文档（文件名、大小、类别、挂在谁身上、什么时候传的）。挂在谁身上三选一：" +
+        "taskId（任务）/ milestoneId（迭代版本）/ projectId（项目）；都不给就列当前看得见的全部。" +
+        "**拆任务之前先用它**：需求文档多半挂在迭代版本上（先有迭代再有任务），那时候任务还不存在，" +
+        "取任务上下文那条路走不通 —— 先 doc_list 拿到清单，再用 doc_parse / doc_get_text 读。" +
+        "keyword 按文件名筛（不分大小写）；limit 是上限（默认 100，最多 500）。" +
+        "直接挂在项目上的排最前，其次挂在迭代版本上的，最后任务自己的；同一层里新传的在前。" +
+        "返回 ok=true 与清单；归属给得不对（比如给了两个）或上限越界时 ok=false，error 说明怎么改。" +
+        "一篇都没有时清单是空的，不是失败。")]
+    public async Task<DocListToolResult> ListAliasAsync(
+        Guid? taskId = null,
+        Guid? milestoneId = null,
+        Guid? projectId = null,
+        string? keyword = null,
+        int limit = DefaultListCount,
+        CancellationToken cancellationToken = default)
+        => await ListAsync(taskId, milestoneId, projectId, keyword, limit, cancellationToken);
+
+    [McpServerTool(Name = "guanfu_doc_list_formats")]
+    [Description(
+        "doc_list_formats 的别名（新名字），旧名 doc_list_formats 仍可用，两者完全等价。" +
+        "列出支持的文档格式，以及各格式是否支持删除线 / 修订还原")]
+    public async Task<IReadOnlyList<ParserCapability>> ListFormatsAliasAsync(
+        CancellationToken cancellationToken = default)
+        => await ListFormatsAsync(cancellationToken);
 }

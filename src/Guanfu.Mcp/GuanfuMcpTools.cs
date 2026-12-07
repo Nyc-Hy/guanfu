@@ -247,13 +247,29 @@ public sealed class GuanfuMcpTools(
 
     [McpServerTool(Name = "guanfu_list_events")]
     [Description(
-        "列任务的事件流水（新到旧）。账本是观复的三大能力之一 —— " +
-        "想看一个任务完整的时间线、或者回溯「当时用的是哪版计划」，用这个。")]
-    public async Task<IReadOnlyList<StatusEventDto>> ListEventsAsync(
+        "列任务的事件流水（新到旧），带总数与分页。账本是观复的三大能力之一 —— " +
+        "想看一个任务完整的时间线、或者回溯「当时用的是哪版计划」，用这个。\n" +
+        "返回 ok=true 与 events（这一段）、total（流水总条数）、limit / offset（这一段取的是哪一截）、" +
+        "hasMore（后面还有没有）。默认 limit=50、offset=0 —— 拿到的是**最新的一段**；" +
+        "要翻到最早的记录就加大 offset，一直翻到 hasMore=false。\n" +
+        "只看「有多少条、最近一条是什么」不用调这个：guanfu_get_task 里就带着 eventCount 与 lastEvent。")]
+    public async Task<EventListToolResult> ListEventsAsync(
         Guid taskId,
         int limit = 50,
+        int offset = 0,
         CancellationToken cancellationToken = default)
-        => await tasks.ListEventsAsync(taskId, limit, cancellationToken);
+    {
+        try
+        {
+            var slice = await tasks.ListEventSliceAsync(taskId, limit, offset, cancellationToken);
+            return new EventListToolResult(
+                true, slice.Events, slice.Total, slice.Limit, slice.Offset, slice.HasMore);
+        }
+        catch (Exception ex)
+        {
+            return new EventListToolResult(false, null, 0, 0, 0, false, ex.Message);
+        }
+    }
 
     [McpServerTool(Name = "guanfu_archive_task")]
     [Description(
@@ -302,14 +318,20 @@ public sealed class GuanfuMcpTools(
     }
 
     [McpServerTool(Name = "guanfu_get_task")]
-    [Description("获取单个任务的详情")]
+    [Description(
+        "获取单个任务的详情。\n" +
+        "除任务字段外还带着**事件摘要**：eventCount（流水总条数）与 lastEvent（最近一条流水）—— " +
+        "想知道「这活有没有动静」不用再调 guanfu_list_events；要完整流水再调它（带分页）。")]
     public async Task<TaskSummaryDto?> GetTaskAsync(Guid taskId, CancellationToken cancellationToken)
         => await tasks.GetAsync(taskId, cancellationToken);
 
     [McpServerTool(Name = "guanfu_get_task_by_key")]
     [Description(
         "按编号找任务（如 REQ-001，或人嘴里说的 req001 —— 连字符可有可无）。" +
-        "人说话是「看下 req001」，agent 得能落到具体任务上。找不到时 ok=false 且 error 说明。")]
+        "人说话是「看下 req001」，agent 得能落到具体任务上。\n" +
+        "先认**现行编号**；认不到再认**旧编号别名**（迁移 / 重排之前用过的号，" +
+        "用 guanfu_register_task_key_alias 登记）—— 命中别名时 matchedAlias 里带着旧号。\n" +
+        "找不到时 ok=false 且 error 说明，并带回项目里现有的编号（含旧号）供纠正。")]
     public async Task<TaskLookupResult> GetTaskByKeyAsync(
         Guid? projectId = null,
         string? key = null,
@@ -1094,7 +1116,21 @@ public sealed class GuanfuMcpTools(
 }
 
 /// <summary>
-/// 状态迁移结果。非法迁移不抛异常，而是带上「当前允许的迁移列表」返回，
+/// 事件流水的分页结果。
+///
+/// 以前这条工具直接返回裸数组：agent 拿到最新 50 条，既不知道总共有多少条，
+/// 也没法翻到最早的记录。现在带上 total / limit / offset / hasMore。
+/// </summary>
+public sealed record EventListToolResult(
+    bool Ok,
+    IReadOnlyList<StatusEventDto>? Events = null,
+    int Total = 0,
+    int Limit = 0,
+    int Offset = 0,
+    bool HasMore = false,
+    string? Error = null);
+
+/// <summary>状态迁移结果。非法迁移不抛异常，而是带上「当前允许的迁移列表」返回，
 /// 这样 agent 读得到、能自我纠正（MCP 会把异常吞成一句泛化信息）。
 /// </summary>
 public sealed record StatusChangeResult(

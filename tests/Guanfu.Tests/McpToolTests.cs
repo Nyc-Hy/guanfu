@@ -1,4 +1,6 @@
+using System.Reflection;
 using Microsoft.EntityFrameworkCore;
+using ModelContextProtocol.Server;
 using Guanfu.Domain;
 using Guanfu.Mcp;
 
@@ -129,5 +131,61 @@ public class McpToolTests
 
         await Assert.ThrowsAsync<NotFoundException>(
             () => service.SetEnabledAsync("no_such_tool", false));
+    }
+
+    // ---- 别名（guanfu_doc_* / guanfu_db_*）----
+    //
+    // 别名不是一件独立的工具：目录里不单列、开关跟着原名走、审计去重也跟着原名走。
+    // 不这样的话「关掉 db_execute」之后 agent 还能从 guanfu_db_execute 绕进去。
+
+    [Fact]
+    public void 别名不进工具目录()
+    {
+        var catalog = Catalog();
+
+        Assert.DoesNotContain(catalog, t => McpToolAliases.IsAlias(t.Name));
+        Assert.Contains(catalog, t => t.Name == "db_execute");
+        Assert.Contains(catalog, t => t.Name == "doc_upload");
+    }
+
+    [Fact]
+    public void 每个别名都真的注册了且原名存在()
+    {
+        var registered = typeof(GuanfuMcpTools).Assembly.GetTypes()
+            .SelectMany(type => type.GetMethods())
+            .Select(method => method.GetCustomAttribute<McpServerToolAttribute>()?.Name)
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .ToHashSet(StringComparer.Ordinal)!;
+
+        var catalog = Catalog();
+
+        Assert.NotEmpty(McpToolAliases.All);
+        foreach (var alias in McpToolAliases.All)
+        {
+            var canonical = McpToolAliases.Canonical(alias);
+            Assert.Contains(alias, registered);
+            Assert.Contains(catalog, t => t.Name == canonical);
+            Assert.Equal(
+                ToolCallRecorder.SelfAuditedTools.Contains(canonical),
+                ToolCallRecorder.IsSelfAudited(alias));
+        }
+    }
+
+    [Fact]
+    public void 关掉原名后别名也算关掉()
+    {
+        using var host = new GuanfuTestHost();
+        var state = host.ToolState;
+
+        Assert.True(state.IsEnabled("guanfu_db_execute"));
+
+        state.SetOverride("db_execute", false);
+
+        Assert.False(state.IsEnabled("db_execute"));
+        Assert.False(state.IsEnabled("guanfu_db_execute"));
+
+        // 反过来也一样：按别名关，写进的是原名
+        state.SetOverride("guanfu_db_query", false);
+        Assert.False(state.IsEnabled("db_query"));
     }
 }

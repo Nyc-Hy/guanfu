@@ -48,6 +48,17 @@ public interface ITaskService
         int limit = 50,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// 列任务的事件流水，**带总数与偏移**（新到旧）。
+    ///
+    /// 光给一段的话，agent 不知道自己拿到的是全部还是最新的一段，也翻不到最早的记录。
+    /// </summary>
+    Task<EventSliceDto> ListEventSliceAsync(
+        Guid id,
+        int limit = 50,
+        int offset = 0,
+        CancellationToken cancellationToken = default);
+
     Task<TaskHistoryPage<StatusEventDto>> ListEventPageAsync(Guid id, int pageIndex, int pageSize,
         string? eventType = null, TaskEventSource? source = null, string? keyword = null,
         CancellationToken cancellationToken = default);
@@ -593,7 +604,23 @@ public sealed class TaskService(
         // 真算，别恒给 0 —— DTO 上写着「大于 0 表示动不了」，
         // 恒 0 会让 agent 以为随时能开工，撞在守卫上才发现不是那么回事。
         var pending = await PendingDependencyCountsAsync([id], cancellationToken);
-        return ToSummary(task, project, pending.GetValueOrDefault(id));
+        var summary = ToSummary(task, project, pending.GetValueOrDefault(id));
+
+        // 事件摘要只在这里填：按 id 取单个任务时，agent 一次就能看到「这活有过多少条流水、
+        // 最近一条是什么」，不用为了知道有没有动静再调一次 list_events。
+        // 列表接口不填 —— 逐条查会把列表拖成 N+1。
+        var events = db.StatusEvents.AsNoTracking().Where(e => e.TaskId == id);
+        var eventCount = await events.CountAsync(cancellationToken);
+        var lastEvent = eventCount == 0
+            ? null
+            : await events.OrderByDescending(e => e.CreatedAt).ThenByDescending(e => e.Id)
+                .FirstOrDefaultAsync(cancellationToken);
+
+        return summary with
+        {
+            EventCount = eventCount,
+            LastEvent = lastEvent is null ? null : ToEventDto(lastEvent)
+        };
     }
 
     /// <summary>
@@ -1602,7 +1629,9 @@ public sealed class TaskService(
         int limit = 50,
         CancellationToken cancellationToken = default)
     {
-        var exists = await db.Tasks.AsNoTracking().AnyAsync(t => t.Id == id, cancellationToken);
+        // 可见性口径与 GetAsync / ListEventPageAsync 一致：
+        // 以前这里只判「任务存不存在」，团队形态下别人任务的时间线会被 MCP 读到。
+        var exists = await db.Tasks.AsNoTracking().VisibleTo(Scope).AnyAsync(t => t.Id == id, cancellationToken);
         if (!exists)
         {
             throw new NotFoundException("任务", id);
@@ -1617,6 +1646,34 @@ public sealed class TaskService(
             .ToListAsync(cancellationToken);
 
         return events.Select(ToEventDto).ToList();
+    }
+
+    public async Task<EventSliceDto> ListEventSliceAsync(
+        Guid id,
+        int limit = 50,
+        int offset = 0,
+        CancellationToken cancellationToken = default)
+    {
+        // 可见性口径与 GetAsync / ListEventPageAsync 一致（见 ListEventsAsync）。
+        var visible = await db.Tasks.AsNoTracking().VisibleTo(Scope).AnyAsync(t => t.Id == id, cancellationToken);
+        if (!visible)
+        {
+            throw new NotFoundException("任务", id);
+        }
+
+        var query = db.StatusEvents.AsNoTracking().Where(e => e.TaskId == id);
+        var total = await query.CountAsync(cancellationToken);
+        var size = Math.Clamp(limit, 1, 500);
+        var skip = Math.Max(offset, 0);
+
+        var events = await query
+            .OrderByDescending(e => e.CreatedAt)
+            .ThenByDescending(e => e.Id)
+            .Skip(skip)
+            .Take(size)
+            .ToListAsync(cancellationToken);
+
+        return new EventSliceDto(events.Select(ToEventDto).ToList(), total, size, skip);
     }
 
     public async Task<TaskHistoryPage<StatusEventDto>> ListEventPageAsync(Guid id, int pageIndex, int pageSize,

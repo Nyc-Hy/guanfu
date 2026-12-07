@@ -902,6 +902,99 @@ public sealed class DatabaseMcpTools(
         }
     }
 
+    // ---- guanfu_db_* 别名 ----
+    //
+    // 用户反馈：工具名前缀不一致 —— 别的工具都叫 `guanfu_xxx`，
+    // 数据库这组却是 `db_xxx`，有些 MCP 客户端**按前缀推断工具归属**，
+    // 看到 `db_query` 就当它不存在（Unknown tool）。
+    //
+    // 老名字**一律保留**（老客户端不能断），这里只加同名的 `guanfu_db_*` 别名。
+    // 参数列表、默认值、特性、行为跟原方法完全一致 —— 实现直接委托原方法。
+
+    [McpServerTool(Name = "guanfu_db_query")]
+    [Description(
+        "db_query 的别名（新名字），旧名 db_query 仍然可用，两者完全一样。" +
+        "只读查询 SQL Server。用 db_list_connections 查看连接，传 connectionId 或 connectionName 选库，省略则用默认连接。返回实际连接名、服务器、数据库和行集。" +
+        "只放行能确认为只读的语句（SELECT / WITH…SELECT 等）；" +
+        "写操作或认不出来的语句会被拒，请改用 db_execute（会走人工审批）。" +
+        "已绑定会话时不用传 projectId。")]
+    public Task<DbQueryToolResult> QueryAliasAsync(
+        Guid? projectId = null,
+        string? sql = null,
+        [Description("审计里的调用者标识。传此参数时请同时用 connectionId 或 connectionName 指定数据库。")] string? callerId = null,
+        int maxRows = 200,
+        CancellationToken cancellationToken = default,
+        Guid? connectionId = null,
+        string? connectionName = null)
+        => QueryAsync(projectId, sql, callerId, maxRows, cancellationToken, connectionId, connectionName);
+
+    [McpServerTool(Name = "guanfu_db_execute")]
+    [McpRequiresApproval]
+    [Description(
+        "db_execute 的别名（新名字），旧名 db_execute 仍然可用，两者完全一样。" +
+        "执行写操作（INSERT / UPDATE / DELETE / DDL）。必须人工审批通过后才会真正执行。" +
+        "需审批时默认立即返回 Pending 和 approvalId。用 guanfu_get_approval 查询，或显式传 waitSeconds 限时等待。" +
+        "如果审批是在之后才通过的，用 approvalId 再次调用本工具即可直接执行——这就是令牌式续跑。" +
+        "注意：续跑时执行的 SQL 必须和当初审批的那条完全一致，且默认数据库连接不能变，否则会被拒。" +
+        "只有当每一条语句都是可识别目标表的写、且这些表都配了免审批写时，才不用等人工。" +
+        "已绑定会话时不用传 projectId。")]
+    public Task<DbExecuteToolResult> ExecuteAliasAsync(
+        Guid? projectId = null,
+        string? sql = null,
+        string? callerId = null,
+        int waitSeconds = 0,
+        Guid? taskId = null,
+        Guid? approvalId = null,
+        CancellationToken cancellationToken = default)
+        => ExecuteAsync(projectId, sql, callerId, waitSeconds, taskId, approvalId, cancellationToken);
+
+    [McpServerTool(Name = "guanfu_db_list_connections")]
+    [Description(
+        "db_list_connections 的别名（新名字），旧名 db_list_connections 仍然可用，两者完全一样。" +
+        "列出项目配置的数据库连接（不返回密码）。已绑定会话时不用传 projectId。")]
+    public Task<IReadOnlyList<ConnectionInfoDto>> ListConnectionsAliasAsync(
+        Guid? projectId = null,
+        CancellationToken cancellationToken = default)
+        => ListConnectionsAsync(projectId, cancellationToken);
+
+    [McpServerTool(Name = "guanfu_db_list_rules")]
+    [Description(
+        "db_list_rules 的别名（新名字），旧名 db_list_rules 仍然可用，两者完全一样。" +
+        "列出某个数据库连接上的表级规则（AllowRead / WriteRequiresApproval）。" +
+        "不传 connectionId 时用项目的默认连接。规则决定了哪些表免审批写、哪些表不许读——" +
+        "db_execute 报「需要审批」或 db_query 报「不许读」时，先用本工具看清规则再决定下一步。" +
+        "已绑定会话时不用传 projectId。")]
+    public Task<DbListRulesToolResult> ListRulesAliasAsync(
+        Guid? projectId = null,
+        Guid? connectionId = null,
+        CancellationToken cancellationToken = default)
+        => ListRulesAsync(projectId, connectionId, cancellationToken);
+
+    [McpServerTool(Name = "guanfu_db_test_connection")]
+    [Description(
+        "db_test_connection 的别名（新名字），旧名 db_test_connection 仍然可用，两者完全一样。" +
+        "试连一个数据库连接（跑 SELECT 1），确认服务器名 / 库名 / 凭证真的连得上。" +
+        "配置存进去了不等于连得上——db_execute / db_query 报连接错误时，先用本工具定位是配置问题还是网络问题。" +
+        "连接必须属于当前项目（绑了会话就是会话那个项目），否则拒绝 —— 别拿别的项目的连接来探。" +
+        "返回 ok=true 表示连通；ok=false 时 error 给出原因。")]
+    public Task<DbTestConnectionToolResult> TestConnectionAliasAsync(
+        Guid connectionId,
+        Guid? projectId = null,
+        CancellationToken cancellationToken = default)
+        => TestConnectionAsync(connectionId, projectId, cancellationToken);
+
+    [McpServerTool(Name = "guanfu_db_schema")]
+    [Description(
+        "db_schema 的别名（新名字），旧名 db_schema 仍然可用，两者完全一样。" +
+        "读取项目数据库的表结构：表名、列名、类型、是否可空、主键。默认放行，只记审计日志。" +
+        "已绑定会话时不用传 projectId。")]
+    public Task<DbSchemaToolResult> SchemaAliasAsync(
+        Guid? projectId = null,
+        string? schema = null,
+        string? callerId = null,
+        CancellationToken cancellationToken = default)
+        => SchemaAsync(projectId, schema, callerId, cancellationToken);
+
     /// <summary>审批摘要：写清目标库 + 逐语句的目标表，人批的时候才知道自己在批什么。</summary>
     private static string BuildSummary(DbConnectionConfig config, string sql, SqlWriteTargetAnalysis analysis)
     {

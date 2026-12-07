@@ -56,7 +56,14 @@ public sealed record TaskSummaryDto(
     int PendingDependencies = 0,
     /// <summary>描述（需求说明）。以前只进不出：能填、能搜到，但哪儿都不显示 —— 现在随任务一起带出来。</summary>
     string? Description = null,
-    string? Branch = null);
+    string? Branch = null,
+    /// <summary>
+    /// 流水总条数。**只在按 id 取单个任务时填**（guanfu_get_task）；
+    /// 列表里是 null —— 逐条查会把列表接口拖成 N+1。
+    /// </summary>
+    int? EventCount = null,
+    /// <summary>最近一条流水（新到旧的第一条）。同样只在取单个任务时填。</summary>
+    StatusEventDto? LastEvent = null);
 
 /// <summary>项目配置。跟概览分开：概览是给人看的汇总，配置是给人和 agent 改的字段集合。</summary>
 public sealed record ProjectConfigDto(
@@ -109,6 +116,33 @@ public sealed record StatusEventDto(
     DateTimeOffset? OccurredAt = null);
 
 public sealed record TaskHistoryPage<T>(IReadOnlyList<T> Rows, int Total, int PageIndex);
+
+/// <summary>任务的旧编号别名：旧号 → 这条任务。</summary>
+public sealed record TaskKeyAliasDto(
+    Guid Id,
+    Guid ProjectId,
+    Guid TaskId,
+    /// <summary>旧编号（人怎么写的就怎么存）。</summary>
+    string AliasKey,
+    string? Note,
+    string? CreatedBy,
+    DateTimeOffset CreatedAt);
+
+/// <summary>
+/// 一段事件流水 + 总数。
+///
+/// 光给一段的话 agent 不知道自己拿到的是「全部」还是「最新的一段」，
+/// 也没法翻到最早的记录 —— 账本得能翻到底。
+/// </summary>
+public sealed record EventSliceDto(
+    IReadOnlyList<StatusEventDto> Events,
+    int Total,
+    int Limit,
+    int Offset)
+{
+    /// <summary>后面还有没有（offset + 这一段条数 &lt; 总数）。</summary>
+    public bool HasMore => Offset + Events.Count < Total;
+}
 
 public sealed record TaskActivityOverviewDto(
     int ArtifactCount, int EventCount, IReadOnlyList<string> EventTypes, int HandoffCount, StatusEventDto? LastHandoff,
