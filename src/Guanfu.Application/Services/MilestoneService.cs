@@ -66,6 +66,14 @@ public interface IMilestoneService
     /// </summary>
     Task<MilestoneDto> AcceptAsync(Guid id, string? acceptedBy = null, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// 验收前检查：现在能不能验收、还差什么。**只读** —— 不改任何东西。
+    ///
+    /// 判定口径与 <see cref="AcceptAsync"/> 完全一致（同一套代码）——
+    /// 两套口径迟早漂移，那时「检查说能验收、验收却被拒」就成了最难查的毛病。
+    /// </summary>
+    Task<MilestoneAcceptanceCheckDto> CheckAcceptanceAsync(Guid id, CancellationToken cancellationToken = default);
+
     /// <summary>撤销验收（改动了就得先撤销 —— 签字不是永久的）。</summary>
     Task<MilestoneDto> UnacceptAsync(Guid id, CancellationToken cancellationToken = default);
 }
@@ -468,29 +476,22 @@ public sealed class MilestoneService(
         var milestone = await db.Milestones.FirstOrDefaultAsync(m => m.Id == id, cancellationToken)
                         ?? throw new NotFoundException("里程碑", id);
 
-        // 验收看的是**整棵子树**：版本 → 需求组 → 需求。
-        // 只看直接挂着的活的话，需求组里没做完的活会被漏掉。
-        var scope = await CollectScopeAsync(milestone.Id, cancellationToken);
+        // 判定与「验收前检查」走**同一套**代码 —— 两套口径迟早漂移。
+        var check = await EvaluateAcceptanceAsync(milestone, cancellationToken);
 
-        var pending = await db.Tasks.AsNoTracking()
-            .Where(t => scope.Contains(t.MilestoneId ?? Guid.Empty) && !t.IsArchived)
-            .Where(t => t.Status != TaskStatus.Done && t.Status != TaskStatus.Cancelled)
-            .Select(t => new { t.Id, t.Key, t.Title })
-            .ToListAsync(cancellationToken);
-
-        if (pending.Count > 0)
+        if (check.PendingTasks.Count > 0)
         {
-            var names = pending.Take(5).Select(t => t.Key ?? t.Title).ToList();
+            var names = check.PendingTasks.Take(5).Select(t => t.Key ?? t.Title).ToList();
             throw new GuanfuException(
-                $"还不能验收「{milestone.Name}」：下面还有 {pending.Count} 个活没做完" +
-                $"（{string.Join("、", names)}{(pending.Count > 5 ? " 等" : "")}）。");
+                $"还不能验收「{milestone.Name}」：下面还有 {check.PendingTasks.Count} 个活没做完" +
+                $"（{string.Join("、", names)}{(check.PendingTasks.Count > 5 ? " 等" : "")}）。");
         }
 
         // 完成定义也要判过 —— 活做完不等于「这个版本该满足的都满足了」。
         // 判定的证据在评审轮次里（每个活评的是**生效**的那份完成定义，
         // 项目级 + 这个里程碑自己那层），这里把它们汇总起来看：
         // 有条目一条都没判过 → 没人确认过；被判成不满足 → 明确没过。
-        var dodProblem = await CheckDefinitionOfDoneAsync(milestone, scope, cancellationToken);
+        var dodProblem = BuildDoDProblem(check.UnjudgedDefinitionOfDone, check.FailedDefinitionOfDone);
         if (dodProblem is not null)
         {
             throw new GuanfuException(
@@ -509,6 +510,85 @@ public sealed class MilestoneService(
             .ToListAsync(cancellationToken);
 
         return Build(milestone, tasks);
+    }
+
+    /// <summary>
+    /// 验收前检查：现在能不能验收、还差什么。**只读** —— 不改任何东西。
+    ///
+    /// 判定口径与 <see cref="AcceptAsync"/> 完全一致（同一套代码）。
+    /// </summary>
+    public async Task<MilestoneAcceptanceCheckDto> CheckAcceptanceAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        var milestone = await db.Milestones.AsNoTracking()
+            .FirstOrDefaultAsync(m => m.Id == id, cancellationToken)
+            ?? throw new NotFoundException("里程碑", id);
+
+        return await EvaluateAcceptanceAsync(milestone, cancellationToken);
+    }
+
+    /// <summary>
+    /// 验收判定 —— 验收与验收前检查走**同一套**代码。
+    ///
+    /// 返回的 <see cref="MilestoneAcceptanceCheckDto"/> 里带着「差在哪」：
+    /// 子树里没做完的活、完成定义里没判过 / 判成不满足的条目。
+    /// </summary>
+    private async Task<MilestoneAcceptanceCheckDto> EvaluateAcceptanceAsync(
+        Milestone milestone,
+        CancellationToken cancellationToken)
+    {
+        // 验收看的是**整棵子树**：版本 → 需求组 → 需求。
+        // 只看直接挂着的活的话，需求组里没做完的活会被漏掉。
+        var scope = await CollectScopeAsync(milestone.Id, cancellationToken);
+
+        var pending = await db.Tasks.AsNoTracking()
+            .Where(t => scope.Contains(t.MilestoneId ?? Guid.Empty) && !t.IsArchived)
+            .Where(t => t.Status != TaskStatus.Done && t.Status != TaskStatus.Cancelled)
+            .Select(t => new { t.Key, t.Title, t.Status })
+            .ToListAsync(cancellationToken);
+
+        var scopeTaskCount = await db.Tasks.AsNoTracking()
+            .CountAsync(
+                t => scope.Contains(t.MilestoneId ?? Guid.Empty) && !t.IsArchived,
+                cancellationToken);
+
+        var dod = await EvaluateDefinitionOfDoneAsync(milestone, scope, cancellationToken);
+
+        var pendingTasks = pending
+            .Select(t => new MilestonePendingTaskDto(t.Key, t.Title, t.Status.ToString()))
+            .ToList();
+
+        var parts = new List<string>();
+
+        if (pendingTasks.Count > 0)
+        {
+            var names = pendingTasks.Take(5).Select(t => t.Key ?? t.Title).ToList();
+            parts.Add(
+                $"下面还有 {pendingTasks.Count} 个活没做完" +
+                $"（{string.Join("、", names)}{(pendingTasks.Count > 5 ? " 等" : "")}）");
+        }
+
+        var dodProblem = BuildDoDProblem(dod.Unjudged, dod.Failed);
+        if (dodProblem is not null)
+        {
+            parts.Add(dodProblem);
+        }
+
+        return new MilestoneAcceptanceCheckDto(
+            milestone.Id,
+            milestone.ProjectId,
+            milestone.Name,
+            milestone.AcceptedAt is not null,
+            milestone.AcceptedBy,
+            milestone.AcceptedAt,
+            parts.Count == 0,
+            parts.Count == 0 ? null : string.Join("；", parts),
+            scopeTaskCount,
+            pendingTasks,
+            dod.Unjudged,
+            dod.Failed,
+            clock.UtcNow);
     }
 
     public async Task<MilestoneDto> UnacceptAsync(Guid id, CancellationToken cancellationToken = default)
@@ -542,17 +622,17 @@ public sealed class MilestoneService(
     /// <summary>
     /// 这个版本的完成定义判过没有。
     ///
-    /// 返回 null = 没问题（没填完成定义，或都判过了且没有不满足的）；
-    /// 返回一段话 = 差在哪（能照着改）。
+    /// 返回 (没判过的条目, 判成不满足的条目) —— 两边都空 = 没问题
+    /// （没填完成定义，或都判过了且没有不满足的）。
     /// </summary>
-    private async Task<string?> CheckDefinitionOfDoneAsync(
+    private async Task<(IReadOnlyList<string> Unjudged, IReadOnlyList<string> Failed)> EvaluateDefinitionOfDoneAsync(
         Milestone milestone,
         IReadOnlyCollection<Guid> scope,
         CancellationToken cancellationToken)
     {
         if (specs is null)
         {
-            return null;
+            return (Array.Empty<string>(), Array.Empty<string>());
         }
 
         // 生效的完成定义：项目级 + 这个里程碑自己那层
@@ -563,7 +643,7 @@ public sealed class MilestoneService(
 
         if (dod.Count == 0)
         {
-            return null;
+            return (Array.Empty<string>(), Array.Empty<string>());
         }
 
         // 这些活开过的评审轮次 → 里面的逐条判定
@@ -609,6 +689,14 @@ public sealed class MilestoneService(
             }
         }
 
+        return (unjudged, failed);
+    }
+
+    /// <summary>
+    /// 完成定义差在哪（能照着改）。没问题返回 null。
+    /// </summary>
+    private static string? BuildDoDProblem(IReadOnlyList<string> unjudged, IReadOnlyList<string> failed)
+    {
         var parts = new List<string>();
 
         if (unjudged.Count > 0)

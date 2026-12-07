@@ -129,7 +129,7 @@ public sealed class McpToolContractTests
     [Fact]
     public void 写工具必须声明走审批()
     {
-        foreach (var name in new[] { "db_execute" })
+        foreach (var name in new[] { "db_execute", "guanfu_set_project_spec", "guanfu_accept_milestone" })
         {
             var tool = Tools().FirstOrDefault(t => t.Name == name);
 

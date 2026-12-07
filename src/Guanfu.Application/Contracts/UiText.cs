@@ -291,6 +291,11 @@ public static class UiText
         "guanfu_list_milestones" => "查看里程碑",
         "guanfu_get_metrics" => "查看度量",
         "guanfu_get_project_config" => "查看项目配置",
+        "guanfu_get_project_spec" => "查看项目规约",
+        // 要人签字的两条通道：agent 发起，人批准后才生效
+        "guanfu_set_project_spec" => "改项目规约（要人批准）",
+        "guanfu_check_milestone_acceptance" => "检查能否验收",
+        "guanfu_accept_milestone" => "验收里程碑（要人批准）",
 
         // 项目 / 里程碑
         "guanfu_create_project" => "新建项目",

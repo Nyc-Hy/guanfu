@@ -709,3 +709,39 @@ public sealed record ProjectSpecDto(
         && string.IsNullOrWhiteSpace(BranchConvention)
         && string.IsNullOrWhiteSpace(Guardrails);
 }
+
+/// <summary>
+/// 里程碑验收前的检查结果 —— 回答「现在能不能验收、还差什么」。
+///
+/// 判定口径与真正验收**完全一致**（同一套代码）：不会出现「检查说能验收、验收又被拒」。
+/// </summary>
+public sealed record MilestoneAcceptanceCheckDto(
+    Guid MilestoneId,
+    Guid ProjectId,
+    string MilestoneName,
+    /// <summary>已经签过字了。</summary>
+    bool AlreadyAccepted,
+    string? AcceptedBy,
+    DateTimeOffset? AcceptedAt,
+    /// <summary>现在能不能签字验收（只看还差什么，不看签没签过）。</summary>
+    bool CanAccept,
+    /// <summary>不能验收的原因（能照着改）。能验收时为空。</summary>
+    string? BlockedReason,
+    /// <summary>子树里（不含归档）的活一共多少个。</summary>
+    int ScopeTaskCount,
+    /// <summary>子树里没做完的活。</summary>
+    IReadOnlyList<MilestonePendingTaskDto> PendingTasks,
+    /// <summary>完成定义里还没判过的条目。</summary>
+    IReadOnlyList<string> UnjudgedDefinitionOfDone,
+    /// <summary>完成定义里被判成不满足的条目。</summary>
+    IReadOnlyList<string> FailedDefinitionOfDone,
+    /// <summary>这次检查的时间。</summary>
+    DateTimeOffset CheckedAt);
+
+/// <summary>子树里没做完的一个活。</summary>
+public sealed record MilestonePendingTaskDto(
+    /// <summary>任务编号（REQ-001）。还没编号时为空。</summary>
+    string? Key,
+    string Title,
+    /// <summary>任务状态（英文枚举名，与别处一致）。</summary>
+    string Status);
