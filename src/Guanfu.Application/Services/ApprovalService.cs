@@ -550,20 +550,35 @@ public sealed class ApprovalService(
         }
 
         var minutes = grantMinutes ?? SessionWriteGrantService.DefaultTtlMinutes;
-        var grant = await _sessionGrants.GrantAsync(
-            projectId,
-            sessionId,
-            connectionId,
-            sql.Server ?? string.Empty,
-            sql.Database ?? string.Empty,
-            string.IsNullOrWhiteSpace(decidedBy) ? "human" : decidedBy,
-            grantedByMemberId: null,
-            approvalId: approval.Id,
-            ttlMinutes: minutes,
-            cancellationToken: cancellationToken);
 
-        // 给人看的时间用本地时区 —— 界面上别让人拿 UTC 去对表。
-        return (grant.Id, $"已授权本会话在 {grant.ExpiresAt.ToLocalTime():yyyy-MM-dd HH:mm} 前免逐条审批同类写操作。");
+        try
+        {
+            var grant = await _sessionGrants.GrantAsync(
+                projectId,
+                sessionId,
+                connectionId,
+                sql.Server ?? string.Empty,
+                sql.Database ?? string.Empty,
+                string.IsNullOrWhiteSpace(decidedBy) ? "human" : decidedBy,
+                // 谁给的要记到成员那一层（规矩 65）：团队形态下「谁能撤」「谁看得见」都认这一列。
+                grantedByMemberId: Scope?.MemberId,
+                approvalId: approval.Id,
+                ttlMinutes: minutes,
+                cancellationToken: cancellationToken);
+
+            // 给人看的时间用本地时区 —— 界面上别让人拿 UTC 去对表。
+            // 范围照实说：是「这个库上的写操作」，不是「同一类写操作」——
+            // 认得出目标表的写都算（含 DDL），别让人以为只放行了他刚批的那一种。
+            var target = string.IsNullOrWhiteSpace(grant.Database) ? grant.Server : $"{grant.Server}/{grant.Database}";
+            return (grant.Id,
+                $"已授权：{grant.ExpiresAt.ToLocalTime():yyyy-MM-dd HH:mm} 之前，这个会话对 {target} 的写操作不再逐条审批" +
+                "（认不出目标表的写、禁写表仍会拦）。批错了可以在「待批操作 → 写授权」里撤销。");
+        }
+        catch (Exception ex)
+        {
+            // 给不成授权也照批 —— 人已经点了头，授权这一步出岔子不能让批准本身看起来失败了。
+            return (null, $"本次只批准了这条操作，会话授权没有给成：{ex.Message}");
+        }
     }
 
     public async Task<ApprovalDto> RevokeAsync(

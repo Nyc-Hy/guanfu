@@ -185,7 +185,8 @@ Windows：双击 \`deploy\\start.cmd\`（或在终端里跑 \`deploy\\start.cmd\
 ./deploy/stop.sh --port 5180    # 换过端口的话
 \`\`\`
 
-Windows：\`deploy\\stop.cmd\`（或 \`deploy\\stop.cmd 5180\`）—— 按端口找到进程后连子进程一起收。
+Windows：\`deploy\\stop.cmd\`（或 \`deploy\\stop.cmd 5180\`）—— 按端口找到进程、确认是观复之后连整棵进程树一起收。
+两个脚本都只动观复（命令行里有 Guanfu.Web / guanfu-server）：端口上是别的程序、或看不清是谁，都不动，退出码 1。
 EOF
 fi
 

@@ -45,7 +45,16 @@ if (args is [PluginProcessHost.Switch, .. var command])
 // 发布包里 wwwroot 就在可执行文件旁边，所以那种形态下改认 AppContext.BaseDirectory。
 // 开发时（dotnet run / dotnet Web.dll）输出目录里没有 wwwroot，保持默认行为不动 ——
 // 静态资源在开发环境走 static web assets 清单，与 ContentRoot 无关。
-var contentRoot = Directory.Exists(Path.Combine(AppContext.BaseDirectory, "wwwroot"))
+//
+// 人显式给了 ContentRoot（命令行 --contentRoot，或环境变量 ASPNETCORE_CONTENTROOT / DOTNET_CONTENTROOT）
+// 就按人给的来：选项里的 ContentRootPath 会盖过命令行与环境变量，这里不先让开的话，
+// 显式给的那个目录会被悄悄换成可执行文件旁边。
+var contentRootGiven =
+    !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ASPNETCORE_CONTENTROOT"))
+    || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DOTNET_CONTENTROOT"))
+    || args.Any(arg => arg.Split('=', ':')[0].TrimStart('-', '/')
+        .Equals("contentRoot", StringComparison.OrdinalIgnoreCase));
+var contentRoot = !contentRootGiven && Directory.Exists(Path.Combine(AppContext.BaseDirectory, "wwwroot"))
     ? AppContext.BaseDirectory
     : null;
 

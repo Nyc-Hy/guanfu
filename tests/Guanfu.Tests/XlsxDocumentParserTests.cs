@@ -80,7 +80,32 @@ public class XlsxDocumentParserTests
         Assert.Equal("TRUE", table.Rows[0][1][0].Text);
     }
 
-    private static byte[] BuildWorkbook()
+    [Fact]
+    public async Task 列引用超出_Excel_的列上限按损坏文件处理()
+    {
+        // Excel 的最后一列是 XFD（16384 列），超出只可能是文件坏了或被人构造过 ——
+        // 以前照着引用补空串，一个几 KB 的文件就能让这里申请几个 GB
+        var parsed = await new XlsxDocumentParser().ParseAsync(
+            new MemoryStream(BuildWorkbook("AAAAA1")), "坏的列号.xlsx", default);
+
+        Assert.NotNull(parsed.Error);
+        Assert.Contains("列上限", parsed.Error);
+        Assert.Empty(parsed.Blocks);
+    }
+
+    [Fact]
+    public async Task 最后一列_XFD_还在上限之内()
+    {
+        var parsed = await new XlsxDocumentParser().ParseAsync(
+            new MemoryStream(BuildWorkbook("XFD2")), "边界.xlsx", default);
+
+        Assert.Null(parsed.Error);
+        var table = Assert.Single(parsed.Blocks.Where(b => b.Kind == BlockKind.Table));
+        Assert.Equal(16384, table.Rows![0].Count);
+        Assert.Equal("订单号", table.Rows[0][16383][0].Text);
+    }
+
+    private static byte[] BuildWorkbook(string lastReference = "C2")
     {
         using var buffer = new MemoryStream();
         using (var document = SpreadsheetDocument.Create(buffer, SpreadsheetDocumentType.Workbook))
@@ -96,8 +121,8 @@ public class XlsxDocumentParserTests
             var worksheetPart = workbookPart.AddNewPart<WorksheetPart>();
             worksheetPart.Worksheet = new Worksheet(new SheetData(
                 MakeRow(1, MakeCell("A1", "0", CellValues.SharedString), MakeCell("B1", "1", CellValues.SharedString)),
-                // 稀疏行：只有 C 列有值
-                MakeRow(2, MakeCell("C2", "订单号", CellValues.String))));
+                // 稀疏行：只有一列有值
+                MakeRow(2, MakeCell(lastReference, "订单号", CellValues.String))));
 
             var sheets = workbookPart.Workbook.AppendChild(new Sheets());
             sheets.Append(new Sheet

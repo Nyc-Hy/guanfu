@@ -131,6 +131,48 @@ public sealed class DocumentSearchTests : IDisposable
     }
 
     [Fact]
+    public async Task 表格里的单元格也搜得到_旧索引会回填()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("P");
+        var task = await host.Tasks.CreateAsync(project.Id, "甲");
+        var documents = NewService(host);
+
+        // 要找的词只在表格的单元格里，标题和正文段落都没有
+        await UploadAsync(documents, task.Id, "字段清单.md",
+            "# 字段清单\n\n正文里没有那个词。\n\n| 字段 | 说明 |\n| --- | --- |\n| 续期令牌 | 登录续签用 |\n");
+
+        var scoped = await documents.SearchAcrossTasksAsync(new DocumentSearchScope([task.Id]), "续期令牌");
+        var hit = Assert.Single(scoped.Hits);
+        Assert.False(hit.NameMatch);
+        Assert.Contains("续期令牌", Assert.Single(hit.Hits).Text);
+
+        // 全局搜索走的是索引文本：按任务范围搜过一遍并不回填它
+        while (await documents.IndexPendingAsync(10) == 10)
+        {
+        }
+
+        var indexed = await documents.SearchGlobalAsync("续期令牌", 10);
+        Assert.Equal(task.Id, Assert.Single(indexed.Hits).TaskId);
+        Assert.Equal(0, indexed.Pending);
+
+        // 索引还是上一版（没收表格）的老文档：要被认成「待回填」，回填后才搜得到。
+        // 换一个新的服务实例 —— 回填在产品里是另一次请求做的，不带着上面读过的实体。
+        var stored = await host.Db.Documents.SingleAsync(d => d.FileName == "字段清单.md");
+        stored.SearchText = "# 字段清单 正文里没有那个词。";
+        stored.SearchIndexVersion = 1;
+        await host.Db.SaveChangesAsync();
+        documents = NewService(host);
+
+        var stale = await documents.SearchGlobalAsync("续期令牌", 10);
+        Assert.Empty(stale.Hits);
+        Assert.Equal(1, stale.Pending);
+        Assert.Equal(1, await documents.IndexPendingAsync(10));
+
+        Assert.Equal(task.Id, Assert.Single((await documents.SearchGlobalAsync("续期令牌", 10)).Hits).TaskId);
+    }
+
+    [Fact]
     public async Task 文件名命中不用读内容()
     {
         using var host = new GuanfuTestHost();

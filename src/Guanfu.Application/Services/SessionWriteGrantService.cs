@@ -9,12 +9,13 @@ namespace Guanfu.Application.Services;
 ///
 /// **为什么有它**：按次审批在高频造数时太粗 —— 人点一次头，
 /// 脚本只能再改一条 SQL、重新申请一次审批。人点头时勾一个
-/// 「本会话内同类写免逐条审批」，这一条就顶一段时间（SIT 造数场景）。
+/// 「批准后授权本会话对同一数据库的写操作免逐条审批」，这一条就顶一段时间（SIT 造数场景）。
 ///
 /// **谁能给**：只有人。授权由「人批准一条 db_execute 审批」这件事产生，
 /// agent 自己没有任何口子能给自己发授权。
 ///
-/// **授权管到哪**：绑到「会话 + 连接 + 库」。换个会话、换个库都不认。
+/// **授权管到哪**：绑到「项目 + 会话 + 连接 + 服务器 + 库」。换个会话、换个库都不认；
+/// 在这个范围里管的是**整个库上的写**（含建表改表），不是人刚批的那一条 SQL。
 /// 写目标认不出来的语句永远不认授权（规矩 6.2：认错表 = 开了一扇不要审批的门）。
 public interface ISessionWriteGrantService
 {
@@ -37,6 +38,9 @@ public interface ISessionWriteGrantService
     /// <summary>
     /// 撤销一条授权（条件更新：已撤销的撤不动）。
     /// 授权不存在时返回 null。
+    ///
+    /// 团队形态下只有**给授权的人**和管理员能撤 —— 与审批同一个口径：
+    /// 普通成员只管自己名下的，管理员管全部。
     /// </summary>
     Task<SessionWriteGrantDto?> RevokeAsync(
         Guid id,
@@ -45,6 +49,9 @@ public interface ISessionWriteGrantService
 
     /// <summary>
     /// 列授权。**必须限量**（规矩 31）—— 列表是一次性拉进浏览器的。
+    ///
+    /// 可见性落在服务层（规矩 59）：清单里有服务器地址、库名和会话 id，
+    /// 普通成员只看得到自己给出的授权；管理员与单人本机看全部。
     /// </summary>
     /// <param name="includeInactive">true = 连撤销的、过期的也一起列出来。</param>
     Task<IReadOnlyList<SessionWriteGrantDto>> ListAsync(
@@ -68,7 +75,8 @@ public interface ISessionWriteGrantService
 
 public sealed class SessionWriteGrantService(
     IAppDbContext db,
-    IClock clock) : ISessionWriteGrantService
+    IClock clock,
+    ICurrentMemberScope? currentMember = null) : ISessionWriteGrantService
 {
     /// <summary>最短多久（分钟）。低于 5 分钟的授权跟「按次审批」没差别，别开这个口子。</summary>
     public const int MinTtlMinutes = 5;
@@ -78,6 +86,9 @@ public sealed class SessionWriteGrantService(
 
     /// <summary>默认多久（分钟）。</summary>
     public const int DefaultTtlMinutes = 60;
+
+    /// <summary>当前身份（没人登录 = 单人本机模式 = 不过滤）。</summary>
+    private MemberScope? Scope => currentMember?.Current;
 
     public async Task<SessionWriteGrantDto> GrantAsync(
         Guid projectId,
@@ -127,6 +138,23 @@ public sealed class SessionWriteGrantService(
         var now = clock.UtcNow;
         var actor = string.IsNullOrWhiteSpace(revokedBy) ? "human" : revokedBy.Trim();
 
+        // 先认归属：没有这条 = 返回 null；有、但不是自己给的 = 拒（管理员与单人本机不限）。
+        var existing = await db.SessionWriteGrants
+            .AsNoTracking()
+            .Where(g => g.Id == id)
+            .Select(g => new { g.GrantedByMemberId })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (existing is null)
+        {
+            return null;
+        }
+
+        if (Scope is { IsAdmin: false } member && existing.GrantedByMemberId != member.MemberId)
+        {
+            throw new GuanfuException("这条授权不是你给的，撤不了 —— 请让给授权的人或管理员来撤。");
+        }
+
         // 条件更新：撤销与「正在用它执行」可能同时发生，
         // 只有还没被撤过的那一条才撤得动（撤两次不重复写账）。
         var affected = await db.SessionWriteGrants
@@ -156,6 +184,13 @@ public sealed class SessionWriteGrantService(
         var now = clock.UtcNow;
 
         var query = db.SessionWriteGrants.AsNoTracking();
+
+        // 普通成员只看得到自己给出的授权：服务器地址、库名、会话 id 不该列给别的成员。
+        // 给的时候没记成员的老授权（这一列补上之前给的）只有管理员与 owner 看得到。
+        if (Scope is { IsAdmin: false } member)
+        {
+            query = query.Where(g => g.GrantedByMemberId == member.MemberId);
+        }
 
         if (projectId is not null)
         {

@@ -84,8 +84,10 @@ public sealed class ToolCallRecorder(
             // agent 自报的名字不算数 —— 「是谁」得由签发凭证时绑定的成员说了算。
             var memberName = credential?.MemberName;
 
+            // 别名记成原名：审计页按工具筛、UiText 给中文名、历史记录用的都是原名，
+            // 记别名的话同一个工具在账上会变成两个名字
             await audit.RecordAsync(new ToolAuditEntry(
-                toolName,
+                McpToolAliases.Canonical(toolName),
                 callerId,
                 projectId,
                 taskId,

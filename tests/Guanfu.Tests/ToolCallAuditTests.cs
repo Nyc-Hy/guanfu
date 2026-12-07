@@ -41,6 +41,22 @@ public sealed class ToolCallAuditTests
     }
 
     [Fact]
+    public async Task 别名在审计里记成原名()
+    {
+        using var host = new GuanfuTestHost();
+        var recorder = new ToolCallRecorder(host.Audit);
+
+        await recorder.RecordAsync("guanfu_doc_upload", Args(("fileName", "需求.md")), "success", 20);
+        await recorder.RecordAsync("doc_upload", Args(("fileName", "接口.md")), "success", 15);
+
+        var rows = await host.Db.ToolCallAudits.AsNoTracking().OrderBy(r => r.Sequence).ToListAsync();
+        Assert.Equal(2, rows.Count);
+        Assert.All(rows, row => Assert.Equal("doc_upload", row.ToolName));
+        Assert.Contains("需求.md", rows[0].Arguments);
+        Assert.Contains("接口.md", rows[1].Arguments);
+    }
+
+    [Fact]
     public void 自己留痕的工具不再重复留()
     {
         // 数据库工具

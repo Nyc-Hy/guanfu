@@ -177,7 +177,8 @@ public sealed class DocumentService(
     private const int ParseCacheChunkSize = 25;
 
     // 正文索引的文本结构有变化时递增。旧文档会从已有解析缓存或原件回填。
-    private const int CurrentSearchIndexVersion = 1;
+    // 第 2 版：表格的表头与单元格进了索引（以前只收标题与段落，xlsx 整篇搜不到）。
+    private const int CurrentSearchIndexVersion = 2;
 
     private static readonly JsonSerializerOptions JsonOptions = GuanfuJson.Options;
 
@@ -995,6 +996,18 @@ public sealed class DocumentService(
         if (block.Inlines is not null)
         {
             parts.AddRange(block.Inlines.Select(i => i.Text));
+        }
+
+        // 表头与单元格都要进索引：xlsx 的正文整篇都在表格里，不收的话这篇文档对搜索不可见；
+        // Markdown / DOCX 的表格以前也只有标题那几个字搜得到。
+        if (block.Headers is not null)
+        {
+            parts.AddRange(block.Headers);
+        }
+
+        if (block.Rows is not null)
+        {
+            parts.AddRange(block.Rows.SelectMany(row => row).SelectMany(cell => cell).Select(i => i.Text));
         }
 
         if (block.Children is not null)

@@ -200,7 +200,13 @@ else
                     <td><span class="wb-tag @OutcomeClass(row.Outcome)">@OutcomeLabel(row.Outcome)</span></td>
                     <td class="wb-muted">@row.DurationMs ms</td>
                     <td>
-                        @if (!row.RequiredApproval)
+                        @if (row.SessionWriteGrantId is not null)
+                        {
+                            @* 不是逐条审批放行的：人批一次时勾了会话授权，之后同会话同库的写都按它执行 *@
+                            <a class="wb-chip wb-chip-muted" href="/approvals?tab=grants&grant=@row.SessionWriteGrantId"
+                               title="按会话级写授权执行：人批准另一条写操作时勾了「授权本会话」，这次写是凭那张授权放行的">按授权执行</a>
+                        }
+                        else if (!row.RequiredApproval)
                         {
                             <span class="wb-chip wb-chip-muted">无需审批</span>
                         }

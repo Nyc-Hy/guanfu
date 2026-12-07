@@ -426,7 +426,7 @@ public sealed class DatabaseMcpTools(
                     config, sql, requestedBy, taskId, scope, kind, targetTables, analysis, started, cancellationToken);
             }
 
-            // 会话级授权：人批过一次之后，同一会话里的同类写不用逐条再批。
+            // 会话级授权：人批过一次之后，同一会话里对同一个库的写不用逐条再批。
             //
             // 四条硬口径：
             //   - 只认「认得出目标表」的写（认错表 = 开了一扇不要审批的门，规矩 6.2）；
@@ -434,6 +434,10 @@ public sealed class DatabaseMcpTools(
             //   - 绑到具体会话 + 具体连接 + 具体库，换个会话照样要批；
             //   - **带 approvalId 的续跑不走授权**：那条审批要按原样被消费掉
             //     （一条审批只能执行一次 —— 留着不消费等于留了一张可以再用的牌）。
+            //
+            // 撤销保证的是「之后新来的写不再放行」：查到还生效之后到 SQL 真正下发之间，
+            // 人仍然可能把授权撤掉（毫秒级的窗口）。授权是可以重复使用的票据，
+            // 做不到审批那种「条件更新占住」，连查两次也堵不上这个窗口 —— 所以只查一次，把话说清。
             if (approvalId is null
                 && analysis.AllIdentifiableWrites
                 && scope.SessionId is Guid sessionId
@@ -444,15 +448,8 @@ public sealed class DatabaseMcpTools(
 
                 if (grant is not null)
                 {
-                    // 执行前再查一次：人可能在两次查询之间把授权撤了。
-                    var stillLive = await sessionGrants.FindLiveAsync(
-                        scope.ProjectId, sessionId, config.Id, config.Server, config.Database, cancellationToken);
-
-                    if (stillLive is not null)
-                    {
-                        return await ExecuteWithSessionGrantAsync(
-                            config, sql, requestedBy, taskId, scope, kind, targetTables, stillLive, started, cancellationToken);
-                    }
+                    return await ExecuteWithSessionGrantAsync(
+                        config, sql, requestedBy, taskId, scope, kind, targetTables, grant, started, cancellationToken);
                 }
             }
 
@@ -529,9 +526,12 @@ public sealed class DatabaseMcpTools(
 
                 approvalSummary = $"影响 {result.RowsAffected} 行";
 
+                // SQL 已经执行完了：之后的留痕用不可取消的 token（规矩 4 的同一个道理）。
+                // 调用方在这一刻断开时写可能已经生效，用调用方的 token 的话审计写不出来，
+                // 还会掉进下面的 catch 里把一次成功的写记成失败。
                 await AuditAsync("db_execute", requestedBy, scope.ProjectId, taskId, sql,
                     requiredApproval: true, approvalId: gate.ApprovalId, outcome: "success",
-                    summary: $"影响 {result.RowsAffected} 行", started, rowsAffected: result.RowsAffected, cancellationToken);
+                    summary: $"影响 {result.RowsAffected} 行", started, rowsAffected: result.RowsAffected, CancellationToken.None);
 
                 await RecordDbCallAsync(
                     "db_execute", scope, taskId, execConfig, sql,
@@ -541,7 +541,7 @@ public sealed class DatabaseMcpTools(
                     outcome: "success",
                     approvalId: gate.ApprovalId,
                     callerId: requestedBy,
-                    started, cancellationToken);
+                    started, CancellationToken.None);
 
                 return new DbExecuteToolResult(
                     true, gate.ApprovalId, nameof(ApprovalStatus.Executed), result.RowsAffected, "已审批并执行。");
@@ -550,9 +550,10 @@ public sealed class DatabaseMcpTools(
             {
                 approvalSummary = $"执行失败: {ex.Message}";
 
+                // 失败也要留得下账：调用方断开导致的取消同样得记一笔。
                 await AuditAsync("db_execute", callerId, projectId, taskId, sql ?? string.Empty,
                     requiredApproval: true, approvalId: gate.ApprovalId, outcome: "error",
-                    summary: ex.Message, started, rowsAffected: null, cancellationToken);
+                    summary: ex.Message, started, rowsAffected: null, CancellationToken.None);
 
                 await RecordDbCallAsync(
                     "db_execute", scope, taskId, config, sql,
@@ -562,7 +563,7 @@ public sealed class DatabaseMcpTools(
                     outcome: "error",
                     approvalId: gate.ApprovalId,
                     callerId: requestedBy,
-                    started, cancellationToken);
+                    started, CancellationToken.None);
 
                 // 审批已经被占住（消费掉了），执行失败也不能让它回到可复用状态。
                 return new DbExecuteToolResult(
@@ -715,10 +716,12 @@ public sealed class DatabaseMcpTools(
         {
             var result = await runner.ExecuteAsync(config, sql, cancellationToken);
 
+            // SQL 已经执行完了：之后的留痕用不可取消的 token ——
+            // 调用方在这一刻断开时写可能已经生效，账不能跟着断。
             await AuditAsync("db_execute", callerId, scope.ProjectId, taskId, sql,
                 requiredApproval: false, approvalId: null, outcome: "success",
                 summary: $"影响 {result.RowsAffected} 行（表 {tableText} 免审批）",
-                started, rowsAffected: result.RowsAffected, cancellationToken);
+                started, rowsAffected: result.RowsAffected, CancellationToken.None);
 
             await RecordDbCallAsync(
                 "db_execute", scope, taskId, config, sql,
@@ -728,7 +731,7 @@ public sealed class DatabaseMcpTools(
                 outcome: "success",
                 approvalId: null,
                 callerId: callerId,
-                started, cancellationToken);
+                started, CancellationToken.None);
 
             return new DbExecuteToolResult(
                 true, Guid.Empty, nameof(ApprovalStatus.Executed), result.RowsAffected,
@@ -738,7 +741,7 @@ public sealed class DatabaseMcpTools(
         {
             await AuditAsync("db_execute", callerId, scope.ProjectId, taskId, sql,
                 requiredApproval: false, approvalId: null, outcome: "error",
-                summary: ex.Message, started, rowsAffected: null, cancellationToken);
+                summary: ex.Message, started, rowsAffected: null, CancellationToken.None);
 
             await RecordDbCallAsync(
                 "db_execute", scope, taskId, config, sql,
@@ -748,7 +751,7 @@ public sealed class DatabaseMcpTools(
                 outcome: "error",
                 approvalId: null,
                 callerId: callerId,
-                started, cancellationToken);
+                started, CancellationToken.None);
 
             return new DbExecuteToolResult(false, Guid.Empty, "Error", null, $"执行失败: {ex.Message}", ex.Message);
         }
@@ -757,11 +760,12 @@ public sealed class DatabaseMcpTools(
     /// <summary>
     /// 按会话级授权执行写操作。
     ///
-    /// 人批准时勾了「本会话内同类写免逐条审批」，这张授权就是那张人情票：
-    /// 同一个会话、同一个连接、同一个库里，后面的同类写不用再逐条等人点头。
+    /// 人批准时勾了「授权本会话」，这张授权就是那个人情票：
+    /// 同一个会话、同一个连接、同一个库里，后面的写不用再逐条等人点头。
     ///
-    /// 留痕跟普通执行**一致** —— 免的只是「等人工点头」这一步，不是免记录：
-    /// 审计里 RequiredApproval=true，审批号记的是那张授权的来源审批。
+    /// 留痕跟普通执行**一致** —— 免的只是「等人工点头」这一步，不是免记录。
+    /// 审计与调用记录里 RequiredApproval=true、审批号为空、记的是**授权号**：
+    /// 放行这次写的是那张授权，不是授权的来源审批（那条审批批的是另一条 SQL）。
     /// </summary>
     private async Task<DbExecuteToolResult> ExecuteWithSessionGrantAsync(
         DbConnectionConfig config,
@@ -776,16 +780,20 @@ public sealed class DatabaseMcpTools(
         CancellationToken cancellationToken)
     {
         var grantHint =
-            $"按会话级授权执行（授权 {ShortId(grant.Id)}，到 {grant.ExpiresAt:yyyy-MM-dd HH:mm} 止）";
+            $"按会话级授权执行（授权 {ShortId(grant.Id)}，到 {grant.ExpiresAt.ToLocalTime():yyyy-MM-dd HH:mm} 止）";
 
+        // 执行已经开始之后的留痕一律用不可取消的 token（规矩 4 的同一个道理）：
+        // 调用方在 SQL 下发之后断开时，这次写可能已经生效 —— 那一刻最需要把账记上。
+        // 这条路没有审批行兜底（审批路径至少还有一步不可取消的收尾），账丢了就是真丢了。
         try
         {
             var result = await runner.ExecuteAsync(config, sql, cancellationToken);
 
             await AuditAsync("db_execute", callerId, scope.ProjectId, taskId, sql,
-                requiredApproval: true, approvalId: grant.ApprovalId, outcome: "success",
+                requiredApproval: true, approvalId: null, outcome: "success",
                 summary: $"{grantHint}；影响 {result.RowsAffected} 行",
-                started, rowsAffected: result.RowsAffected, cancellationToken);
+                started, rowsAffected: result.RowsAffected, CancellationToken.None,
+                sessionWriteGrantId: grant.Id);
 
             await RecordDbCallAsync(
                 "db_execute", scope, taskId, config, sql,
@@ -793,20 +801,22 @@ public sealed class DatabaseMcpTools(
                 targetTables: targetTables,
                 rowsAffected: result.RowsAffected,
                 outcome: "success",
-                approvalId: grant.ApprovalId,
+                approvalId: null,
                 callerId: callerId,
-                started, cancellationToken);
+                started, CancellationToken.None,
+                sessionWriteGrantId: grant.Id);
 
             return new DbExecuteToolResult(
-                true, grant.ApprovalId ?? Guid.Empty, nameof(ApprovalStatus.Executed), result.RowsAffected,
-                $"已按会话级授权执行（授权 {ShortId(grant.Id)}，到期 {grant.ExpiresAt:yyyy-MM-dd HH:mm}）。");
+                true, Guid.Empty, nameof(ApprovalStatus.Executed), result.RowsAffected,
+                $"已按会话级授权执行（授权 {ShortId(grant.Id)}，到期 {grant.ExpiresAt.ToLocalTime():yyyy-MM-dd HH:mm}）。");
         }
         catch (Exception ex)
         {
             await AuditAsync("db_execute", callerId, scope.ProjectId, taskId, sql,
-                requiredApproval: true, approvalId: grant.ApprovalId, outcome: "error",
+                requiredApproval: true, approvalId: null, outcome: "error",
                 summary: $"{grantHint}；执行失败: {ex.Message}",
-                started, rowsAffected: null, cancellationToken);
+                started, rowsAffected: null, CancellationToken.None,
+                sessionWriteGrantId: grant.Id);
 
             await RecordDbCallAsync(
                 "db_execute", scope, taskId, config, sql,
@@ -814,12 +824,13 @@ public sealed class DatabaseMcpTools(
                 targetTables: targetTables,
                 rowsAffected: null,
                 outcome: "error",
-                approvalId: grant.ApprovalId,
+                approvalId: null,
                 callerId: callerId,
-                started, cancellationToken);
+                started, CancellationToken.None,
+                sessionWriteGrantId: grant.Id);
 
             return new DbExecuteToolResult(
-                false, grant.ApprovalId ?? Guid.Empty, nameof(ApprovalStatus.Executed), null,
+                false, Guid.Empty, "Error", null,
                 $"执行失败: {ex.Message}", ex.Message);
         }
     }
@@ -1078,7 +1089,8 @@ public sealed class DatabaseMcpTools(
         string? callerId,
         DateTimeOffset started,
         CancellationToken cancellationToken,
-        DbQuerySnapshot? queryResult = null)
+        DbQuerySnapshot? queryResult = null,
+        Guid? sessionWriteGrantId = null)
     {
         if (dbCalls is null || scope is null)
         {
@@ -1104,7 +1116,8 @@ public sealed class DatabaseMcpTools(
                 ApprovalId: approvalId,
                 CallerId: callerId,
                 DurationMs: (long)(clock.UtcNow - started).TotalMilliseconds,
-                QueryResult: queryResult), cancellationToken);
+                QueryResult: queryResult,
+                SessionWriteGrantId: sessionWriteGrantId), cancellationToken);
         }
         catch (Exception)
         {
@@ -1124,14 +1137,16 @@ public sealed class DatabaseMcpTools(
         string? summary,
         DateTimeOffset started,
         int? rowsAffected,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Guid? sessionWriteGrantId = null)
         => audit.RecordAsync(new ToolAuditEntry(
             toolName, callerId, projectId, taskId, arguments,
             RequiredApproval: requiredApproval, ApprovalId: approvalId,
             Outcome: outcome,
             ResultSummary: summary,
             RowsAffected: rowsAffected,
-            DurationMs: (long)(clock.UtcNow - started).TotalMilliseconds), cancellationToken);
+            DurationMs: (long)(clock.UtcNow - started).TotalMilliseconds,
+            SessionWriteGrantId: sessionWriteGrantId), cancellationToken);
 }
 
 public sealed record DbSchemaToolResult(

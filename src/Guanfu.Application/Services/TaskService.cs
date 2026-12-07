@@ -1412,7 +1412,9 @@ public sealed class TaskService(
         var happenedAt = ResolveOccurredAt(occurredAt, recordedAt);
 
         title = string.IsNullOrWhiteSpace(title) ? type.ToString() : title.Trim();
-        if (reviseByTitle)
+        // 同标题合并只对「一个标题只有一份」的文档类产物成立（口径在 ArtifactRules）——
+        // 脚本、发布记录这些每条都是独立的东西，同标题也照样新建一条
+        if (reviseByTitle && ArtifactRules.RevisesByTitle(type))
         {
             var matches = await db.Artifacts.AsNoTracking()
                 .Where(a => a.TaskId == id && a.Title == title)
@@ -2169,12 +2171,13 @@ public sealed class TaskService(
             // 读不到 git 时**照旧拒绝**（规矩 10）：读不出当前分支就没法证明人在对的分支上，
             // 放行等于给「绕过守卫」开一条路。但要把「为什么读不到」和「怎么排查」写清楚 ——
             // 以前只有一句「无法读取本地仓库的分支」，卡住的人不知道该找谁、怎么绕。
+            // 解除绑定不教 agent 自己做：那是人的决定，这里只说「找人确认」。
             throw new GuanfuException(
                 prefix + "观复读不到本地仓库的当前分支，所以没法确认人在对的分支上。" + Environment.NewLine +
                 $"原因：{ex.Message}" + Environment.NewLine +
                 "排查：① 运行观复的那个账号能不能读这个目录；② git 在不在 PATH 上；" +
                 "③ 仓库是不是正在等 GPG 口令、索引被锁（.git/index.lock），或 10 秒内没响应。" + Environment.NewLine +
-                "确实要过这一关：把任务的分支绑定解除（branch 传空字符串），或修好仓库后重试。",
+                "确实要过这一关：请与人确认后再解除任务的分支绑定，或者修好仓库后重试。",
                 ex);
         }
 
@@ -2259,6 +2262,15 @@ public sealed class TaskService(
                 throw new GuanfuException($"编号 {key} 在该项目里已经有了。");
             }
 
+            if (await AliasTakenAsync(projectId, key, cancellationToken))
+            {
+                // 反过来也一样：旧号不能占用现行编号（规矩 12），现行编号也就不能占用旧号 ——
+                // 两边只拦一边，新任务占了旧号，旧号就悄悄指到新任务上去了
+                throw new GuanfuException(
+                    $"编号 {key} 在这个项目里是登记过的旧编号（用 guanfu_list_task_key_aliases 查得到它指哪条任务），" +
+                    "不能再给新任务用：换一个编号，或者先删掉那条旧编号。");
+            }
+
             return key;
         }
 
@@ -2300,7 +2312,25 @@ public sealed class TaskService(
             next = Math.Max(next, number + 1);
         }
 
-        return $"{prefix}-{next:000}";
+        // 自动排出来的号要是登记过的旧号（重排时并掉的活留下的），往后挪一个：
+        // 占了它，按旧号找就找到新任务上去了
+        string nextKey;
+        do
+        {
+            nextKey = $"{prefix}-{next:000}";
+            next++;
+        }
+        while (await AliasTakenAsync(projectId, nextKey, cancellationToken));
+
+        return nextKey;
+    }
+
+    /// <summary>这个编号（归一化后比）在这个项目里是不是登记过的旧编号。</summary>
+    private async Task<bool> AliasTakenAsync(Guid projectId, string key, CancellationToken cancellationToken)
+    {
+        var normalized = TaskKeys.Normalize(key);
+        return normalized.Length != 0 && await db.TaskKeyAliases.AsNoTracking()
+            .AnyAsync(a => a.ProjectId == projectId && a.AliasNormalized == normalized, cancellationToken);
     }
 
     /// <summary>

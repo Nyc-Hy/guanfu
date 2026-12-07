@@ -161,7 +161,7 @@ public class ApprovalGateTests
 
     // ---- 会话级写授权 ----
     //
-    // 人点头时勾一下「本会话内同类写免逐条审批」，同一会话里的写就不用再来回问。
+    // 人点头时勾一下「本会话内对同一数据库的写免逐条审批」，同一会话里的写就不用再来回问。
     // 口径一点不能松：换个会话照样要批、撤销后照样要批、认不出的语句照样要批。
 
     /// <summary>假 SQL 执行器：不连真库，只记执行了哪些语句。</summary>
@@ -221,16 +221,17 @@ public class ApprovalGateTests
 
     /// <summary>给某个会话配一套工具（授权服务、审批服务、闸门、工具都连着）。</summary>
     private static (SessionWriteGrantService Grants, ApprovalService Approvals, DatabaseMcpTools Tools, FakeSqlRunner Runner)
-        NewTools(GuanfuTestHost host, Guid projectId, Guid? sessionId)
+        NewTools(GuanfuTestHost host, Guid projectId, Guid? sessionId, FakeSqlRunner? runner = null)
     {
         var grants = new SessionWriteGrantService(host.Db, host.Clock);
         var approvals = new ApprovalService(host.Db, host.Clock, sessionGrants: grants);
         var gate = new ApprovalGate(approvals);
-        var runner = new FakeSqlRunner();
+        runner ??= new FakeSqlRunner();
         var tools = new DatabaseMcpTools(
             host.DbConnections, runner, gate, approvals, host.Audit, host.Clock,
             scopeResolver: new FakeScopeResolver(projectId, sessionId),
-            sessionGrants: grants);
+            sessionGrants: grants,
+            dbCalls: new DbCallService(host.Db, host.Clock));
 
         return (grants, approvals, tools, runner);
     }
@@ -421,10 +422,102 @@ public class ApprovalGateTests
         Assert.Single(runnerA.Executed);
         Assert.Single(runnerB.Executed);
 
-        // 两次执行各自留痕（审计里能查到「谁在什么时候写了」）
+        // 两次执行各自留痕（审计里能查到「谁在什么时候写了」），记的是授权号
         var audits = await host.Audit.ListAsync(toolName: "db_execute", projectId: projectId, limit: 50);
         var granted = audits.Where(a => a.RequiredApproval && a.Outcome == "success").ToList();
         Assert.Equal(2, granted.Count);
-        Assert.All(granted, a => Assert.NotNull(a.ApprovalId));
+        Assert.All(granted, a => Assert.NotNull(a.SessionWriteGrantId));
+    }
+
+    [Fact]
+    public async Task 按授权执行的写记的是授权号而不是来源审批()
+    {
+        var (host, projectId, _) = await NewProjectAsync();
+        using var hostScope = host;
+        var sessionId = Guid.NewGuid();
+        var (grants, approvals, tools, runner) = NewTools(host, projectId, sessionId);
+
+        var grantId = await ApproveWithGrantAsync(approvals, tools, projectId, Sql);
+        var result = await tools.ExecuteAsync(projectId, "UPDATE dbo.Orders SET v = 9");
+
+        Assert.True(result.Ok, result.Message);
+
+        // 人批的是另一条 SQL：这次写不能挂到那条审批上，挂的是授权
+        var row = Assert.Single(
+            await host.Audit.ListAsync(toolName: "db_execute", projectId: projectId, limit: 50),
+            a => a.Outcome == "success");
+        Assert.Equal(grantId, row.SessionWriteGrantId);
+        Assert.True(row.RequiredApproval);
+        Assert.Null(row.ApprovalId);
+        Assert.Contains("按会话级授权执行", row.ResultSummary);
+
+        var call = Assert.Single(
+            (await new DbCallService(host.Db, host.Clock).ListAsync(projectId: projectId)).Rows,
+            r => r.Outcome == "success");
+        Assert.Equal(grantId, call.SessionWriteGrantId);
+        Assert.Null(call.ApprovalId);
+
+        // 授权号进了哈希：拿到库文件的人改它，链报断裂
+        Assert.True((await host.Audit.VerifyChainAsync()).Intact);
+        await host.Db.Database.ExecuteSqlRawAsync(
+            "UPDATE tool_call_audit SET SessionWriteGrantId = {0}", Guid.NewGuid().ToString());
+        Assert.False((await host.Audit.VerifyChainAsync()).Intact);
+    }
+
+    [Fact]
+    public async Task 调用方在执行之后断开_按授权的写照样留账()
+    {
+        var (host, projectId, _) = await NewProjectAsync();
+        using var hostScope = host;
+        var sessionId = Guid.NewGuid();
+        var (_, approvals, tools, _) = NewTools(host, projectId, sessionId);
+
+        await ApproveWithGrantAsync(approvals, tools, projectId, Sql);
+
+        // SQL 下发之后调用方断开：执行器跑完的那一刻 token 已经取消了
+        using var cts = new CancellationTokenSource();
+        var cancelling = new FakeSqlRunner { OnExecute = cts.Cancel };
+        var (_, _, cancelledTools, _) = NewTools(host, projectId, sessionId, cancelling);
+
+        var result = await cancelledTools.ExecuteAsync(
+            projectId, "UPDATE dbo.Orders SET v = 5", cancellationToken: cts.Token);
+
+        // 写已经生效：结果是成功，账也在
+        Assert.True(result.Ok, result.Message);
+        var row = Assert.Single(
+            await host.Audit.ListAsync(toolName: "db_execute", projectId: projectId, limit: 50),
+            a => a.Outcome == "success");
+        Assert.NotNull(row.SessionWriteGrantId);
+        Assert.Single(
+            (await new DbCallService(host.Db, host.Clock).ListAsync(projectId: projectId)).Rows,
+            r => r.Outcome == "success");
+    }
+
+    [Fact]
+    public async Task 调用方在执行之后断开_审批过的写照样记成功()
+    {
+        var (host, projectId, _) = await NewProjectAsync();
+        using var hostScope = host;
+        var sessionId = Guid.NewGuid();
+        var (_, approvals, tools, _) = NewTools(host, projectId, sessionId);
+
+        var pending = await tools.ExecuteAsync(projectId, Sql, waitSeconds: 1);
+        await approvals.DecideAsync(pending.ApprovalId, approve: true, decidedBy: "tester");
+
+        using var cts = new CancellationTokenSource();
+        var cancelling = new FakeSqlRunner { OnExecute = cts.Cancel };
+        var (_, _, cancelledTools, _) = NewTools(host, projectId, sessionId, cancelling);
+
+        var result = await cancelledTools.ExecuteAsync(
+            projectId, Sql, approvalId: pending.ApprovalId, cancellationToken: cts.Token);
+
+        // 以前这一下会掉进 catch：成功的写被记成「执行失败」，账还可能写不出来
+        Assert.True(result.Ok, result.Message);
+        var row = Assert.Single(
+            await host.Audit.ListAsync(toolName: "db_execute", projectId: projectId, limit: 50),
+            a => a.Outcome is "success" or "error");
+        Assert.Equal("success", row.Outcome);
+        Assert.Equal(pending.ApprovalId, row.ApprovalId);
+        Assert.Contains("影响 1 行", (await host.Approvals.GetAsync(pending.ApprovalId))!.ResultSummary);
     }
 }

@@ -141,6 +141,15 @@ public sealed class XlsxDocumentParser : IDocumentParser
             foreach (var cell in row.Elements<Cell>())
             {
                 var index = ColumnIndex(cell.CellReference?.Value);
+
+                if (index < 0)
+                {
+                    // 引用超出 Excel 的列上限只可能是文件坏了、或者是构造出来的 ——
+                    // 照着它补空串的话，一个几 KB 的文件就能让这里申请几个 GB。
+                    throw new InvalidDataException(
+                        $"单元格引用「{cell.CellReference?.Value}」超出了 Excel 的列上限（{MaxColumns} 列）。");
+                }
+
                 while (cells.Count <= index)
                 {
                     cells.Add(string.Empty);
@@ -175,7 +184,13 @@ public sealed class XlsxDocumentParser : IDocumentParser
         return new ParsedBlockDto(BlockKind.Table, Headers: headers, Rows: body);
     }
 
-    /// <summary>单元格引用（<c>AB12</c>）→ 0 起的列号。认不出来就当第 0 列。</summary>
+    /// <summary>Excel 的最后一列是 XFD：一共 16384 列。</summary>
+    private const int MaxColumns = 16384;
+
+    /// <summary>
+    /// 单元格引用（<c>AB12</c>）→ 0 起的列号。认不出来就当第 0 列。
+    /// 超出 Excel 的列上限返回 -1（调用方按损坏文件处理）—— 累加的过程中一超就退，不会被撑爆。
+    /// </summary>
     private static int ColumnIndex(string? reference)
     {
         if (string.IsNullOrEmpty(reference))
@@ -183,7 +198,7 @@ public sealed class XlsxDocumentParser : IDocumentParser
             return 0;
         }
 
-        var index = 0;
+        long index = 0;
         foreach (var c in reference)
         {
             if (!char.IsLetter(c))
@@ -192,9 +207,14 @@ public sealed class XlsxDocumentParser : IDocumentParser
             }
 
             index = index * 26 + (char.ToUpperInvariant(c) - 'A' + 1);
+
+            if (index > MaxColumns)
+            {
+                return -1;
+            }
         }
 
-        return index <= 0 ? 0 : index - 1;
+        return index <= 0 ? 0 : (int)index - 1;
     }
 
     private static string CellText(Cell cell, List<SharedStringItem> sharedStrings)

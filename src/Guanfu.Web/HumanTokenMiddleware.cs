@@ -55,9 +55,14 @@ public sealed class HumanTokenMiddleware
             }
         }
 
+        // 钥匙文件落在哪只告诉本机直连的调用方：远程拿到的是不含路径的那一份。
+        var body = _tokens.IsDirectLoopbackRequest(context)
+            ? HumanTokenPolicy.UnauthorizedBodyLocal
+            : HumanTokenPolicy.UnauthorizedBody;
+
         context.Response.StatusCode = StatusCodes.Status401Unauthorized;
         context.Response.ContentType = "application/json; charset=utf-8";
-        await context.Response.WriteAsync(HumanTokenPolicy.UnauthorizedBody, context.RequestAborted);
+        await context.Response.WriteAsync(body, context.RequestAborted);
     }
 }
 

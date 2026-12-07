@@ -170,7 +170,12 @@ else
                         {
                             <span class="wb-chip wb-chip-agent">@row.CallerId</span>
                         }
-                        @if (row.ApprovalId is null)
+                        @if (row.SessionWriteGrantId is not null)
+                        {
+                            <a class="wb-chip wb-chip-muted" href="/approvals?tab=grants&grant=@row.SessionWriteGrantId"
+                               title="按会话级写授权执行：这次写不是逐条审批放行的，凭的是人批一次时勾出的那张授权">按授权执行</a>
+                        }
+                        else if (row.ApprovalId is null)
                         {
                             <span class="wb-chip wb-chip-muted">无需审批</span>
                         }

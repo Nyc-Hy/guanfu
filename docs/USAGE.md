@@ -273,6 +273,12 @@ REST 有每分钟 300 次的限流；`/api` 写方法要求 `Origin` 与 `Host` 
 `guanfu_update_task` 也可以用 `milestoneId` 修改迭代归属。传同一项目的迭代 ID 进行归入或迁移，
 传 `null` 移到「未排期」，省略则保留当前迭代。和标题、描述或分支一起传时，这些改动一同提交。
 
+**旧编号别名**（迁移、重排之后用）：PR 标题、聊天记录、文档里写的还是旧号，agent 按旧号查不到任务。
+在任务「属性」里登记旧号（agent 用 `guanfu_register_task_key_alias`），之后 `guanfu_get_task_by_key`
+先认现行编号、认不到再认旧号，返回里带着命中的旧号与说明。口径与编号一致：同一个项目里旧号唯一
+（`req-001` 与 `REQ-001` 算同一个）；旧号不能占用某条任务现行的编号，新任务也不能用登记过的旧号
+（自动排号会跳过它）—— 两边都拦，一个号才不会同时指两条任务。登记与删除都进流水。
+
 ---
 
 ## 7. 审批门禁：写操作怎么批
@@ -288,6 +294,22 @@ agent 带 `approvalId` 续跑。审批绑定工具、项目和执行指纹。指
 - 服务在执行途中重启：那条审批会被标成**已过期 + 结果未知**，交人工确认后再重新申请
   （写操作可能已经生效，观复不假装知道）。
 - 配了审批 webhook（钉钉 / 飞书 / 通用 JSON）时，有人请求审批会推一条消息——人不在电脑前也不会静静躺到过期。
+
+**会话级写授权（批一次、管一阵）**：批准时可以勾上「批准后授权本会话对同一数据库的写操作免逐条审批」。
+之后 60 分钟内，**同一个会话**对**同一个数据库**（同一个连接、服务器、库）的写操作不再逐条审批，
+agent 不用每条都停下来等签字。三点要紧的：
+
+- 授权管的是**整个数据库**，不是那一条 SQL，而且**含建表改表** —— 批之前想清楚这个 agent 接下来要干什么。
+  认不出目标表的写、禁写表**照样拦**，授权免的只是「逐条审批」。
+- 按授权执行的写照样留账：审计与 `/db-calls` 里标成「按授权执行」，记的是那条授权的号（不是审批号），
+  点一下回到授权本身。
+- 能撤：审批页的「写授权」页签（`/approvals?tab=grants`）列出还在生效的授权 —— 谁给的、什么时候到期。
+  **谁给的归谁管**：普通成员只看得到、只能撤自己给的；管理员看得到、撤得了全部。撤销后，下一次写又要逐条审批。
+
+**规约与验收也是申请制**：agent 改不了「什么算做完」，只能发起申请 —— `guanfu_set_project_spec`（改规约）、
+`guanfu_check_milestone_acceptance` / `guanfu_accept_milestone`（迭代版本验收）。人在 `/approvals` 签字之后，
+agent 带审批号续跑；不批不生效。申请**不归申请人自己批**，只有管理员或 owner 签得了；
+规约申请的摘要里把完成定义的改动逐条列出来 —— 没列出来的那条等于没人签过。
 
 ---
 
@@ -423,6 +445,7 @@ JSON 导出的 `reportFindings` 提供合并后的结果，同时保留 `finding
 - `db_execute` 遇到需审批的写入，默认立即返回 `Pending` 和 `approvalId`。用 `guanfu_get_approval` 查状态，批准后以相同 SQL 和审批号续跑。显式传正数 `waitSeconds` 可限时等待。重启后未到期的待审单仍可处理，待审过期后可重新申请。如果执行中断且标记 `outcomeUnknown`，请先人工确认写入结果。
 - **表级规则**（`db_list_rules` / 连接页）：某些表免审批写、某些表不许读——把高频低风险操作放开，把敏感表锁死。
 - 每次数据库调用都留记录：SQL 原文、目标库、影响行数、审批号、结果摘要。`/db-calls` 可查、可深链。
+  按会话写授权执行的写没有审批号，记的是授权号 —— 界面上标成「按授权执行」，点一下回到那条授权（见 §7）。
 
 ---
 
@@ -434,6 +457,10 @@ JSON 导出的 `reportFindings` 提供合并后的结果，同时保留 `finding
   `doc_list_struck` 专门列被划掉的内容。
 - **修订**（DOCX `w:ins` / `w:del` / 移动标记、diff 的 +/- 行）→ 带作者与时间。`doc_get_revisions` 取。
 - **PDF 没有语义级的删除线 / 修订**，观复不假装能解析出来。
+- **Excel**：`.xlsx` 解析成结构化表格（每个工作表一个标题 + 一张表，agent 读到的是制表符分列的文本）。
+  单元格里的日期、百分比只有数字本身（显示格式是「数字 + 样式」，不猜）；公式取的是保存时的计算结果。
+  旧版 `.xls` 只留档，解析结果里写明「请另存为 .xlsx」。
+  **表格里的内容搜得到** —— 表头与单元格都进了搜索索引（`.md` / `.docx` 里的表格也一样）。
 - 工具：`doc_upload` / `doc_list` / `doc_parse` / `doc_get_outline` / `doc_get_text` / `doc_search` / `doc_list_formats`。
 - **拆任务之前先 `doc_list`**：需求文档多半挂在迭代版本上（先有迭代再有任务），那时候任务还不存在，
   取任务上下文那条路走不通。`doc_list` 按任务（`taskId`）/ 迭代版本（`milestoneId`）/ 项目（`projectId`）列，
@@ -448,7 +475,9 @@ JSON 导出的 `reportFindings` 提供合并后的结果，同时保留 `finding
 - **批量导入**：`doc_upload` 给 `documents` 数组一次传多个（界面一次选多个、
   REST `POST /api/tasks/{id}/documents/batch`；挂在迭代版本或项目上的走 `/api/milestones/{id}/documents/batch`、
   `/api/projects/{id}/documents/batch`）；观复与 agent 在同一台机器上时也可以给 `localPaths`（见 §11）。
-  **一个文件失败不牵连其它的** —— 成功的进 `uploaded`，失败的进 `failures`（带文件名与原因）。
+  **一个文件失败不牵连其它的** —— 成功的进 `documents`（`document` 是其中第一个），失败的进 `failures`（带文件名与原因）。
+  **有文件失败时 `ok` 就是 `false`**（客户端会标成 `isError`），但成功的那几个照常在 `documents` 里 ——
+  重试时只补 `failures` 里的，别整批重发（会重复）。
 - 渲染 agent 产出的 Markdown 时**原始 HTML 关闭**、URL scheme 白名单
   （只放行 http / https / mailto / 相对路径）——内容来自外部输入，这是 XSS 口子。
 
@@ -652,9 +681,16 @@ Claude Code 加 `--header "X-Guanfu-Token: <凭证>"`；Codex 加一行 `bearer_
 
 MCP 客户端检查工具结果的 `isError`。业务拒绝同时返回 `isError: true` 和含 `ok: false` 的 JSON 正文。解析正文可取得 `error`、`allowedTransitions` 或 `approvalId`。HTTP 200 表示已收到协议响应。
 
+**形状在失败时也不变**：清单类的字段失败时给空数组，不是 `null`（`guanfu_list_events` 失败时 `events` 是 `[]`）。
+**批量工具的 `ok`**：`doc_upload` 这类一次传多个的工具，只要有一个文件失败 `ok` 就是 `false`，
+但成功的那几个照常在清单里 —— 重试时只补失败的，别整批重发。
+
+**工具别名**：文档和数据库工具各有两个名字 —— `guanfu_doc_upload` 与 `doc_upload` 是同一个工具
+（带 `guanfu_` 前缀的是规范名，旧名照旧可用，两者完全等价）；审计里记的是原名。
+
 `guanfu_get_context` 默认返回前 50 条产物的元数据，`artifactLimit` 可调至 100。按 `artifactTotal` 和 `artifactOffset` 翻页，`excludeContent=false` 可连同正文取回。大产物用 `guanfu_get_artifact(taskId, artifactId)` 读取，按 `nextOffset` 继续。
 
-同一任务里，MCP 重传相同标题和类型会沿用产物 ID，改动递增版本，重复同一内容保留版本。历史重名时用 `guanfu_update_artifact` 按 ID 选择。文档、设计、计划、测试报告和部署记录也可在任务「文档」页签点开产出原件。
+同一任务里，**文档类的产物**（计划、设计文档、测试报告、文档）重传相同标题和类型会沿用产物 ID，改动递增版本，重复同一内容保留版本。其它类型每一条都是独立的东西：SQL 脚本、脚本、发布记录、截图同标题也会新建一条，不会盖掉前一条 —— 两个同名脚本、两次同名发布各是各的。历史重名时用 `guanfu_update_artifact` 按 ID 选择，改旧的那条也用它。文档、设计、计划、测试报告和部署记录也可在任务「文档」页签点开产出原件。
 
 产出靠**登记**：agent 用 `guanfu_add_artifact` 把脚本 / 报告交上来，人可以改（改完留版本）。
 观复不去 git 里数改了哪些文件 —— 那是它不碰的那一面。

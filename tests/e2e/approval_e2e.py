@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import os
 import select
@@ -244,6 +245,21 @@ def main() -> int:
                 connected, _, _ = select.select([grant_database], [], [], 2)
                 expect(bool(connected), "授权下的写该真的去连库执行")
 
+                # 界面上看得见、也收得回：勾选框写着「可撤销」，就得真有这个入口
+                with urllib.request.urlopen(f"{rest}/approvals?tab=grants", timeout=10) as response:
+                    grants_page = html.unescape(response.read().decode())
+                grant_row = f'id="grant-{grants[0]["id"]}"'
+                expect(grant_row in grants_page and "写授权" in grants_page,
+                       "审批页的「写授权」页签列得出这张授权")
+                with urllib.request.urlopen(
+                    f"{rest}/approvals?tab=grants&grant={grants[0]['id']}", timeout=10
+                ) as response:
+                    focused_page = html.unescape(response.read().decode())
+                expect(
+                    f'class="wb-approval-focus" {grant_row}' in focused_page,
+                    "带授权号的深链落到「写授权」页签并描出那一张",
+                )
+
                 # 换个会话：照样要批（同一个仓库，但另一个 agent 会话）
                 other_bound = Mcp(args.url)
                 other_bound.initialize()
@@ -278,6 +294,85 @@ def main() -> int:
                 write_rows = [a for a in (grant_audit or []) if a.get("toolName") == "db_execute"]
                 expect(len(write_rows) > 0, "会话授权下的写也要留审计")
 
+                # 账要追得到授权：按授权执行的那一次写，记的是授权号，不是来源审批
+                # （人批的是另一条 SQL，挂到那条审批上就成了「一条审批执行了很多次」）
+                grant_rows = [
+                    a for a in write_rows
+                    if (a.get("resultSummary") or "").startswith("按会话级授权执行")
+                ]
+                expect(len(grant_rows) == 1, f"按授权执行的写应留一条审计（实际：{len(grant_rows)} 条）")
+                if grant_rows:
+                    expect(
+                        grant_rows[0].get("sessionWriteGrantId") == grants[0]["id"]
+                        and not grant_rows[0].get("approvalId"),
+                        "按授权执行的写记的是授权号而不是来源审批",
+                    )
+
+                # 数据库调用记录里也追得到
+                calls = rest_json(rest, "GET", f"/api/db-calls?projectId={grant_project_id}&limit=200")
+                call_rows = calls.get("rows") if isinstance(calls, dict) else calls
+                granted_calls = [c for c in (call_rows or []) if c.get("sessionWriteGrantId")]
+                expect(len(granted_calls) == 1, "数据库调用记录里也记着是按哪张授权执行的")
+
+        # ── D18 规约与验收走人签字的通道：不批就不生效 ──────────────────
+        # agent 只能发起；人签字之后带同一个审批号续跑才生效。
+        # 跟数据库写入同一个道理：单测测不到「真正的闸门语义」，只能在这儿守。
+        print("\n-- D18 规约与验收：agent 只能发起，不批不生效 --")
+        spec_args = {
+            "projectId": project_id, "purpose": "审批通道 e2e",
+            "definitionOfDone": ["单测全过", "有迁移说明"],
+        }
+
+        def project_spec() -> dict:
+            return rest_json(rest, "GET", f"/api/projects/{project_id}/spec")
+
+        spec_first = mcp.call("guanfu_set_project_spec", spec_args)
+        spec_approval_id = spec_first.get("approvalId")
+        expect(spec_first.get("ok") is False and spec_first.get("approvalStatus") == "Pending"
+               and bool(spec_approval_id), "规约修改先变成待审审批")
+        expect(not project_spec().get("definitionOfDone"), "没批准时规约一个字都不动")
+
+        spec_early = mcp.call("guanfu_set_project_spec", {**spec_args, "approvalId": spec_approval_id})
+        expect(spec_early.get("ok") is False, "没批准就带审批号续跑也不生效")
+        expect(not project_spec().get("definitionOfDone"), "没批准的续跑同样不改动规约")
+
+        spec_decided, _ = rest_status(rest, "POST", f"/api/approvals/{spec_approval_id}/decide",
+                                      {"approve": True, "decidedBy": "e2e-human"})
+        expect(spec_decided == 200, "人工可以批准规约修改")
+        spec_applied = mcp.call("guanfu_set_project_spec", {**spec_args, "approvalId": spec_approval_id})
+        expect(spec_applied.get("ok") is True,
+               f"批准后续跑才写入规约（实际：{spec_applied.get('error')}）")
+        expect(project_spec().get("definitionOfDone") == spec_args["definitionOfDone"],
+               "写入的是人批的那份规约")
+
+        # 验收单独开一个项目：没有完成定义、没有活，签字之外没有别的门槛
+        accept_project_id = rest_json(rest, "POST", "/api/projects", {"name": f"验收通道 e2e {suffix}"})["id"]
+        accept_milestone_id = rest_json(rest, "POST", f"/api/projects/{accept_project_id}/milestones",
+                                        {"name": "验收通道 e2e"})["id"]
+
+        def milestone_row() -> dict:
+            rows = rest_json(rest, "GET", f"/api/projects/{accept_project_id}/milestones")
+            return next(m for m in rows if m.get("id") == accept_milestone_id)
+
+        accept_args = {"milestoneId": accept_milestone_id, "projectId": accept_project_id}
+        accept_first = mcp.call("guanfu_accept_milestone", accept_args)
+        accept_approval_id = accept_first.get("approvalId")
+        expect(accept_first.get("ok") is False and accept_first.get("approvalStatus") == "Pending"
+               and bool(accept_approval_id), "验收先变成待审审批")
+        expect(not milestone_row().get("acceptedAt"), "没签字就不算验收")
+
+        accept_early = mcp.call("guanfu_accept_milestone", {**accept_args, "approvalId": accept_approval_id})
+        expect(accept_early.get("ok") is False and not milestone_row().get("acceptedAt"),
+               "没签字就带审批号续跑也不算验收")
+
+        accept_decided, _ = rest_status(rest, "POST", f"/api/approvals/{accept_approval_id}/decide",
+                                        {"approve": True, "decidedBy": "e2e-human"})
+        expect(accept_decided == 200, "人工可以批准验收")
+        accept_applied = mcp.call("guanfu_accept_milestone", {**accept_args, "approvalId": accept_approval_id})
+        expect(accept_applied.get("ok") is True,
+               f"批准后续跑才验收（实际：{accept_applied.get('error')}）")
+        expect(milestone_row().get("acceptedAt") and milestone_row().get("acceptedBy") == "e2e-human",
+               "落笔的是批准的人")
 
         # ── D8 只读通道不许写 ──────────────────────────────────────────
         print("\n-- D8 只读通道不许写 --")

@@ -290,4 +290,101 @@ public class SessionWriteGrantTests
         Assert.Equal(connectionId, row.ConnectionId);
         Assert.Null(row.RevokedAt);
     }
+
+    // ---- 可见性：清单与撤销都要认「是谁给的」 ----
+    //
+    // 授权清单里有服务器地址、库名与会话 id，列表接口不能成为隔离的旁路（规矩 59）。
+
+    private sealed class FixedScope(MemberScope scope) : ICurrentMemberScope
+    {
+        public MemberScope? Current { get; set; } = scope;
+    }
+
+    private static SessionWriteGrantService AsMember(
+        GuanfuTestHost host, Guid memberId, string userName, string displayName, MemberRole role) =>
+        new(host.Db, host.Clock,
+            currentMember: new FixedScope(new MemberScope(memberId, userName, displayName, role)));
+
+    [Fact]
+    public async Task 普通成员只看得到自己给出的授权()
+    {
+        var (host, projectId, connectionId, sessionId) = await SetupAsync();
+        using var hostScope = host;
+        var members = new MemberService(host.Db, host.Clock);
+        var alice = await members.CreateAsync("alice", "爱丽丝", "password-1");
+        var bob = await members.CreateAsync("bob", "鲍勃", "password-2");
+        var boss = await members.CreateAsync("boss", "老板", "password-3");
+
+        var byAlice = AsMember(host, alice.Id, "alice", "爱丽丝", MemberRole.Member);
+        var byBob = AsMember(host, bob.Id, "bob", "鲍勃", MemberRole.Member);
+        var byBoss = AsMember(host, boss.Id, "boss", "老板", MemberRole.Admin);
+
+        await byAlice.GrantAsync(projectId, sessionId, connectionId, "srv", "db", "爱丽丝", grantedByMemberId: alice.Id);
+        await byBob.GrantAsync(projectId, sessionId, connectionId, "srv", "db", "鲍勃", grantedByMemberId: bob.Id);
+
+        // 各自只看得到自己那条
+        Assert.Equal("爱丽丝", Assert.Single(await byAlice.ListAsync(includeInactive: true)).GrantedBy);
+        Assert.Equal("鲍勃", Assert.Single(await byBob.ListAsync(includeInactive: true)).GrantedBy);
+
+        // 管理员与单人本机（没有身份）看得到全部
+        Assert.Equal(2, (await byBoss.ListAsync(includeInactive: true)).Count);
+        Assert.Equal(2, (await NewServices(host).Grants.ListAsync(includeInactive: true)).Count);
+    }
+
+    [Fact]
+    public async Task 不是自己给的授权撤不了()
+    {
+        var (host, projectId, connectionId, sessionId) = await SetupAsync();
+        using var hostScope = host;
+        var members = new MemberService(host.Db, host.Clock);
+        var alice = await members.CreateAsync("alice", "爱丽丝", "password-1");
+        var bob = await members.CreateAsync("bob", "鲍勃", "password-2");
+        var boss = await members.CreateAsync("boss", "老板", "password-3");
+
+        var byAlice = AsMember(host, alice.Id, "alice", "爱丽丝", MemberRole.Member);
+        var byBob = AsMember(host, bob.Id, "bob", "鲍勃", MemberRole.Member);
+        var byBoss = AsMember(host, boss.Id, "boss", "老板", MemberRole.Admin);
+
+        var grant = await byAlice.GrantAsync(
+            projectId, sessionId, connectionId, "srv", "db", "爱丽丝", grantedByMemberId: alice.Id);
+
+        // 别人想撤：拒，并且授权还在
+        var ex = await Assert.ThrowsAsync<GuanfuException>(() => byBob.RevokeAsync(grant.Id, "鲍勃"));
+        Assert.Contains("不是你给的", ex.Message);
+        Assert.True((await NewServices(host).Grants.FindLiveAsync(projectId, sessionId, connectionId, "srv", "db"))!.IsActive);
+
+        // 本人撤得动
+        Assert.NotNull(await byAlice.RevokeAsync(grant.Id, "爱丽丝"));
+
+        // 管理员撤得动别人的
+        var another = await byAlice.GrantAsync(
+            projectId, sessionId, connectionId, "srv", "db", "爱丽丝", grantedByMemberId: alice.Id);
+        Assert.NotNull(await byBoss.RevokeAsync(another.Id, "老板"));
+    }
+
+    [Fact]
+    public async Task 授权记着是哪个成员给的()
+    {
+        var (host, projectId, connectionId, sessionId) = await SetupAsync();
+        using var hostScope = host;
+        var members = new MemberService(host.Db, host.Clock);
+        var alice = await members.CreateAsync("alice", "爱丽丝", "password-1");
+
+        var (grants, _) = NewServices(host);
+        var asAlice = new ApprovalService(host.Db, host.Clock,
+            currentMember: new FixedScope(new MemberScope(alice.Id, "alice", "爱丽丝", MemberRole.Member)),
+            sessionGrants: grants);
+
+        var approval = await asAlice.RequestAsync(
+            Tool, Kind, Payload(connectionId), "改订单",
+            projectId: projectId, sessionId: sessionId, assigneeMemberId: alice.Id);
+        var decided = await asAlice.DecideAsync(
+            approval.Id, approve: true, decidedBy: "爱丽丝", grantSessionWrites: true);
+
+        var row = await host.Db.SessionWriteGrants.AsNoTracking()
+            .FirstAsync(g => g.Id == decided.SessionGrantId!.Value);
+
+        // 「谁给的」记到成员那一层，不只是一个名字
+        Assert.Equal(alice.Id, row.GrantedByMemberId);
+    }
 }

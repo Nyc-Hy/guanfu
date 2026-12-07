@@ -136,6 +136,47 @@ public class HumanTokenTests
         Assert.False(result.Reached);
     }
 
+    // ---- 401 的正文：钥匙文件在哪，只告诉本机直连的调用方 ----
+
+    [Fact]
+    public async Task 四零一响应不告诉远程调用方钥匙文件在哪()
+    {
+        var (status, _, body) = await RunAsync("POST", "/api/workspace/export", remoteAddress: "192.168.1.5");
+
+        // 内网里任何匿名调用者都拿得到这段正文：路径与环境变量名不能出现在里面
+        Assert.Equal(StatusCodes.Status401Unauthorized, status);
+        Assert.Contains("\"ok\":false", body);
+        Assert.DoesNotContain(".human-token", body);
+        Assert.DoesNotContain("GUANFU_HOME", body);
+    }
+
+    [Fact]
+    public async Task 拿不到对端地址时也按远程处理()
+    {
+        var (_, _, body) = await RunAsync("POST", "/api/workspace/export");
+
+        Assert.DoesNotContain(".human-token", body);
+    }
+
+    [Fact]
+    public async Task 本机直连的四零一响应指明钥匙文件在哪()
+    {
+        // 后台部署时 curl 一下就知道去哪儿拿 —— 能从本机发请求的人本来就读得到那个文件
+        var (_, _, body) = await RunAsync("POST", "/api/workspace/export", remoteAddress: "127.0.0.1");
+
+        Assert.Contains(".human-token", body);
+        Assert.Contains("GUANFU_HOME", body);
+    }
+
+    [Fact]
+    public void 撤销会话授权成员会话也认_归属由服务层判()
+    {
+        Assert.True(MemberSessionPolicy.AllowsMember(
+            "POST", "/api/session-grants/11111111-1111-1111-1111-111111111111/revoke"));
+        Assert.False(MemberSessionPolicy.AllowsMember(
+            "GET", "/api/session-grants/11111111-1111-1111-1111-111111111111/revoke"));
+    }
+
     [Fact]
     public async Task 错误的凭证不能蒙混过关()
     {
@@ -248,13 +289,22 @@ public class HumanTokenTests
         string method,
         string path,
         string? headerToken = null,
-        string? cookieToken = null)
+        string? cookieToken = null,
+        string? remoteAddress = null)
     {
         var context = new DefaultHttpContext();
         var body = new MemoryStream();
         context.Response.Body = body;
         context.Request.Method = method;
         context.Request.Path = path;
+
+        if (remoteAddress is not null)
+        {
+            // 对端地址；「转发头生效之前的那个」照真实管道的顺序，
+            // 由排在前面的 OriginalRemoteAddressMiddleware 记下
+            context.Connection.RemoteIpAddress = IPAddress.Parse(remoteAddress);
+            await new OriginalRemoteAddressMiddleware(_ => Task.CompletedTask).InvokeAsync(context);
+        }
 
         if (headerToken is not null)
         {

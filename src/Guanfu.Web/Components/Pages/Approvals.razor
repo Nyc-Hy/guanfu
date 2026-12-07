@@ -7,6 +7,7 @@
 @inject HumanTokenAccessor Tokens
 @inject IServiceScopeFactory ScopeFactory
 @inject IJSRuntime JS
+@inject NavigationManager Nav
 @implements IAsyncDisposable
 
 <PageTitle>待批操作 · 观复</PageTitle>
@@ -25,9 +26,16 @@
     </div>
 </div>
 
+@* 页签跟着 URL 走（?tab=）：链接能发给人，「按授权执行」那种深链也才有地方落。 *@
 <div class="wb-tabs">
-    <button class="wb-tab @(ShowHistory ? "" : "wb-tab-active")" @onclick="() => SwitchTabAsync(false)">待处理</button>
-    <button class="wb-tab @(ShowHistory ? "wb-tab-active" : "")" @onclick="() => SwitchTabAsync(true)">历史</button>
+    <button class="wb-tab @(ActiveTab == TabPending ? "wb-tab-active" : "")" role="tab"
+            aria-selected="@(ActiveTab == TabPending)" @onclick="() => SwitchTabAsync(TabPending)">待处理</button>
+    <button class="wb-tab @(ActiveTab == TabHistory ? "wb-tab-active" : "")" role="tab"
+            aria-selected="@(ActiveTab == TabHistory)" @onclick="() => SwitchTabAsync(TabHistory)">历史</button>
+    <button class="wb-tab @(ActiveTab == TabGrants ? "wb-tab-active" : "")" role="tab"
+            aria-selected="@(ActiveTab == TabGrants)" @onclick="() => SwitchTabAsync(TabGrants)">
+        写授权 @if (ActiveGrantCount > 0) { <span class="wb-count">@ActiveGrantCount</span> }
+    </button>
 </div>
 
 <TransientNotice Error="@(ActionError ?? LoadError)" />
@@ -55,6 +63,119 @@
     </div>
 }
 
+@if (ShowGrants)
+{
+    @* 写授权：人批准数据库写操作时勾「授权本会话」产生的。这里看得见、也收得回来 ——
+       勾选框上写着「可撤销」，界面上就得真有这个入口，不能让人去手写接口调用。 *@
+    <div class="wb-filter-bar">
+        <label class="wb-label" for="approval-project">项目</label>
+        <select id="approval-project" class="wb-input" @bind="SelectedProjectId" @bind:after="FiltersChangedAsync">
+            <option value="">全部项目</option>
+            @foreach (var project in ProjectItems)
+            {
+                <option value="@project.Id">@project.Name</option>
+            }
+        </select>
+        <label class="wb-check">
+            <input type="checkbox" checked="@ShowInactiveGrants"
+                   @onchange="ToggleInactiveGrants" />
+            显示已失效的
+        </label>
+        <span class="wb-muted">
+            生效期间，拿到授权的那个会话对同一个库的写操作不再逐条审批；
+            认不出目标表的写、配了禁止写的表照拦。到点自动失效，撤销立即生效。
+        </span>
+    </div>
+
+    @if (GrantItems.Count == 0)
+    {
+        <div class="wb-empty">@(ShowInactiveGrants ? "没有写授权记录。" : "没有生效中的写授权。")</div>
+    }
+    else
+    {
+        <div class="wb-table-scroll">
+            <table class="wb-table">
+                <thead>
+                    <tr>
+                        <th scope="col">项目</th>
+                        <th scope="col">目标库</th>
+                        <th scope="col">谁给的</th>
+                        <th scope="col">来源审批</th>
+                        <th scope="col">给出时间</th>
+                        <th scope="col">到期</th>
+                        <th scope="col">状态</th>
+                        <th scope="col">操作</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var grant in GrantItems)
+                    {
+                        <tr @key="grant.Id" class="@(grant.Id == _focusGrantId ? "wb-approval-focus" : "")" id="grant-@grant.Id">
+                            <td><a href="/projects/@grant.ProjectId">@ProjectName(grant.ProjectId)</a></td>
+                            <td>@(string.IsNullOrWhiteSpace(grant.Database) ? grant.Server : $"{grant.Server} / {grant.Database}")</td>
+                            <td>@DeciderLabel(grant.GrantedBy)</td>
+                            <td>
+                                @if (grant.ApprovalId is Guid sourceApprovalId)
+                                {
+                                    <a href="/approvals?id=@sourceApprovalId" title="批准那条操作时勾了「授权本会话」">来源审批</a>
+                                }
+                                else
+                                {
+                                    <span class="wb-muted">—</span>
+                                }
+                            </td>
+                            <td class="wb-muted" title="@FormatTime(grant.CreatedAt)">@FormatTime(grant.CreatedAt)</td>
+                            <td>
+                                @if (grant.IsActive)
+                                {
+                                    var expiry = ExpiryInfoOf(grant);
+                                    <span class="wb-chip @expiry.Css" title="@expiry.Title">@expiry.Text</span>
+                                }
+                                else if (grant.RevokedAt is { } revokedAt)
+                                {
+                                    <span class="wb-muted">@FormatTime(revokedAt) 已撤销</span>
+                                }
+                                else
+                                {
+                                    <span class="wb-muted">@FormatTime(grant.ExpiresAt) 已到期</span>
+                                }
+                            </td>
+                            <td>
+                                <span class="wb-tag @(grant.IsActive ? "wb-tag-warn" : "wb-tag-danger")">
+                                    @(grant.IsActive ? "生效中" : grant.RevokedAt is not null ? "已撤销" : "已过期")
+                                </span>
+                            </td>
+                            <td class="wb-history-actions">
+                                @if (grant.IsActive)
+                                {
+                                    @if (_confirmRevokeGrantId == grant.Id)
+                                    {
+                                        <span class="wb-error">撤销后那个会话的写要重新逐条审批</span>
+                                        <button class="wb-btn wb-btn-danger wb-btn-sm" disabled="@(!CanDecideNow)"
+                                                @onclick="() => RevokeGrantAsync(grant.Id)">确认撤销</button>
+                                        <button class="wb-btn wb-btn-sm" @onclick="() => _confirmRevokeGrantId = null">取消</button>
+                                    }
+                                    else
+                                    {
+                                        <button class="wb-btn wb-btn-sm" disabled="@(!CanDecideNow)"
+                                                title="撤销这张授权：只有给授权的人和管理员能撤"
+                                                @onclick="() => ConfirmRevokeGrant(grant.Id)">撤销</button>
+                                    }
+                                }
+                                else
+                                {
+                                    <span class="wb-muted">—</span>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+}
+else
+{
 <div class="wb-filter-bar">
     <label class="wb-label" for="approval-project">项目</label>
     <select id="approval-project" class="wb-input" @bind="SelectedProjectId" @bind:after="FiltersChangedAsync">
@@ -307,15 +428,15 @@ else
                                         </div>
                                         @if (pending && detail.CanGrantSessionWrites)
                                         {
-                                            @* 会话级写授权：勾上之后，这个 agent 会话里同类的写
+                                            @* 会话级写授权：勾上之后，这个 agent 会话里对同一个库的写
                                                不用再来回等人点头（默认 60 分钟，到点自动失效）。
                                                只有人批的写操作、且绑了会话的才有这个口子。 *@
                                             <label class="wb-check wb-mt-2"
-                                                   title="授权绑在当前这个 agent 会话和这个数据库连接上：同一会话里对同一数据库的写操作不用再逐条审批；换个会话、换个库都要重新批。只覆盖认得出目标表的写，禁写表与认不出的语句仍要逐条审批。到点自动失效，也能随时撤销。">
+                                                   title="授权绑在当前这个 agent 会话和这个数据库连接上：同一会话里对同一数据库的写操作不用再逐条审批，范围是整个库（含建表、删表这类结构变更），不只是这一条语句；换个会话、换个库都要重新批。认不出目标表的写、禁写表仍然会拦。到点自动失效；批错了可以在「写授权」页签撤销。">
                                                 <input type="checkbox"
                                                        checked="@GetGrantFlag(detail.Id)"
                                                        @onchange="e => SetGrantFlag(detail.Id, (bool)(e.Value ?? false))" />
-                                                批准后授权本会话内对同一数据库的写操作免逐条审批（60 分钟，可撤销）
+                                                批准后授权本会话对同一数据库的写操作免逐条审批（60 分钟，可在「写授权」页签撤销）
                                             </label>
                                         }
                                         <div class="wb-form-row wb-mt-2">
@@ -353,6 +474,7 @@ else
         }
     </ListPager>
 }
+}
 
 @code {
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(15);
@@ -379,7 +501,59 @@ else
     private readonly Dictionary<Guid, string> _reasons = new();
     private string BatchReason { get; set; } = string.Empty;
 
-    private bool ShowHistory { get; set; }
+    // ---- 页签：待处理 / 历史 / 写授权 ----
+    //
+    // 页签跟着 URL 走（?tab=grants）：链接能发给人，
+    // 审计与数据库调用里的「按授权执行」也才有地方落（规矩 32）。
+
+    private const string TabPending = "pending";
+    private const string TabHistory = "history";
+    private const string TabGrants = "grants";
+
+    private string ActiveTab { get; set; } = TabPending;
+
+    /// <summary>历史页签。对外还是「是不是历史」这一个布尔，底下记的是页签名。</summary>
+    private bool ShowHistory
+    {
+        get => ActiveTab == TabHistory;
+        set => ActiveTab = value ? TabHistory : TabPending;
+    }
+
+    private bool ShowGrants => ActiveTab == TabGrants;
+
+    /// <summary>
+    /// 深链参数：/approvals?tab=grants
+    ///
+    /// 认不出来的值当「待处理」—— 链接被改坏了不该让整页起不来。
+    /// </summary>
+    [SupplyParameterFromQuery(Name = "tab")]
+    public string? Tab { get; set; }
+
+    private static string NormalizeTab(string? tab) => tab switch
+    {
+        TabHistory => TabHistory,
+        TabGrants => TabGrants,
+        _ => TabPending
+    };
+
+    // ---- 写授权（「写授权」页签）----
+
+    private IReadOnlyList<SessionWriteGrantDto> GrantItems { get; set; } = [];
+
+    /// <summary>页签上数的是还生效的授权：批错了的要从这里收回来，有活的就得让人一眼看见。</summary>
+    private int ActiveGrantCount { get; set; }
+
+    private bool ShowInactiveGrants { get; set; }
+
+    /// <summary>撤销前确认：这一下让一个会话的写回到逐条审批，别手滑。</summary>
+    private Guid? _confirmRevokeGrantId;
+
+    // 从审计 / 数据库调用的「按授权执行」跳过来时要定位的那一张（?grant=）
+    private Guid? _focusGrantId;
+    private bool _needScrollGrant;
+    private string? _appliedTab;
+    private string? _appliedGrant;
+
     private string HistoryStatusFilter { get; set; } = string.Empty;
     private string SelectedProjectId { get; set; } = string.Empty;
     private string ToolFilter { get; set; } = string.Empty;
@@ -414,6 +588,13 @@ else
     /// </summary>
     [SupplyParameterFromQuery(Name = "id")]
     public string? FocusId { get; set; }
+
+    /// <summary>
+    /// 深链参数：/approvals?grant=xxx —— 审计与数据库调用里「按授权执行」的那个标签带着它，
+    /// 落到「写授权」页签并描出那一张授权。
+    /// </summary>
+    [SupplyParameterFromQuery(Name = "grant")]
+    public string? FocusGrantQuery { get; set; }
 
     // 批量选择
     private readonly HashSet<Guid> _selected = new();
@@ -471,12 +652,38 @@ else
 
     protected override async Task OnParametersSetAsync()
     {
+        // 页签来自 URL：第一次进来、或者点页签之后地址栏变了，都从这里对上
+        var tab = NormalizeTab(Tab);
+        if (_appliedTab != tab)
+        {
+            _appliedTab = tab;
+            var changed = ActiveTab != tab;
+            ActiveTab = tab;
+            CloseDetails();
+            _focusId = null;
+            _focusGrantId = null;
+            _selected.Clear();
+            _confirmBatchApprove = false;
+
+            if (changed)
+            {
+                await RefreshAsync(resetPage: true);
+            }
+        }
+
         if (_appliedFocus != FocusId && Guid.TryParse(FocusId, out var focus))
         {
             await FocusAsync(focus);
         }
 
         _appliedFocus = FocusId;
+
+        if (_appliedGrant != FocusGrantQuery && Guid.TryParse(FocusGrantQuery, out var grantId))
+        {
+            await FocusGrantAsync(grantId);
+        }
+
+        _appliedGrant = FocusGrantQuery;
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -492,7 +699,13 @@ else
         if (_needScroll && _focusId is { } focusId)
         {
             _needScroll = false;
-            await ScrollToAsync(focusId);
+            await ScrollToElementAsync("approval-" + focusId);
+        }
+
+        if (_needScrollGrant && _focusGrantId is { } grantId)
+        {
+            _needScrollGrant = false;
+            await ScrollToElementAsync("grant-" + grantId);
         }
     }
 
@@ -546,12 +759,45 @@ else
         _needScroll = true;
     }
 
-    /// <summary>把目标审批滚进视野。</summary>
-    private async Task ScrollToAsync(Guid id)
+    /// <summary>
+    /// 定位到「写授权」页签里的某一张授权（审计 / 数据库调用里的「按授权执行」点过来）。
+    ///
+    /// 目标可能已经失效，也可能不在当前的项目筛选里 —— 先放宽再找，
+    /// 找不到要说清，别让人对着一片空白猜。
+    /// </summary>
+    private async Task FocusGrantAsync(Guid id)
+    {
+        _focusGrantId = id;
+        _confirmRevokeGrantId = null;
+        ShowInactiveGrants = true;
+
+        if (ActiveTab != TabGrants)
+        {
+            ActiveTab = TabGrants;
+        }
+
+        await RefreshAsync(resetPage: true);
+
+        if (GrantItems.All(g => g.Id != id) && CurrentProjectId is not null)
+        {
+            SelectedProjectId = string.Empty;
+            await RefreshAsync(resetPage: true);
+        }
+
+        if (GrantItems.All(g => g.Id != id))
+        {
+            ActionError = PageError.Simple("没找到这张授权 —— 它可能不是你给出的，或者记录已经被清理掉了。");
+            return;
+        }
+
+        _needScrollGrant = true;
+    }
+
+    /// <summary>把某个元素滚进视野（描边高亮的那一行）。</summary>
+    private async Task ScrollToElementAsync(string elementId)
     {
         try
         {
-            var elementId = "approval-" + id;
             await JS.InvokeVoidAsync(
                 "eval",
                 $"var e=document.getElementById('{elementId}');if(e){{e.scrollIntoView({{block:'center'}});}};");
@@ -599,16 +845,28 @@ else
     private Guid? CurrentProjectId =>
         Guid.TryParse(SelectedProjectId, out var parsed) ? parsed : null;
 
-    private async Task SwitchTabAsync(bool history)
+    /// <summary>
+    /// 切页签：只改地址栏，落地交给 OnParametersSetAsync ——
+    /// 页签只有一个来源（URL），点出来的和链接进来的走的是同一条路。
+    /// </summary>
+    private void SwitchTabAsync(string tab)
     {
-        ShowHistory = history;
-        await FiltersChangedAsync();
+        var target = NormalizeTab(tab);
+
+        if (target == ActiveTab)
+        {
+            return;
+        }
+
+        Nav.NavigateTo(target == TabPending ? "/approvals" : $"/approvals?tab={target}", replace: true);
     }
 
     private async Task FiltersChangedAsync()
     {
         CloseDetails();
         _focusId = null;
+        _focusGrantId = null;
+        _confirmRevokeGrantId = null;
         _confirmBatchApprove = false;
         _selected.Clear();
         ActionError = null;
@@ -656,7 +914,7 @@ else
     }
 
     /// <summary>
-    /// 重新拉审批列表。
+    /// 重新拉审批列表与写授权。
     ///
     /// <paramref name="resetPage"/> 只在**换筛选条件**时为 true ——
     /// 自动刷新不能把页码拨回第一页，不然人翻到第 2 页、15 秒后又被弹回去。
@@ -673,8 +931,16 @@ else
         {
             using var scope = ScopeFactory.CreateScope();
             var approvals = scope.ServiceProvider.GetRequiredService<IApprovalService>();
+            var grants = scope.ServiceProvider.GetRequiredService<ISessionWriteGrantService>();
             var items = await approvals.ListAsync(CurrentStatusFilter, CurrentProjectId,
                 toolName: ToolFilter, keyword: SearchFilter, includePending: !ShowHistory);
+
+            // 写授权：页签上的计数只数还生效的；页签里勾了「显示已失效的」才连失效的一起列。
+            // 同一个 scope 里的服务共用一个 DbContext —— 查询排着队来，别并行。
+            var active = await grants.ListAsync(CurrentProjectId, includeInactive: false);
+            var listed = ShowGrants && ShowInactiveGrants
+                ? await grants.ListAsync(CurrentProjectId, includeInactive: true)
+                : active;
 
             if (version != _refreshVersion)
             {
@@ -682,6 +948,8 @@ else
             }
 
             Items = items;
+            GrantItems = listed;
+            ActiveGrantCount = active.Count;
             PageIndex = Math.Clamp(PageIndex, 0, Math.Max(0, (Items.Count - 1) / PageSize));
             // 刷新后只保留还在列表里的选中项
             _selected.IntersectWith(Items.Select(i => i.Id));
@@ -695,6 +963,93 @@ else
                 LoadError = PageError.From(ex, "加载审批列表");
             }
         }
+    }
+
+    // ---- 写授权页签 ----
+
+    private async Task ToggleInactiveGrants(ChangeEventArgs args)
+    {
+        ShowInactiveGrants = args.Value is true;
+        _confirmRevokeGrantId = null;
+        await RefreshAsync(resetPage: true);
+    }
+
+    private void ConfirmRevokeGrant(Guid grantId)
+    {
+        if (!CanDecideNow)
+        {
+            return;
+        }
+
+        _confirmRevokeGrantId = grantId;
+        ActionError = null;
+    }
+
+    /// <summary>
+    /// 撤销写授权 —— 批错了的后悔药。撤销之后那个会话新来的写回到逐条审批。
+    /// 走独立 scope，与裁决同一个道理（电路级 DbContext 不能被两个操作共用）。
+    /// </summary>
+    private async Task RevokeGrantAsync(Guid grantId)
+    {
+        if (Submitting)
+        {
+            return;
+        }
+
+        if (!CanDecideNow)
+        {
+            ActionError = PageError.Simple(ApprovalUiGuard.MissingTokenMessage);
+            return;
+        }
+
+        var key = "grant:" + grantId;
+
+        if (_decisions.IsLatched(key))
+        {
+            return;
+        }
+
+        _decisions.TryLatch(key);
+        Submitting = true;
+        _confirmRevokeGrantId = null;
+        StateHasChanged();
+
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var grants = scope.ServiceProvider.GetRequiredService<ISessionWriteGrantService>();
+            var revoked = await grants.RevokeAsync(grantId, IsLoggedIn ? CurrentMemberName : "human");
+
+            ActionError = revoked is null
+                ? PageError.Simple("这张授权已经不在了 —— 可能刚被别人撤掉。")
+                : PageError.Notice("已撤销。那个会话接下来的写操作会回到逐条审批。");
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            _decisions.Release(key);
+            ActionError = PageError.From(ex, "撤销写授权");
+        }
+        finally
+        {
+            Submitting = false;
+        }
+    }
+
+    private string ProjectName(Guid projectId) =>
+        ProjectItems.FirstOrDefault(p => p.Id == projectId)?.Name ?? "未命名项目";
+
+    /// <summary>授权的到期文案：已经给了多久、还剩多久 —— 两个数是两个数，别拿一个充另一个。</summary>
+    private static WaitInfo ExpiryInfoOf(SessionWriteGrantDto grant)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var elapsed = now - grant.CreatedAt;
+        var remaining = grant.ExpiresAt - now;
+
+        var css = remaining <= TimeSpan.FromMinutes(5) ? "wb-chip-warn" : "wb-chip-muted";
+        var title = $"{grant.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm} 给出 · {grant.ExpiresAt.ToLocalTime():yyyy-MM-dd HH:mm} 到期";
+
+        return new WaitInfo($"已给 {FormatSpan(elapsed)} · 剩余 {FormatSpan(remaining)}", css, title);
     }
 
     /// <summary>读当前登录的成员（审批可以由成员账号来批）。</summary>

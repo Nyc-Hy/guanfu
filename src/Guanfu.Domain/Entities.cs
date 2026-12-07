@@ -947,8 +947,8 @@ public class ToolCallAudit
     ///
     /// **链的格式不能随便改** —— 改了就等于老记录的哈希全对不上，
     /// 整条链当场报断裂。所以加字段时要**给格式编版本**：
-    /// 老记录标 1（按老格式算），新记录标 2（按新格式算），
-    /// 验链时按记录自己的版本算 —— 两代记录能同处一条链里。
+    /// 老记录按当时的版本标（1 / 2），新记录标 3，
+    /// 验链时按记录自己的版本算 —— 几代记录能同处一条链里。
     ///
     /// 这一列本身不在哈希里，但改它一样会被发现：
     /// 版本对不上 → 算出来的哈希对不上 → 链报断裂。
@@ -962,6 +962,15 @@ public class ToolCallAudit
     /// 为空 = 这次调用没有绑成员（老的记录，或没走凭证）。
     /// </summary>
     public string? MemberName { get; set; }
+
+    /// <summary>
+    /// 这次写是按哪张会话级写授权执行的。
+    ///
+    /// 为空 = 不是按授权执行的（逐条审批放行的，或者根本不需要审批）。
+    /// 有了它，「这条写是谁放的行」才追得到那张授权，
+    /// 而不是挂到授权的来源审批上 —— 那条审批批的是另一条 SQL。
+    /// </summary>
+    public Guid? SessionWriteGrantId { get; set; }
 }
 
 /// <summary>
@@ -1061,6 +1070,12 @@ public class DbCallRecord
     public string? QueryResultJson { get; set; }
 
     public Guid? ApprovalId { get; set; }
+
+    /// <summary>
+    /// 这次调用是按哪张会话级写授权执行的（与 <see cref="ToolCallAudit.SessionWriteGrantId"/> 同一个号）。
+    /// 按授权执行的写没有逐条审批，<see cref="ApprovalId"/> 为空 —— 两个号不会同时有值。
+    /// </summary>
+    public Guid? SessionWriteGrantId { get; set; }
 
     /// <summary>谁调的（agent 标识）。</summary>
     public string? CallerId { get; set; }

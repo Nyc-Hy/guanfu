@@ -51,7 +51,9 @@ public sealed class TaskKeyAliasMcpTools(
         {
             var id = await ResolveTaskIdAsync(taskId, taskKey, projectId, cancellationToken);
             var actor = sessions?.CurrentCredential?.Subject;
-            var alias = await aliases.RegisterAsync(id, oldKey ?? string.Empty, actor, note, cancellationToken);
+            // 走工具登记的是 agent 干的 —— 账本上的来源别记成「人」
+            var alias = await aliases.RegisterAsync(
+                id, oldKey ?? string.Empty, actor, note, cancellationToken, TaskEventSource.Agent);
             return new TaskKeyAliasToolResult(true, alias);
         }
         catch (Exception ex)

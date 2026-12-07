@@ -554,7 +554,7 @@ else
                 <h4>旧编号</h4>
                 <p class="wb-muted">
                     迁移或重排之前用过的编号。登记之后，按旧号也能查到这条任务
-                    （agent 用 <code>guanfu_get_task_by_key</code> 查旧号就能落回来）。
+                    （agent 按编号找任务时输旧号也能落回来）。
                 </p>
                 @if (KeyAliasItems.Count > 0)
                 {
@@ -1285,7 +1285,10 @@ else
     /// <summary>「文档」页签里的面板挂在这个任务上（上传、列表、就地查看都在面板里）。</summary>
     private DocumentOwner taskDocumentsOwner => DocumentOwner.OfTask(TaskId);
 
-    /// <summary>页签上数的是这个任务自己的文档 —— 迭代、项目上的不算进来。</summary>
+    /// <summary>
+    /// 页签上数的是这个任务能看到的文档 —— 自己的、所在迭代版本和项目上的（上下文包三层一起带），
+    /// 再加上文档类的产物（产出原件也在这个页签里点开）。
+    /// </summary>
     private int VisibleDocumentCount => (Context?.Documents.Count ?? 0) + (ActivityOverview?.DocumentArtifactCount ?? 0);
 
     /// <summary>
@@ -1494,6 +1497,7 @@ else
             AliasKeyInput = string.Empty;
             AliasNoteInput = string.Empty;
             Error = null;
+            await RefreshKeyAliasesAsync();
             await RefreshContextAndEventsAsync();
         }
         catch (Exception ex)
@@ -1521,10 +1525,11 @@ else
         {
             await InScopeAsync(async sp =>
             {
-                await sp.GetRequiredService<ITaskKeyAliasService>().RemoveAsync(aliasId);
+                await sp.GetRequiredService<ITaskKeyAliasService>().RemoveAsync(aliasId, actor: "human");
                 return true;
             });
             Error = null;
+            await RefreshKeyAliasesAsync();
             await RefreshContextAndEventsAsync();
         }
         catch (Exception ex)
@@ -1535,6 +1540,15 @@ else
         {
             Busy = false;
         }
+    }
+
+    /// <summary>
+    /// 旧编号清单只在整页重载时取。登记 / 删除之后不补这一次，
+    /// 刚加的那条、刚删的那条要刷新整页才看得见。
+    /// </summary>
+    private async Task RefreshKeyAliasesAsync()
+    {
+        KeyAliasItems = await InScopeAsync(sp => sp.GetRequiredService<ITaskKeyAliasService>().ListAsync(TaskId));
     }
 
     private async Task AssignMilestoneAsync()

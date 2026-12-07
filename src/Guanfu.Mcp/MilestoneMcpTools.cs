@@ -107,7 +107,8 @@ public sealed class MilestoneMcpTools(
     [Description(
         "申请**验收**一个迭代版本（签字：这个版本做完了）。\n" +
         "**这不是直接验收** —— 验收是人的签字，这条工具只生成一条待人批准的审批；\n" +
-        "人在审批页签字之后，带上**同一个 approvalId** 再调一次，验收才真正生效。\n" +
+        "人在审批页签字之后，带上**同一个 approvalId** 再调一次，验收才真正生效" +
+        "（这条审批只归管理员或 owner 签，申请人自己批不了）。\n" +
         "条件（跟人工验收完全一致）：整棵子树里的活都做完了、完成定义逐条判过且没有判成不满足。\n" +
         "先调 guanfu_check_milestone_acceptance 看差在哪，再申请。\n" +
         "验收之后里面的活不许悄悄回退；要改范围得由人撤销验收（这条不给 agent 做）。")]
@@ -166,10 +167,13 @@ public sealed class MilestoneMcpTools(
 
             var requestedBy = scope.AgentId ?? sessions?.CurrentCredential?.Subject;
 
+            // 归属人**刻意留空**：验收是管理员 / owner 的签字（REST 那头是人工凭证或管理员），
+            // 不能走「自己的单子自己批」。MCP 调用里没有成员身份，服务层的管理员判定在这儿
+            // 是空转的 —— 谁能签字只能靠这道审批来把。留空之后只有管理员与 owner 批得动。
             gate = await approvalGate.AcquireAsync(
                 "guanfu_accept_milestone", "milestone.accept", payload, summary,
                 requestedBy, scope.TaskId, scope.ProjectId, approvalId, waitSeconds, cancellationToken,
-                sessions?.CurrentCredential?.MemberId,
+                requesterMemberId: null,
                 scope.SessionId);
 
             acquiredApprovalId = gate.ApprovalId;
