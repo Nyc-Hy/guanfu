@@ -23,7 +23,9 @@ public sealed record DbCallRecordEntry(
     Guid? ApprovalId,
     string? CallerId,
     long DurationMs,
-    DbQuerySnapshot? QueryResult = null);
+    DbQuerySnapshot? QueryResult = null,
+    /// <summary>这次调用是按哪张会话级写授权执行的；不是就留空（此时 ApprovalId 才可能有值）。</summary>
+    Guid? SessionWriteGrantId = null);
 
 public interface IDbCallService
 {
@@ -121,6 +123,7 @@ public sealed class DbCallService(IAppDbContext db, IClock clock,
             Outcome = Cap(entry.Outcome, OutcomeMaxChars),
             QueryResultJson = entry.QueryResult is { } result ? SerializeSnapshot(result) : null,
             ApprovalId = entry.ApprovalId,
+            SessionWriteGrantId = entry.SessionWriteGrantId,
             CallerId = Cap(entry.CallerId, CallerIdMaxChars),
             DurationMs = entry.DurationMs,
             CreatedAt = clock.UtcNow
@@ -224,6 +227,7 @@ public sealed class DbCallService(IAppDbContext db, IClock clock,
                 r.TaskId, TaskKey = r.Task == null ? null : r.Task.Key,
                 r.ConnectionId, r.ToolName, r.Server, r.Database, r.Sql, r.Kind, r.TargetTables,
                 r.RowsAffected, r.Outcome, r.ApprovalId, r.CallerId, r.DurationMs, r.CreatedAt,
+                r.SessionWriteGrantId,
                 HasResult = r.QueryResultJson != null
             })
             .ToListAsync(cancellationToken);
@@ -250,7 +254,8 @@ public sealed class DbCallService(IAppDbContext db, IClock clock,
                 r.CreatedAt,
                 r.HasResult,
                 r.Sql is { Length: 16_000 or SqlMaxChars } && r.Sql.EndsWith('…'),
-                r.TargetTables?.EndsWith('…') == true))
+                r.TargetTables?.EndsWith('…') == true,
+                r.SessionWriteGrantId))
             .ToList();
 
         return (dtos, total);

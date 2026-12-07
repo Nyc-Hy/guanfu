@@ -87,6 +87,10 @@ Windows 上跑 `deploy\start.cmd`（双击也行）。
 按监听端口找到进程，连整棵进程树一起收 —— `dotnet run` 会再起一个子进程跑真正的服务端，
 关掉外层时子进程有时不跟着退，端口一直被占着就靠它兜底。
 
+杀之前两个脚本都先看进程的命令行，是观复（`Guanfu.Web` / `guanfu-server`）才动：
+端口上是别的程序（多半是端口给错了）或看不清是谁（别的用户或管理员身份起的）都不动、退出码 1；
+强杀之后端口还占着会照实报「没停成」。
+
 不想用脚本也行：自包含包直接跑 `./bin/guanfu-server/guanfu-server`，
 lite 包跑 `dotnet bin/guanfu-server/Guanfu.Web.dll`。
 
@@ -263,6 +267,7 @@ journalctl -u guanfu -f
 |---|---|---|
 | 装的是 lite 包，服务起不来（报找不到 .NET 运行时） | 这台机器没装 .NET 8 运行时 | 装「ASP.NET Core Runtime」（https://dotnet.microsoft.com/download/dotnet/8.0），或换自包含包 |
 | 启动报「地址已在使用」 | 上一次的服务没退干净（`dotnet run` 留下的子进程最常见） | `deploy/stop.sh`（Windows `deploy\stop.cmd`）按端口收；`dotnet run` 起的服务别只关窗口 |
+| 停服脚本报「不是观复，不动它」或「看不清它是谁」 | 端口上不是观复（端口给错了），或观复是别的用户 / 管理员身份起的 | 换成观复实际监听的端口；或者用 `sudo` / 管理员身份的终端再跑 —— 脚本只动命令行里是观复的进程 |
 | 传了 `--urls` 还是落在 5177 | 用 `dotnet run` 起时没加 `--` | 写成 `dotnet run -- --urls http://127.0.0.1:5180`，或改用 `ASPNETCORE_URLS` |
 | 终端里中文是乱码（Git Bash / 旧版 Windows 控制台） | 旧版本按本地代码页输出 | 升级到本版本：控制台输出已固定为 UTF-8 |
 | 打开页面提示要人工凭证 | 远程访问 | 走反代；本机直接开就自动认 |

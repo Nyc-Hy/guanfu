@@ -105,7 +105,8 @@ public sealed class SpecWriteMcpTools(
     [Description(
         "提交**规约**（人定的规矩：什么算做完、提交怎么写、测试怎么跑）的修改。\n" +
         "**这不是直接写入** —— 规约是人的决定，这条工具只会生成一条待人批准的审批；\n" +
-        "人在审批页签字之后，带上**同一个 approvalId** 再调一次，修改才真正生效。\n" +
+        "人在审批页签字之后，带上**同一个 approvalId** 再调一次，修改才真正生效" +
+        "（这条审批只归管理员或 owner 签，申请人自己批不了）。\n" +
         "**整份覆盖**：没给的字段会被清空（不是补丁）—— 动手前先 guanfu_get_project_spec 读一份，\n" +
         "把要保留的内容一起带上。\n" +
         "milestoneId 传了就改那个迭代版本自己那层规约，不传就改项目级规约。\n" +
@@ -174,10 +175,13 @@ public sealed class SpecWriteMcpTools(
 
             var requestedBy = scope.AgentId ?? sessions?.CurrentCredential?.Subject;
 
+            // 归属人**刻意留空**：这条审批不能走「自己的单子自己批」——
+            // 要不申请人（普通成员）自己点一下就把规约改了，而 REST 改规约要的是 owner 的人工凭证。
+            // 留空之后只有管理员与 owner 批得动（ApprovalService.DecideAsync 的现有口径）。
             gate = await approvalGate.AcquireAsync(
                 "guanfu_set_project_spec", "spec.write", payload, summary,
                 requestedBy, scope.TaskId, scope.ProjectId, approvalId, waitSeconds, cancellationToken,
-                sessions?.CurrentCredential?.MemberId,
+                requesterMemberId: null,
                 scope.SessionId);
 
             acquiredApprovalId = gate.ApprovalId;
@@ -269,12 +273,12 @@ public sealed class SpecWriteMcpTools(
 
         if (added.Count > 0)
         {
-            changes.Add($"新增：{string.Join("、", added.Take(3))}{(added.Count > 3 ? " 等" : "")}");
+            changes.Add($"新增：{ListDefinitionOfDone(added)}");
         }
 
         if (removed.Count > 0)
         {
-            changes.Add($"移除：{string.Join("、", removed.Take(3))}{(removed.Count > 3 ? " 等" : "")}");
+            changes.Add($"移除：{ListDefinitionOfDone(removed)}");
         }
 
         AddTextChange(changes, "项目目标", current.Purpose, next.Purpose);
@@ -284,6 +288,35 @@ public sealed class SpecWriteMcpTools(
         AddTextChange(changes, "红线与禁忌", current.Guardrails, next.Guardrails);
 
         return $"修改{scopeLabel}的规约：{string.Join("；", changes)}。";
+    }
+
+    /// <summary>
+    /// 完成定义的改动**逐条列全** —— 它是评审的尺子，人签的字得覆盖到每一条，
+    /// 只列前三条的话，第四条起是签了个没看见。超过预算才截断，并写明还差几条
+    /// （全文在审批的「查看原始请求」里）。
+    /// </summary>
+    private static string ListDefinitionOfDone(IReadOnlyList<string> items)
+    {
+        const int budget = 700;
+        const int maxItemLength = 200;
+
+        var listed = new List<string>();
+        var used = 0;
+
+        foreach (var item in items)
+        {
+            var text = item.Length > maxItemLength ? item[..maxItemLength] + "…" : item;
+
+            if (listed.Count > 0 && used + text.Length > budget)
+            {
+                return $"{string.Join("、", listed)} 等 {items.Count - listed.Count} 条";
+            }
+
+            listed.Add(text);
+            used += text.Length + 1;
+        }
+
+        return string.Join("、", listed);
     }
 
     /// <summary>只有真变了才写进摘要 —— 一样的东西不该占人的眼睛。</summary>

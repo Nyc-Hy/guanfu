@@ -414,4 +414,7 @@ public static class TaskEventTypes
 
     /// <summary>给任务登记了一个旧编号别名（迁移 / 重排之后旧号仍能查到它）。</summary>
     public const string KeyAliasRegistered = "task.key_alias_registered";
+
+    /// <summary>删掉了一条旧编号别名（旧号记错了）—— 删完那个旧号就又查不到了，账上得留一笔。</summary>
+    public const string KeyAliasRemoved = "task.key_alias_removed";
 }

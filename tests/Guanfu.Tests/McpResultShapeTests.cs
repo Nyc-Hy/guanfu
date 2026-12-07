@@ -191,6 +191,24 @@ public sealed class McpResultShapeTests : IDisposable
         Assert.Null(Assert.Single(listed).EventCount);
     }
 
+    [Fact]
+    public async Task 流水取不到时形状也不变()
+    {
+        using var host = new GuanfuTestHost();
+        var tools = new GuanfuMcpTools(
+            host.Projects, host.Tasks, host.Approvals, host.Audit, host.Dependencies, host.Exports);
+
+        // 任务不存在：失败也要是同一个形状，events 是空数组而不是 null
+        var result = await tools.ListEventsAsync(Guid.NewGuid());
+
+        Assert.False(result.Ok);
+        Assert.False(string.IsNullOrEmpty(result.Error));
+        Assert.NotNull(result.Events);
+        Assert.Empty(result.Events);
+        Assert.Equal(0, result.Total);
+        Assert.False(result.HasMore);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root))

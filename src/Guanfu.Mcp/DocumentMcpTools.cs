@@ -114,8 +114,12 @@ public sealed class DocumentMcpTools(
         "返回形状是固定的：documents 始终是成功清单（一个都没有就是空数组），" +
         "document 始终是清单里的第一个（一个都没传上去才是 null）—— 不管这次传了几个，读哪个字段都不用先判断形状；" +
         "failures 是失败的文件及原因（一个不行不牵连其它的）。" +
-        "全部失败时 ok=false 且 error 给出原因（如扩展名不在白名单、内容为空、Base64 非法、" +
-        "路径不是绝对路径、远程调用不能用 localPaths、归属给得不对），据此修正参数后重试，不要盲目重发。")]
+        "只要有文件失败 ok 就是 false、error 里列出失败的那些 —— 传上去的仍在 documents 里，" +
+        "重试时只补 failures 里的文件，别整批重发（会重复）；全部失败时 documents 是空数组。" +
+        "失败的原因如扩展名不在白名单、内容为空、Base64 非法、路径不是绝对路径、" +
+        "远程调用不能用 localPaths、归属给得不对，据此修正参数后再试。" +
+        "能解析的：md / docx / pdf / xlsx（每个工作表一张表）/ txt / csv / json / html / diff；" +
+        "旧版 .xls、图片、压缩包只留档不解析。")]
     public async Task<DocUploadToolResult> UploadAsync(
         Guid? taskId = null,
         string? fileName = null,
@@ -389,8 +393,12 @@ public sealed class DocumentMcpTools(
         "返回形状是固定的：documents 始终是成功清单（一个都没有就是空数组），" +
         "document 始终是清单里的第一个（一个都没传上去才是 null）—— 不管这次传了几个，读哪个字段都不用先判断形状；" +
         "failures 是失败的文件及原因（一个不行不牵连其它的）。" +
-        "全部失败时 ok=false 且 error 给出原因（如扩展名不在白名单、内容为空、Base64 非法、" +
-        "路径不是绝对路径、远程调用不能用 localPaths、归属给得不对），据此修正参数后重试，不要盲目重发。")]
+        "只要有文件失败 ok 就是 false、error 里列出失败的那些 —— 传上去的仍在 documents 里，" +
+        "重试时只补 failures 里的文件，别整批重发（会重复）；全部失败时 documents 是空数组。" +
+        "失败的原因如扩展名不在白名单、内容为空、Base64 非法、路径不是绝对路径、" +
+        "远程调用不能用 localPaths、归属给得不对，据此修正参数后再试。" +
+        "能解析的：md / docx / pdf / xlsx（每个工作表一张表）/ txt / csv / json / html / diff；" +
+        "旧版 .xls、图片、压缩包只留档不解析。")]
     public async Task<DocUploadToolResult> UploadAliasAsync(
         Guid? taskId = null,
         string? fileName = null,

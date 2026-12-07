@@ -32,8 +32,21 @@ public static class HumanTokenPolicy
     /// <summary>
     /// 401 的响应体。刻意不区分「没带」和「带错了」——
     /// 多给一点信息就多给攻击者一点信息。
+    ///
+    /// 钥匙文件落在哪**不写在这里**：这段正文会回给任何匿名调用者，
+    /// 内网部署时把路径与环境变量名交代出去，等于替任何一处文件读取缺口指了路。
+    /// 那句话只给本机直连的调用方（<see cref="UnauthorizedBodyLocal"/>）。
     /// </summary>
     public const string UnauthorizedBody =
+        "{\"ok\":false,\"error\":\"该端点需要人工凭证：请向观复的部署者索取，" +
+        "通过请求头 " + HeaderName + " 或 Cookie " + CookieName + " 传入。\"}";
+
+    /// <summary>
+    /// 给**本机直连**调用方的那一份：多一句钥匙文件在哪。
+    /// 能从本机发请求的人本来就读得到那个文件，这句话不构成新的暴露 ——
+    /// 后台部署时 curl 一下就知道该去哪儿拿，不必翻文档。
+    /// </summary>
+    public const string UnauthorizedBodyLocal =
         "{\"ok\":false,\"error\":\"该端点需要人工凭证：请从服务端数据目录（GUANFU_HOME，默认 ~/.guanfu）的 .human-token 文件或启动控制台读取 token，" +
         "通过请求头 " + HeaderName + " 或 Cookie " + CookieName + " 传入。\"}";
 
@@ -89,8 +102,9 @@ public static class HumanTokenPolicy
         }
 
         // /api/session-grants/{id}/revoke —— 撤销会话级写授权。
-        // 授权是「哪条写操作能免审批」的门，跟裁决审批同权：必须有人在场。
-        // 读授权清单（GET /api/session-grants）是普通读，放行。
+        // 授权是「哪条写操作能免审批」的门，没凭证一律进不来；
+        // 有成员会话时「谁能撤这一条」由服务层判（自己给的、或管理员）。
+        // 读授权清单（GET /api/session-grants）是普通读，放行；可见范围在服务层过滤。
         if (segments.Length == 4
             && segments[1].Equals("session-grants", StringComparison.OrdinalIgnoreCase)
             && segments[3].Equals("revoke", StringComparison.OrdinalIgnoreCase))
@@ -531,6 +545,15 @@ public static class MemberSessionPolicy
         if (segments.Length == 3
             && segments[1].Equals("approvals", StringComparison.OrdinalIgnoreCase)
             && segments[2].Equals("batch-decide", StringComparison.OrdinalIgnoreCase))
+        {
+            return IsPost(method);
+        }
+
+        // /api/session-grants/{id}/revoke —— 能批就能收：
+        // 成员批自己的单时勾出的会话授权，本人要能撤；不是自己给的服务层会拒。
+        if (segments.Length == 4
+            && segments[1].Equals("session-grants", StringComparison.OrdinalIgnoreCase)
+            && segments[3].Equals("revoke", StringComparison.OrdinalIgnoreCase))
         {
             return IsPost(method);
         }

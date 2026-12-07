@@ -9,7 +9,7 @@ public interface ITaskKeyAliasService
     /// <summary>给任务登记一个旧编号别名。旧号已登记给同一个任务时幂等返回那条。</summary>
     Task<TaskKeyAliasDto> RegisterAsync(
         Guid taskId, string oldKey, string? actor = null, string? note = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default, TaskEventSource source = TaskEventSource.Human);
 
     /// <summary>列这条任务登记过的旧号。</summary>
     Task<IReadOnlyList<TaskKeyAliasDto>> ListAsync(Guid taskId, CancellationToken cancellationToken = default);
@@ -22,8 +22,13 @@ public interface ITaskKeyAliasService
     Task<IReadOnlyList<string>> ListProjectAliasKeysAsync(
         Guid projectId, CancellationToken cancellationToken = default);
 
-    /// <summary>删掉一条别名（旧号记错了）。</summary>
-    Task RemoveAsync(Guid aliasId, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// 删掉一条别名（旧号记错了）。删也要进账本 —— 旧号忽然又查不到了，
+    /// 得看得出是谁、什么时候删的。
+    /// </summary>
+    Task RemoveAsync(
+        Guid aliasId, CancellationToken cancellationToken = default,
+        string? actor = null, TaskEventSource source = TaskEventSource.Human);
 }
 
 /// <summary>
@@ -49,7 +54,7 @@ public sealed class TaskKeyAliasService(
 
     public async Task<TaskKeyAliasDto> RegisterAsync(
         Guid taskId, string oldKey, string? actor = null, string? note = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, TaskEventSource source = TaskEventSource.Human)
     {
         var key = oldKey?.Trim() ?? string.Empty;
         if (key.Length == 0)
@@ -122,7 +127,8 @@ public sealed class TaskKeyAliasService(
             TaskId = taskId,
             FromStatus = null,
             ToStatus = null,
-            Source = TaskEventSource.Human,
+            // 来源跟着入口走：MCP 登记的是 agent 干的，界面上登记的才是人
+            Source = source,
             Actor = alias.CreatedBy,
             Note = $"登记旧编号「{key}」（现行编号 {task.Key}）" +
                    (alias.Note is null ? string.Empty : $"：{alias.Note}"),
@@ -207,18 +213,41 @@ public sealed class TaskKeyAliasService(
         return keys;
     }
 
-    public async Task RemoveAsync(Guid aliasId, CancellationToken cancellationToken = default)
+    public async Task RemoveAsync(
+        Guid aliasId, CancellationToken cancellationToken = default,
+        string? actor = null, TaskEventSource source = TaskEventSource.Human)
     {
         var alias = await db.TaskKeyAliases.AsNoTracking()
             .FirstOrDefaultAsync(a => a.Id == aliasId, cancellationToken)
             ?? throw new NotFoundException("旧编号别名", aliasId);
 
-        var visible = await db.Tasks.AsNoTracking().VisibleTo(Scope)
-            .AnyAsync(t => t.Id == alias.TaskId, cancellationToken);
-        if (!visible)
+        var task = await db.Tasks.AsNoTracking().VisibleTo(Scope)
+            .Where(t => t.Id == alias.TaskId)
+            .Select(t => new { t.Key })
+            .FirstOrDefaultAsync(cancellationToken);
+        if (task is null)
         {
             throw new NotFoundException("旧编号别名", aliasId);
         }
+
+        // 先记账再删：账本里留一笔「谁、什么时候把哪个旧号删了」，删完就查不到它曾经指过谁了
+        db.StatusEvents.Add(new StatusEvent
+        {
+            TaskId = alias.TaskId,
+            FromStatus = null,
+            ToStatus = null,
+            Source = source,
+            Actor = string.IsNullOrWhiteSpace(actor) ? null : actor.Trim(),
+            Note = $"删除旧编号「{alias.AliasKey}」（现行编号 {task.Key}）",
+            EventType = TaskEventTypes.KeyAliasRemoved,
+            Payload = GuanfuJson.Serialize(new
+            {
+                aliasKey = alias.AliasKey,
+                currentKey = task.Key
+            }),
+            CreatedAt = clock.UtcNow
+        });
+        await db.SaveChangesAsync(cancellationToken);
 
         await db.TaskKeyAliases.Where(a => a.Id == aliasId).ExecuteDeleteAsync(cancellationToken);
     }

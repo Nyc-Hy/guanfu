@@ -19,7 +19,9 @@ public sealed record ToolAuditEntry(
     int? RowsAffected,
     long DurationMs,
     /// <summary>这把钥匙背后的人（成员显示名）。</summary>
-    string? MemberName = null);
+    string? MemberName = null,
+    /// <summary>这次写是按哪张会话级写授权执行的；不是按授权执行就留空。</summary>
+    Guid? SessionWriteGrantId = null);
 
 public interface IToolAuditService
 {
@@ -67,7 +69,12 @@ public sealed record ToolAuditDto(
     long DurationMs,
     DateTimeOffset CreatedAt,
     /// <summary>这把钥匙背后的人（成员显示名）。</summary>
-    string? MemberName = null);
+    string? MemberName = null,
+    /// <summary>
+    /// 这次写是按哪张会话级写授权执行的（为空 = 不是按授权执行的）。
+    /// 按授权执行的行 <see cref="ApprovalId"/> 为空 —— 人批的是授权的来源审批，不是这一条 SQL。
+    /// </summary>
+    Guid? SessionWriteGrantId = null);
 
 /// <summary>工具调用审计。append-only：只追加，不修改不删除。</summary>
 public sealed class ToolAuditService(
@@ -113,7 +120,8 @@ public sealed class ToolAuditService(
                 Sequence = (last?.Sequence ?? 0) + 1,
                 PrevHash = last?.Hash,
                 MemberName = entry.MemberName,
-                // 新记录一律用第 2 版格式（带成员）。
+                SessionWriteGrantId = entry.SessionWriteGrantId,
+                // 新记录一律用当前版格式。
                 HashVersion = CurrentHashVersion
             };
 
@@ -140,19 +148,23 @@ public sealed class ToolAuditService(
     /// 字段值里出现分隔符就能伪造出另一条记录的哈希。
     /// </summary>
     /// <summary>当前写入用的哈希格式版本。</summary>
-    internal const int CurrentHashVersion = 2;
+    internal const int CurrentHashVersion = 3;
 
     /// <summary>
     /// 一条审计记录的哈希：内容 + 上一条的哈希。
     ///
-    /// **按记录自己的版本算** —— 链的格式改过（加了成员那一列），
-    /// 老记录仍是第 1 版格式，新记录是第 2 版，两代同处一条链里也验得过。
+    /// **按记录自己的版本算** —— 链的格式改过两次（第 2 版加了成员那一列，
+    /// 第 3 版加了会话级写授权那一列），老记录仍是当年的格式，
+    /// 三代同处一条链里也验得过。
     /// 版本这一列不在哈希里，但改它一样会被发现（版本对不上 → 哈希对不上）。
     /// </summary>
     internal static string ComputeHash(ToolCallAudit record, string? prevHash) =>
-        record.HashVersion >= 2
-            ? ComputeHashV2(record, prevHash)
-            : ComputeHashV1(record, prevHash);
+        record.HashVersion switch
+        {
+            >= 3 => ComputeHashV3(record, prevHash),
+            2 => ComputeHashV2(record, prevHash),
+            _ => ComputeHashV1(record, prevHash)
+        };
 
     /// <summary>第 1 版格式（老记录）：字段顺序与当年一模一样，别动。</summary>
     private static string ComputeHashV1(ToolCallAudit record, string? prevHash)
@@ -196,6 +208,39 @@ public sealed class ToolAuditService(
             record.RowsAffected?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
             record.DurationMs.ToString(CultureInfo.InvariantCulture),
             record.CreatedAt.UtcTicks.ToString(CultureInfo.InvariantCulture));
+
+        return Hash(canonical);
+    }
+
+    /// <summary>
+    /// 第 3 版格式：第 2 版的那串字段**原样在前面**，后面追加「按哪张会话级写授权执行」。
+    ///
+    /// 按授权执行的写以前只能把授权的来源审批号记在 ApprovalId 里，
+    /// 账面上看是「一条审批执行了很多次」；这一列让它追得到真正放行的那张授权。
+    /// 第 2 版的字段在这里重抄了一遍而不是抽成公共方法 ——
+    /// 老格式的字段顺序一个字都不能动，各自留一份比「共用一份」更难被后来的人改坏
+    /// （有测试拿固定的哈希值钉着两版的结果）。
+    /// </summary>
+    private static string ComputeHashV3(ToolCallAudit record, string? prevHash)
+    {
+        var canonical = string.Join('\u001F',
+            "v3",
+            prevHash ?? string.Empty,
+            record.Sequence.ToString(CultureInfo.InvariantCulture),
+            record.ToolName,
+            record.CallerId ?? string.Empty,
+            record.MemberName ?? string.Empty,
+            record.ProjectId?.ToString() ?? string.Empty,
+            record.TaskId?.ToString() ?? string.Empty,
+            record.Arguments,
+            record.RequiredApproval ? "1" : "0",
+            record.ApprovalId?.ToString() ?? string.Empty,
+            record.Outcome,
+            record.ResultSummary ?? string.Empty,
+            record.RowsAffected?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
+            record.DurationMs.ToString(CultureInfo.InvariantCulture),
+            record.CreatedAt.UtcTicks.ToString(CultureInfo.InvariantCulture),
+            record.SessionWriteGrantId?.ToString() ?? string.Empty);
 
         return Hash(canonical);
     }
@@ -364,6 +409,7 @@ public sealed class ToolAuditService(
             a.RowsAffected,
             a.DurationMs,
             a.CreatedAt,
-            a.MemberName)).ToList();
+            a.MemberName,
+            a.SessionWriteGrantId)).ToList();
     }
 }

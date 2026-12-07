@@ -1,5 +1,6 @@
 using Guanfu.Application.Services;
 using Guanfu.Domain;
+using Microsoft.EntityFrameworkCore;
 
 namespace Guanfu.Tests;
 
@@ -151,6 +152,96 @@ public sealed class TaskKeyAliasTests
 
         Assert.Empty(await NewService(host).ResolveAsync(project.Id, "LEGACY-1"));
         Assert.Empty(await NewService(host).ListAsync(task.Id));
+    }
+
+    [Fact]
+    public async Task 删除旧号也进账本()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("迁移项目");
+        var task = await host.Tasks.CreateAsync(project.Id, "老需求");
+        var alias = await NewService(host).RegisterAsync(task.Id, "LEGACY-1");
+
+        await NewService(host).RemoveAsync(alias.Id, actor: "agent-b", source: TaskEventSource.Agent);
+
+        var events = await host.Tasks.ListEventsAsync(task.Id);
+        var removed = Assert.Single(events, e => e.EventType == TaskEventTypes.KeyAliasRemoved);
+        // 删完就查不到这条旧号指过谁了 —— 账上得留得下「谁、删的哪个、当时指哪条」
+        Assert.Contains("LEGACY-1", removed.Note);
+        Assert.Contains(task.Key!, removed.Note);
+        Assert.Equal("agent-b", removed.Actor);
+        Assert.Equal(nameof(TaskEventSource.Agent), removed.Source);
+        Assert.Contains("\"aliasKey\":\"LEGACY-1\"", removed.Payload);
+    }
+
+    [Fact]
+    public async Task MCP_里登记的旧号记成是_agent_干的()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("迁移项目");
+        var task = await host.Tasks.CreateAsync(project.Id, "老需求");
+
+        var tools = new Guanfu.Mcp.TaskKeyAliasMcpTools(NewService(host), host.Tasks);
+        var result = await tools.RegisterAsync(taskId: task.Id, oldKey: "LEGACY-1");
+
+        Assert.True(result.Ok);
+        var registered = Assert.Single(
+            await host.Tasks.ListEventsAsync(task.Id), e => e.EventType == TaskEventTypes.KeyAliasRegistered);
+        Assert.Equal(nameof(TaskEventSource.Agent), registered.Source);
+
+        // 界面上登记的才是「人」
+        await NewService(host).RegisterAsync(task.Id, "LEGACY-2");
+        var second = Assert.Single(
+            await host.Tasks.ListEventsAsync(task.Id), e => e.Note is not null && e.Note.Contains("LEGACY-2"));
+        Assert.Equal(nameof(TaskEventSource.Human), second.Source);
+    }
+
+    [Fact]
+    public async Task 登记过的旧号不能再给新任务当现行编号()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("迁移项目");
+        var task = await host.Tasks.CreateAsync(project.Id, "老需求");
+        await NewService(host).RegisterAsync(task.Id, "REQ-009");
+
+        // 旧号不能占用现行编号、现行编号也不能占用旧号 —— 两边只拦一边，这个号就会同时指两条任务
+        var error = await Assert.ThrowsAsync<GuanfuException>(
+            () => host.Tasks.CreateAsync(project.Id, "新活", key: "req009"));
+
+        Assert.Contains("旧编号", error.Message);
+        Assert.Equal(1, await host.Db.Tasks.CountAsync(t => t.ProjectId == project.Id));
+    }
+
+    [Fact]
+    public async Task 自动排号跳过登记过的旧号()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("迁移项目");
+        var first = await host.Tasks.CreateAsync(project.Id, "第一条");
+        var second = await host.Tasks.CreateAsync(project.Id, "第二条");
+        Assert.Equal("REQ-002", second.Key);
+
+        // 重排时把老三并进了老二，老三的号登记成旧号
+        await NewService(host).RegisterAsync(second.Id, "REQ-003");
+
+        var third = await host.Tasks.CreateAsync(project.Id, "第三条");
+        var fourth = await host.Tasks.CreateAsync(project.Id, "第四条");
+
+        Assert.Equal("REQ-004", third.Key);
+        Assert.Equal("REQ-005", fourth.Key);
+        // 老号照旧指回老二，不会被新任务抢走
+        Assert.Equal(second.Id, Assert.Single(await NewService(host).ResolveAsync(project.Id, "REQ-003")).TaskId);
+    }
+
+    [Fact]
+    public async Task 别的前缀的旧号不影响排号()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("迁移项目");
+        var task = await host.Tasks.CreateAsync(project.Id, "第一条");
+        await NewService(host).RegisterAsync(task.Id, "LEGACY-3");
+
+        Assert.Equal("REQ-002", (await host.Tasks.CreateAsync(project.Id, "第二条")).Key);
     }
 
     [Fact]

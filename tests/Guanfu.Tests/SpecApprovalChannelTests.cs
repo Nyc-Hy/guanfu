@@ -328,10 +328,123 @@ public sealed class SpecApprovalChannelTests
         Assert.Contains("还有", ex.Message);
     }
 
-    /// <summary>规约工具：会话里有个叫 agent-x 的 agent（用来证明落笔的不是它）。</summary>
-    private static SpecWriteMcpTools SpecTools(GuanfuTestHost host)
+    // ---- 谁能签：这两条审批不走「自己的单子自己批」 ----
+    //
+    // REST 改规约要 owner 的人工凭证，验收要人工凭证或管理员；走审批通道不能比这更松。
+    // 申请人是普通成员时归属人不能写成他 —— 否则他自己在审批页点一下就签了，
+    // 而 MCP 调用里没有成员身份，服务层的管理员判定拦不住。
+
+    [Fact]
+    public async Task 规约审批不归申请人_普通成员批不了_管理员批得了()
     {
-        var sessions = new FakeSessions("agent-x");
+        using var host = new GuanfuTestHost();
+        var members = new MemberService(host.Db, host.Clock);
+        var alice = await members.CreateAsync("alice", "爱丽丝", "password-1");
+        var boss = await members.CreateAsync("boss", "老板", "password-2");
+        var project = await host.Projects.CreateAsync("项目");
+
+        // alice 的 agent 发起：凭证背后站着的是 alice
+        var tools = SpecTools(host, MemberCredential(alice.Id, MemberRole.Member));
+        var requested = await tools.SetProjectSpecAsync(projectId: project.Id, definitionOfDone: ["单测全过"]);
+
+        var approval = Assert.Single(await host.Approvals.ListAsync(ApprovalStatus.Pending));
+        Assert.Null(approval.AssigneeMemberId);
+
+        // alice 自己（普通成员）批不动
+        var asAlice = ScopedApprovals(host, alice.Id, "alice", "爱丽丝", MemberRole.Member);
+        var ex = await Assert.ThrowsAsync<GuanfuException>(
+            () => asAlice.DecideAsync(requested.ApprovalId, approve: true, decidedBy: "爱丽丝"));
+        Assert.Contains("不是你的", ex.Message);
+
+        // 管理员批得了，agent 续跑后生效
+        var asBoss = ScopedApprovals(host, boss.Id, "boss", "老板", MemberRole.Admin);
+        await asBoss.DecideAsync(requested.ApprovalId, approve: true, decidedBy: "老板");
+
+        var applied = await tools.SetProjectSpecAsync(
+            projectId: project.Id, definitionOfDone: ["单测全过"], approvalId: requested.ApprovalId);
+
+        Assert.True(applied.Ok, applied.Error);
+        Assert.Equal(["单测全过"], (await host.Specs.GetAsync(project.Id)).DefinitionOfDone);
+    }
+
+    [Fact]
+    public async Task 验收审批不归申请人_普通成员批不了_管理员批得了()
+    {
+        using var host = new GuanfuTestHost();
+        var members = new MemberService(host.Db, host.Clock);
+        var alice = await members.CreateAsync("alice", "爱丽丝", "password-1");
+        var boss = await members.CreateAsync("boss", "老板", "password-2");
+        var project = await host.Projects.CreateAsync("项目");
+        var milestone = await host.Milestones.CreateAsync(project.Id, "12月版本");
+
+        var tools = MilestoneTools(host, MemberCredential(alice.Id, MemberRole.Member));
+        var requested = await tools.AcceptMilestoneAsync(milestone.Id, projectId: project.Id);
+
+        Assert.Null(Assert.Single(await host.Approvals.ListAsync(ApprovalStatus.Pending)).AssigneeMemberId);
+
+        var asAlice = ScopedApprovals(host, alice.Id, "alice", "爱丽丝", MemberRole.Member);
+        await Assert.ThrowsAsync<GuanfuException>(
+            () => asAlice.DecideAsync(requested.ApprovalId, approve: true, decidedBy: "爱丽丝"));
+        Assert.Null((await host.Milestones.GetAsync(milestone.Id)).AcceptedAt);
+
+        var asBoss = ScopedApprovals(host, boss.Id, "boss", "老板", MemberRole.Admin);
+        await asBoss.DecideAsync(requested.ApprovalId, approve: true, decidedBy: "老板");
+
+        var applied = await tools.AcceptMilestoneAsync(
+            milestone.Id, projectId: project.Id, approvalId: requested.ApprovalId);
+
+        Assert.True(applied.Ok, applied.Error);
+        var after = await host.Milestones.GetAsync(milestone.Id);
+        Assert.NotNull(after.AcceptedAt);
+        Assert.Equal("老板", after.AcceptedBy);
+    }
+
+    [Fact]
+    public async Task 摘要把完成定义的改动逐条列全()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("项目");
+        var tools = SpecTools(host);
+
+        var five = Enumerable.Range(1, 5).Select(i => $"第{i}条完成定义").ToArray();
+        await tools.SetProjectSpecAsync(projectId: project.Id, definitionOfDone: five);
+
+        var approval = Assert.Single(await host.Approvals.ListAsync(ApprovalStatus.Pending));
+        // 以前只列前三条：第四、第五条是人签了却没看见的
+        foreach (var item in five)
+        {
+            Assert.Contains(item, approval.Summary);
+        }
+
+        // 长到超出预算才截断，并且写明还差几条
+        var many = Enumerable.Range(1, 30).Select(i => $"第{i}条" + new string('长', 60)).ToArray();
+        await tools.SetProjectSpecAsync(projectId: project.Id, definitionOfDone: many);
+
+        var truncated = (await host.Approvals.ListAsync(ApprovalStatus.Pending))
+            .Select(a => a.Summary)
+            .Single(s => s.Contains("新增", StringComparison.Ordinal) && s.Contains("等 ", StringComparison.Ordinal));
+        Assert.DoesNotContain("第30条", truncated);
+        Assert.Matches(@"等 \d+ 条", truncated);
+    }
+
+    private static CredentialIdentity MemberCredential(Guid memberId, MemberRole role) => new(
+        CredentialKind.Member, "member", [], "fp", MemberId: memberId, MemberRole: role);
+
+    /// <summary>以某个成员的身份裁决（团队形态下浏览器里那一下）。</summary>
+    private static ApprovalService ScopedApprovals(
+        GuanfuTestHost host, Guid memberId, string userName, string displayName, MemberRole role) =>
+        new(host.Db, host.Clock,
+            currentMember: new FixedScope(new MemberScope(memberId, userName, displayName, role)));
+
+    private sealed class FixedScope(MemberScope scope) : ICurrentMemberScope
+    {
+        public MemberScope? Current { get; set; } = scope;
+    }
+
+    /// <summary>规约工具：会话里有个叫 agent-x 的 agent（用来证明落笔的不是它）。</summary>
+    private static SpecWriteMcpTools SpecTools(GuanfuTestHost host, CredentialIdentity? credential = null)
+    {
+        var sessions = new FakeSessions("agent-x", credential);
 
         return new SpecWriteMcpTools(
             host.Specs,
@@ -343,9 +456,9 @@ public sealed class SpecApprovalChannelTests
             sessions);
     }
 
-    private static MilestoneMcpTools MilestoneTools(GuanfuTestHost host)
+    private static MilestoneMcpTools MilestoneTools(GuanfuTestHost host, CredentialIdentity? credential = null)
     {
-        var sessions = new FakeSessions("agent-x");
+        var sessions = new FakeSessions("agent-x", credential);
 
         return new MilestoneMcpTools(
             host.Milestones,
@@ -369,10 +482,10 @@ public sealed class SpecApprovalChannelTests
         }
     }
 
-    /// <summary>假的「当前调用方」：有个 agent 身份，但没绑会话。</summary>
-    private sealed class FakeSessions(string agentId) : IAgentSessionAccessor
+    /// <summary>假的「当前调用方」：有个 agent 身份，但没绑会话；凭证可给可不给。</summary>
+    private sealed class FakeSessions(string agentId, CredentialIdentity? credential = null) : IAgentSessionAccessor
     {
-        public CredentialIdentity? CurrentCredential => null;
+        public CredentialIdentity? CurrentCredential => credential;
 
         public string? CurrentAgentId => agentId;
 

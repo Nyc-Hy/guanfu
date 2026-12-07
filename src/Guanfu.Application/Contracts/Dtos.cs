@@ -679,7 +679,9 @@ public sealed record DbCallRecordDto(
     DateTimeOffset CreatedAt,
     bool HasQueryResult = false,
     bool SqlTruncated = false,
-    bool TargetTablesTruncated = false);
+    bool TargetTablesTruncated = false,
+    /// <summary>这次调用是按哪张会话级写授权执行的（为空 = 不是按授权执行的）。</summary>
+    Guid? SessionWriteGrantId = null);
 
 public sealed record DbQuerySnapshot(
     IReadOnlyList<string> Columns,

@@ -112,7 +112,7 @@ public sealed class ExportService(
     {
         var sb = new StringBuilder();
 
-        sb.AppendLine("时间,工具,调用方,谁的人,项目,任务,结果,耗时毫秒,审批号,摘要");
+        sb.AppendLine("时间,工具,调用方,谁的人,项目,任务,结果,耗时毫秒,审批号,摘要,授权号");
 
         foreach (var row in rows)
         {
@@ -126,7 +126,9 @@ public sealed class ExportService(
                 Csv(row.Outcome),
                 Csv(row.DurationMs.ToString()),
                 Csv(row.ApprovalId?.ToString() ?? string.Empty),
-                Csv(row.ResultSummary ?? string.Empty)));
+                Csv(row.ResultSummary ?? string.Empty),
+                // 按会话级授权执行的写：放行它的是授权，不是逐条审批
+                Csv(row.SessionWriteGrantId?.ToString() ?? string.Empty)));
         }
 
         return sb.ToString();
@@ -160,11 +162,16 @@ public sealed class ExportService(
             sb.AppendLine($"- 断点：{chain.Reason}");
         }
         sb.AppendLine();
-        sb.AppendLine("| 时间 | 工具 | 调用方 | 谁的人 | 项目 / 任务 | 结果 | 摘要 | 耗时 | 审批 |");
+        sb.AppendLine("| 时间 | 工具 | 调用方 | 谁的人 | 项目 / 任务 | 结果 | 摘要 | 耗时 | 审批 / 授权 |");
         sb.AppendLine("|---|---|---|---|---|---|---|---|---|");
 
         foreach (var row in rows)
         {
+            // 逐条审批放行的写记审批号；按会话级授权执行的写记授权号
+            var authority = row.SessionWriteGrantId is { } grant
+                ? "授权 " + grant.ToString()[..8]
+                : row.ApprovalId is null ? "—" : row.ApprovalId.Value.ToString()[..8];
+
             sb.AppendLine($"| {row.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss} "
                 + $"| {row.ToolName} "
                 + $"| {row.CallerId ?? "—"} "
@@ -173,7 +180,7 @@ public sealed class ExportService(
                 + $"| {row.Outcome} "
                 + $"| {OneLine(row.ResultSummary)} "
                 + $"| {row.DurationMs} ms "
-                + $"| {(row.ApprovalId is null ? "—" : row.ApprovalId.Value.ToString()[..8])} |");
+                + $"| {authority} |");
         }
 
         sb.AppendLine();

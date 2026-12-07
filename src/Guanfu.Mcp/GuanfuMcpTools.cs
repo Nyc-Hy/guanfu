@@ -268,7 +268,8 @@ public sealed class GuanfuMcpTools(
         }
         catch (Exception ex)
         {
-            return new EventListToolResult(false, null, 0, 0, 0, false, ex.Message);
+            // 失败时 events 也给空数组：形状固定，调用方不用先判它是不是 null
+            return new EventListToolResult(false, [], 0, 0, 0, false, ex.Message);
         }
     }
 
@@ -695,7 +696,10 @@ public sealed class GuanfuMcpTools(
 
     [McpServerTool(Name = "guanfu_add_artifact")]
     [Description(
-        "登记开发产物。同一任务同标题重传会更新原产物，内容和元数据都相同时保留当前版本；遇到历史重名请按 artifactId 更新。" +
+        "登记开发产物。文档类的产物（Plan 计划 / DesignDoc 设计文档 / TestReport 测试报告 / Document 文档）" +
+        "是「一个标题一份」的：同一任务同标题重传会更新原产物（旧版留在历史里），内容和元数据都相同时保留当前版本。" +
+        "其它类型每一条都是独立的东西 —— SQL 脚本、脚本、发布记录、截图同标题也会新建一条，不会盖掉前一条；" +
+        "要改旧的那条用 guanfu_update_artifact。遇到历史重名也按 artifactId 更新。" +
         "**脚本类产物用 SqlScript（SQL 脚本）或 Script（其它脚本）** —— " +
         "它们会被归档，并可随迭代版本打包交付。" +
         "调用方与观复在同一台机器上时（单人形态），文本产物可以直接给 localPath（本地文件的绝对路径）：" +

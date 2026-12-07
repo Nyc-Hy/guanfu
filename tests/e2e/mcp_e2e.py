@@ -320,6 +320,20 @@ def main() -> int:
     expect([row["version"] for row in history] == [2, 1]
            and history[1]["content"] == artifact["content"], "重传后仍能读取上一版正文")
 
+    # 合并只对文档类成立：脚本每一条都是独立的东西，同名也各留各的。
+    # 单开一条任务：下面那条分页断言数的是 local_task 上的产物总数，别搅乱它。
+    script_task = rest_json(rest, "POST", f"/api/projects/{local_project}/tasks", {"title": "脚本产物"})["id"]
+    script_args = {"taskId": script_task, "title": "发布脚本", "type": "SqlScript", "content": "SELECT 1;"}
+    first_script = bare.call("guanfu_add_artifact", script_args)
+    second_script = bare.call("guanfu_add_artifact", dict(script_args, content="SELECT 2;"))
+    expect(first_script.get("id") and second_script.get("id") and first_script["id"] != second_script["id"]
+           and second_script.get("revision") == 1, "脚本类产物同标题也新建一条，不合成新版本")
+    first_history = rest_json(rest, "GET", f"/api/tasks/{script_task}/artifacts/{first_script['id']}/revisions")
+    second_history = rest_json(rest, "GET", f"/api/tasks/{script_task}/artifacts/{second_script['id']}/revisions")
+    expect([row["version"] for row in first_history] == [1] and first_history[0]["content"] == "SELECT 1;"
+           and [row["version"] for row in second_history] == [1] and second_history[0]["content"] == "SELECT 2;",
+           "两条同名脚本都还在，内容各自保留")
+
     updated = bare.call("guanfu_update_artifact", {"taskId": local_task, "artifactId": artifact["id"],
                                                   "title": "已更新的测试报告"})
     expect(updated.get("revision") == 3, "可按产物 ID 更新并递增版本")

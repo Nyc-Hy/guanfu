@@ -165,6 +165,7 @@ public static class UiText
         "task.details_changed" => "改标题或描述",
         "task.branch_bound" => "绑分支",
         "task.key_alias_registered" => "登记旧编号",
+        "task.key_alias_removed" => "删除旧编号",
         "task.schedule_pinned" => "调整排期",
         "task.handoff" => "交接",
         "review.round_opened" => "开评审",
@@ -203,7 +204,7 @@ public static class UiText
         "artifact.added" or "artifact.updated" => "wb-ev-cyan",
         "test.reported" => "wb-ev-green",
         "task.assigned" or "milestone.assigned" or "task.type_changed" or "task.details_changed"
-            or "task.schedule_pinned" or "task.key_alias_registered" => "wb-ev-amber",
+            or "task.schedule_pinned" or "task.key_alias_registered" or "task.key_alias_removed" => "wb-ev-amber",
         "review.round_opened" or "review.dimension_result" or "review.round_closed" or "review.round_reopened"
             or "review.findings_imported" or "review.finding_decided" or "review.spec_verdict"
             or "review.history_findings_imported" or "review.history_finding_decided"
