@@ -13,7 +13,14 @@
 
 ## 快速开始
 
-**下载发布包**（不需要装 .NET）：解开，双击 `bin/guanfu-server/guanfu-server.exe`（macOS / Linux 是 `./bin/guanfu-server/guanfu-server`）。启动后自动打开界面，第一次落到上手清单；关掉那个窗口就停。不想自动开界面时加 `--no-open`。
+**下载发布包**：解开，跑包里的启动脚本 —— macOS / Linux 是 `./deploy/start.sh`，Windows 双击 `deploy\start.cmd`。脚本自己认包形态，两种包同一条命令。启动后自动打开界面，第一次落到上手清单；关掉那个窗口就停。不想自动开界面时加 `--no-open`，换监听地址加 `--urls http://127.0.0.1:5180`。
+
+发布包有两种形态（包根目录的 `VERSION` 写着是哪种）：
+
+| 变体 | 体积 | 运行前提 |
+|---|---|---|
+| 自包含（默认） | 大（50M 量级） | **不需要装 .NET** |
+| lite（framework-dependent） | 小（15M 量级） | 本机要装 **.NET 8 运行时**（装「ASP.NET Core Runtime」就够：https://dotnet.microsoft.com/download/dotnet/8.0） |
 
 从源码运行需要 **.NET 8 SDK** 和 Git：
 
@@ -25,7 +32,7 @@ dotnet run --project src/Guanfu.Web --no-launch-profile -- --urls http://127.0.0
 
 上手清单四步：建一个项目 → 建一个迭代版本 → 建第一个活 → 把观复接进你的 agent。 [打开本机上手清单](http://127.0.0.1:5177/start)
 
-自己打发布包用 `./scripts/publish.sh`（按当前平台；也可以指定 `linux-x64`、`linux-arm64`、`osx-arm64`、`osx-x64`、`win-x64`），产物是 `dist/guanfu-<平台>-YYYYMMDD.tar.gz`。内网部署（nginx、systemd）见 [部署手册](docs/DEPLOYMENT.md)。
+自己打发布包用 `./scripts/publish.sh`（按当前平台；也可以指定 `linux-x64`、`linux-arm64`、`osx-arm64`、`osx-x64`、`win-x64`），产物是 `dist/guanfu-<平台>-YYYYMMDD.tar.gz`。要小体积的 lite 包（framework-dependent，运行时要本机有 .NET 8 运行时）加变体参数：`./scripts/publish.sh linux-x64 lite`，产物是 `dist/guanfu-<平台>-lite-YYYYMMDD.tar.gz`。内网部署（nginx、systemd）见 [部署手册](docs/DEPLOYMENT.md)。
 
 ## 接入开发 agent
 

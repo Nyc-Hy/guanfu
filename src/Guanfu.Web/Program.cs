@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Components.Server.Circuits;
@@ -17,13 +18,42 @@ using Guanfu.Web.Api;
 using Guanfu.Web.Components;
 using IpNetwork = Microsoft.AspNetCore.HttpOverrides.IPNetwork;
 
+// 控制台一律按 UTF-8 输出：Git Bash、旧版 Windows 控制台默认按本地代码页（中文 Windows 是 GBK）解码，
+// 启动横幅里的中文和人工凭证那行会变成乱码 —— 凭证乱码等于拿不到钥匙。
+// 句柄不可用（服务化、没有控制台）时保持默认，不因为这个把服务搞挂。
+try
+{
+    Console.OutputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+    if (!Console.IsInputRedirected)
+    {
+        Console.InputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+    }
+}
+catch (Exception)
+{
+    // 保持默认编码。
+}
+
 if (args is [PluginProcessHost.Switch, .. var command])
 {
     Environment.ExitCode = PluginProcessHost.Run(command);
     return;
 }
 
-var builder = WebApplication.CreateBuilder(args);
+// ContentRoot 默认按**启动时的工作目录**解析 —— 从别的目录起发布包（双击、脚本里先 cd 到别处、
+// systemd 的 WorkingDirectory）时 wwwroot 就找不到了，页面样式 404、界面一片素颜。
+// 发布包里 wwwroot 就在可执行文件旁边，所以那种形态下改认 AppContext.BaseDirectory。
+// 开发时（dotnet run / dotnet Web.dll）输出目录里没有 wwwroot，保持默认行为不动 ——
+// 静态资源在开发环境走 static web assets 清单，与 ContentRoot 无关。
+var contentRoot = Directory.Exists(Path.Combine(AppContext.BaseDirectory, "wwwroot"))
+    ? AppContext.BaseDirectory
+    : null;
+
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    Args = args,
+    ContentRootPath = contentRoot
+});
 
 // 没人指定监听地址（--urls / ASPNETCORE_URLS / Kestrel:Endpoints 都没配）时默认只听本机：
 // 观复是给人装在自己电脑上用的，双击 guanfu-server 就该在文档写的那个地址上起来。

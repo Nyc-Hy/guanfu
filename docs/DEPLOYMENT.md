@@ -39,22 +39,56 @@
 ### 2.1 拿发布包
 
 ```bash
-./scripts/publish.sh linux-x64        # 在有源码的机器上打
+./scripts/publish.sh linux-x64        # 在有源码的机器上打（自包含）
 # 产物：dist/guanfu-linux-x64-<日期>.tar.gz
+
+./scripts/publish.sh linux-x64 lite   # lite 变体：framework-dependent，体积小
+# 产物：dist/guanfu-linux-x64-lite-<日期>.tar.gz
 ```
 
-包里是一个自包含的服务端（**不需要装 .NET**；命令行 `guanfu` 与 stdio 桥接已于 2026-11-29 移除）：
+包里是一个服务端（命令行 `guanfu` 与 stdio 桥接已于 2026-11-29 移除）：
 
 ```
-bin/guanfu-server/   服务端（界面 + REST + /mcp）：guanfu-server（Windows 是 guanfu-server.exe）
-deploy/              systemd 单元 / nginx 配置 / 环境变量示例
+bin/guanfu-server/   服务端（界面 + REST + /mcp）
+deploy/              启动脚本 / systemd 单元 / nginx 配置 / 环境变量示例
 README.md            交付说明
-VERSION
+VERSION              写了这一包是哪种形态
 ```
 
-直接运行 `./bin/guanfu-server/guanfu-server` 就起服务：没配监听地址（`--urls`、`ASPNETCORE_URLS`、
-`Kestrel:Endpoints`）时听 `http://127.0.0.1:5177`。有桌面时启动后会自动打开浏览器
-（加 `--no-open` 不开；Linux 上没有 `DISPLAY` / `WAYLAND_DISPLAY` 时不会去开）。服务器上常驻用下一节的 systemd。
+**两种形态**（看包根目录的 `VERSION`）：
+
+| 形态 | 体积 | 运行前提 |
+|---|---|---|
+| 自包含（默认） | 大（50M 量级） | **不需要装 .NET** |
+| lite（framework-dependent） | 小（15M 量级） | 目标机器要装 **.NET 8 运行时**（装「ASP.NET Core Runtime」就够：https://dotnet.microsoft.com/download/dotnet/8.0） |
+
+起服务用包里的启动脚本 —— 它自己认包形态，两种包同一条命令：
+
+```bash
+./deploy/start.sh                 # macOS / Linux
+```
+
+Windows 上跑 `deploy\start.cmd`（双击也行）。
+
+脚本把参数原样透传给服务端：没配监听地址（`--urls`、`ASPNETCORE_URLS`、
+`Kestrel:Endpoints`）时听 `http://127.0.0.1:5177`；有桌面时启动后会自动打开浏览器
+（加 `--no-open` 不开；Linux 上没有 `DISPLAY` / `WAYLAND_DISPLAY` 时不会去开）。
+服务器上常驻用下一节的 systemd。
+
+**换端口的三种给法**（优先级从高到低）：命令行 `--urls http://127.0.0.1:5180`、
+环境变量 `ASPNETCORE_URLS`、配置文件 `Kestrel:Endpoints`。
+用 `dotnet run` 起时必须写成 `dotnet run -- --urls …` —— 不加 `--`，参数会被 `dotnet run` 吃掉，
+服务照旧落在 5177（这多半就是「`--urls` 不生效」的来源）。
+
+**不需要先 `cd` 到可执行文件目录**：观复按可执行文件所在目录解析 `wwwroot`，
+从别的目录起（双击、脚本里先 `cd` 到别处、systemd 的 `WorkingDirectory`）页面样式一样正常。
+
+**停**：`deploy/stop.sh`（macOS / Linux，`--port` 换端口）与 `deploy/stop.cmd`（Windows）
+按监听端口找到进程，连整棵进程树一起收 —— `dotnet run` 会再起一个子进程跑真正的服务端，
+关掉外层时子进程有时不跟着退，端口一直被占着就靠它兜底。
+
+不想用脚本也行：自包含包直接跑 `./bin/guanfu-server/guanfu-server`，
+lite 包跑 `dotnet bin/guanfu-server/Guanfu.Web.dll`。
 
 ### 2.2 放上去
 
@@ -88,6 +122,11 @@ journalctl -u guanfu -f
 GUANFU_HOME=/var/lib/guanfu
 Guanfu__AllowedHosts=guanfu.corp.internal          # 反代用的域名
 ```
+
+> **lite 包要改 `ExecStart`**：随包发的单元指向的是自包含包的可执行文件
+> （`/opt/guanfu/bin/guanfu-server/guanfu-server`）。装的是 lite 包时改成
+> `ExecStart=/usr/bin/dotnet /opt/guanfu/bin/guanfu-server/Guanfu.Web.dll`
+> （`dotnet` 的路径按本机实际位置改），并且这台机器上要装 .NET 8 运行时。
 
 > **人工凭证**（owner 的钥匙）在启动横幅里打印（`journalctl -u guanfu` 里能看到），落在 `/var/lib/guanfu/.human-token`。
 > 丢了就 `sudo cat /var/lib/guanfu/.human-token`（同一个，重启不变）。
@@ -222,6 +261,10 @@ journalctl -u guanfu -f
 
 | 现象 | 多半是 | 怎么办 |
 |---|---|---|
+| 装的是 lite 包，服务起不来（报找不到 .NET 运行时） | 这台机器没装 .NET 8 运行时 | 装「ASP.NET Core Runtime」（https://dotnet.microsoft.com/download/dotnet/8.0），或换自包含包 |
+| 启动报「地址已在使用」 | 上一次的服务没退干净（`dotnet run` 留下的子进程最常见） | `deploy/stop.sh`（Windows `deploy\stop.cmd`）按端口收；`dotnet run` 起的服务别只关窗口 |
+| 传了 `--urls` 还是落在 5177 | 用 `dotnet run` 起时没加 `--` | 写成 `dotnet run -- --urls http://127.0.0.1:5180`，或改用 `ASPNETCORE_URLS` |
+| 终端里中文是乱码（Git Bash / 旧版 Windows 控制台） | 旧版本按本地代码页输出 | 升级到本版本：控制台输出已固定为 UTF-8 |
 | 打开页面提示要人工凭证 | 远程访问 | 走反代；本机直接开就自动认 |
 | 反代后 400 / 打不开 | Host 头不在 `AllowedHosts` | 加上域名（可带端口） |
 | agent 连不上 `/mcp` | 服务地址、反代或凭证配置有误 | 查 nginx 配置与 `X-Guanfu-Token` |

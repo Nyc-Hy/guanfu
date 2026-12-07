@@ -12,15 +12,33 @@ MCP 工具把这些原语喂给 agent，审计与审批是让人敢信这个看�
 
 ## 一、装
 
-包解开只有一个自包含的服务端，**不需要装 .NET**：
+包解开是一个服务端（界面 + REST + `/mcp`）：
 
 ```
-bin/guanfu-server/   服务端（界面 + REST + /mcp）
-deploy/              systemd 单元 / 反向代理 / 环境变量示例
+bin/guanfu-server/   服务端
+deploy/              启动脚本 / systemd 单元 / 反向代理 / 环境变量示例
 ```
 
-**装在自己电脑上用**（单人形态）：不用装，解开后直接跑 `bin/guanfu-server`，
-Windows 上双击 `bin\guanfu-server\guanfu-server.exe` 就行。数据默认放在 `~/.guanfu`。
+服务端有两种打包形态 —— **看包根目录的 `VERSION` 写着哪种**：
+
+| 形态 | 体积 | 运行前提 |
+|---|---|---|
+| 自包含（默认） | 大（50M 量级） | **不需要装 .NET** |
+| lite（framework-dependent） | 小（15M 量级） | 本机要装 **.NET 8 运行时**（装「ASP.NET Core Runtime」就够：https://dotnet.microsoft.com/download/dotnet/8.0） |
+
+**装在自己电脑上用**（单人形态）：不用装，解开后跑包里的启动脚本 ——
+
+```bash
+./deploy/start.sh          # macOS / Linux
+```
+
+Windows 上双击 `deploy\start.cmd`（或在终端里跑它）。启动脚本自己认包形态：
+自包含包直接跑可执行文件，lite 包用 `dotnet` 跑，**两种包同一条命令**。
+数据默认放在 `~/.guanfu`。
+
+也可以不用脚本，直接跑 `bin/guanfu-server/guanfu-server`
+（Windows 是 `bin\guanfu-server\guanfu-server.exe`）；lite 包则跑
+`dotnet bin/guanfu-server/Guanfu.Web.dll`。
 
 **放到服务器上给内网用**：
 
@@ -39,8 +57,39 @@ sudo chown -R guanfu:guanfu /var/lib/guanfu
 
 ```bash
 cd /opt/guanfu
-./bin/guanfu-server/guanfu-server
+./deploy/start.sh
 ```
+
+Windows：`deploy\start.cmd`。启动脚本把参数原样透传给服务端，
+`--no-open` 不自动开浏览器，`--urls <地址>` 换监听地址；Ctrl+C 就停（脚本不后台化）。
+人工凭证由服务端的启动横幅打印 —— 脚本不碰它。
+
+**换端口**（三种给法都行，优先级从高到低）：
+
+| 怎么给 | 写法 |
+|---|---|
+| 命令行参数 | `./deploy/start.sh --urls http://127.0.0.1:5180`；直接跑可执行文件 / dll 时同样有效 |
+| 环境变量 | `ASPNETCORE_URLS=http://127.0.0.1:5180 ./deploy/start.sh` |
+| 配置文件 | `Kestrel:Endpoints`（内网反代、systemd 模板走这条） |
+
+都不给时只监听本机 `http://127.0.0.1:5177`。
+
+> 用 `dotnet run` 起的话要写成 `dotnet run -- --urls http://127.0.0.1:5180` ——
+> 不加 `--`，参数会被 `dotnet run` 自己吃掉，服务就还落在默认端口上。
+
+**不需要先 `cd` 到可执行文件目录**：观复按可执行文件所在目录找 `wwwroot`，
+从别的目录起（双击、脚本里先 `cd` 到别处、systemd 的 `WorkingDirectory`）页面样式一样正常。
+
+**停**：关掉终端窗口或 Ctrl+C 就停。停不干净时按端口收 ——
+`dotnet run` 会再起一个子进程跑真正的服务端，关掉外层时子进程有时不跟着退，端口一直被占着：
+
+```bash
+./deploy/stop.sh                # macOS / Linux，默认端口 5177
+./deploy/stop.sh --port 5180    # 换过端口的话
+```
+
+Windows：`deploy\stop.cmd`（或 `deploy\stop.cmd 5180`）——
+按监听端口找到进程后连整棵进程树一起收（`taskkill /T /F`）。
 
 没人指定监听地址时只监听本机 `http://127.0.0.1:5177`（要换地址用 `--urls` 或
 `ASPNETCORE_URLS`）。启动后终端会打印：
@@ -76,6 +125,11 @@ sudo systemctl enable --now guanfu
 journalctl -u guanfu -f
 ```
 
+> 单元里的 `ExecStart` 指向的是**自包含包**的可执行文件
+> （`/opt/guanfu/bin/guanfu-server/guanfu-server`）。装的是 **lite 包**时改成
+> `ExecStart=/usr/bin/dotnet /opt/guanfu/bin/guanfu-server/Guanfu.Web.dll`
+> （`dotnet` 的路径按本机实际位置改）。
+
 ### 给内网用
 
 观复默认监听本机。内网反代终结 TLS，转发 Blazor 的 WebSocket 和 MCP 的 Streamable HTTP：
@@ -105,7 +159,24 @@ sudo nginx -t && sudo systemctl reload nginx
 （绑到成员名下的），客户端在请求头 `X-Guanfu-Token` 里带上它。
 发过凭证之后，不带凭证的调用一律拒绝 —— 吊销干净了才回到单人形态。
 
-## 四、备份
+## 四、项目插件放在哪
+
+项目插件是**装在项目仓库里**的，不是装在观复这边。约定的位置是：
+
+```
+<项目仓库>/.guanfu/plugins/<插件标识>/manifest.json
+```
+
+例如插件标识是 `release-check`，清单就放在
+`<项目仓库>/.guanfu/plugins/release-check/manifest.json`。
+
+**这只是约定**：观复不会自动扫描这个目录，也不会替你填路径 ——
+在「项目 → 设置 → 插件」里填清单路径（仓库内的相对路径，或独立插件的绝对路径），
+预览、确认、启用。放在别处也能用。
+
+清单格式与调用协议见观复仓库里的 `docs/PROJECT_PLUGINS.md`。
+
+## 五、备份
 
 三样东西要留：
 
@@ -117,7 +188,7 @@ sudo nginx -t && sudo systemctl reload nginx
 
 观复自己也会定时备份数据库（写在数据目录的 `backups/`）。
 
-## 五、升级
+## 六、升级
 
 ```bash
 # 1. 备份：界面「工作区」页导出（或 curl 调导出接口，请求头带上人工凭证）
@@ -138,11 +209,13 @@ journalctl -u guanfu -f
 
 库结构的升级是**自动**的：观复启动时按模型补齐缺的表与列，不用手动跑迁移。
 
-## 六、出问题
+## 七、出问题
 
 | 现象 | 大概率是 |
 |---|---|
 | 打开页面要登录 | 这个观复建过成员（团队形态）；单人形态在运行它的那台电脑上打开就不用登录 |
+| 启动脚本说「需要 .NET 8 运行时」 | 装的是 lite 包：本机没装 .NET 8 运行时（https://dotnet.microsoft.com/download/dotnet/8.0），或者改用自包含包 |
+| 启动脚本报「找不到 bin/guanfu-server」 | 脚本不在解开后的发布包里跑 —— 到包根目录再跑 `deploy/start.sh` |
 | 打包 / 导出 / 审批提示要人工凭证 | 粘贴启动横幅里的那把人工凭证（数据目录的 `.human-token` 也是它） |
 | 反代后打不开 / Host 被拒 | `Guanfu__AllowedHosts` 少了这个域名 |
 | agent 连不上 `/mcp`，报「要凭证」 | 建过成员或发过凭证：在配置里带上凭证；内网部署还要检查反代的 HTTP 转发 |
