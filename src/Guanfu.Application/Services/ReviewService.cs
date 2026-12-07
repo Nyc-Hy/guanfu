@@ -100,14 +100,21 @@ public interface IReviewService : IReviewGate
         int? round = null,
         CancellationToken cancellationToken = default);
 
+    /// <summary>登记发现项。</summary>
+    /// <param name="historical">
+    /// 仅用于把历史评审结论补登到已结项任务：为真时允许任务已经结束（Done / Cancelled），
+    /// 且只留痕 —— 不重开已闭轮、不改本轮结论。任务仍须开过一轮。
+    /// </param>
     Task<ReviewRoundDto> ImportFindingsAsync(
         Guid taskId, int round, IReadOnlyList<ReviewFindingInput> findings, string? actor = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default, bool historical = false);
 
+    /// <summary>逐项裁决发现项。</summary>
+    /// <param name="historical">同 <see cref="ImportFindingsAsync"/>：历史补登模式，只留痕不改结论。</param>
     Task<ReviewRoundDto> DecideFindingAsync(
         Guid taskId, int round, string key, string status, string reason, string? commitHash = null,
         string? actor = null, TaskEventSource source = TaskEventSource.Agent,
-        CancellationToken cancellationToken = default, int? expectedDecisionCount = null);
+        CancellationToken cancellationToken = default, int? expectedDecisionCount = null, bool historical = false);
 
     Task<IReadOnlyList<PendingReviewFindings>> ListPendingFindingsAsync(
         Guid milestoneId, int offset = 0, int limit = 20, CancellationToken cancellationToken = default);

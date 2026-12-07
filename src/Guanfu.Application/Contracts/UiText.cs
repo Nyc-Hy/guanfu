@@ -172,6 +172,8 @@ public static class UiText
         "review.round_reopened" => "评审重开",
         "review.findings_imported" => "导入发现项",
         "review.finding_decided" => "裁决发现项",
+        "review.history_findings_imported" => "补登历史发现项",
+        "review.history_finding_decided" => "裁决历史发现项",
         "review.spec_verdict" => "判定完成定义",
         "review.dimension_claimed" => "认领评审维度",
         "review.spec_claimed" => "认领完成定义",

@@ -199,15 +199,17 @@ public sealed class ReviewMcpTools(IReviewService reviews, IAgentSessionAccessor
 
     [McpServerTool(Name = "guanfu_import_review_findings")]
     [Description("把外部报告的发现项批量登记到当前评审轮次。按编号去重，重复导入保留已有裁决。"
-        + "status 可省略或使用项目配置的非终态。等级、状态见项目配置或本轮 findingLedger.taxonomy。")]
+        + "status 可省略或使用项目配置的非终态。等级、状态见项目配置或本轮 findingLedger.taxonomy。"
+        + "historical=true 仅用于把历史评审结论补登到已结项任务：允许对已结束（Done/Cancelled）的任务登记发现项，"
+        + "只留痕、不重开已闭轮、不改本轮结论；任务必须已经开过一轮。")]
     public async Task<ReviewToolResult> ImportReviewFindingsAsync(
         Guid taskId, int round, IReadOnlyList<ReviewFindingInput> findings, string? actor = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, bool historical = false)
     {
         try
         {
             var result = await reviews.ImportFindingsAsync(taskId, round, findings,
-                actor ?? sessionAccessor?.CurrentAgentId, cancellationToken);
+                actor ?? sessionAccessor?.CurrentAgentId, cancellationToken, historical);
             return new ReviewToolResult { Ok = true, Round = result };
         }
         catch (Exception ex) when (ex is GuanfuException or InvalidOperationException)
@@ -218,16 +220,19 @@ public sealed class ReviewMcpTools(IReviewService reviews, IAgentSessionAccessor
 
     [McpServerTool(Name = "guanfu_decide_review_finding")]
     [Description("逐项裁决、记录修复或复核。status 使用本轮配置的状态键，reason 必填。"
-        + "commitHash 可登记外部提交。建议带 expectedDecisionCount 防止覆盖别人刚做的裁决。")]
+        + "commitHash 可登记外部提交。建议带 expectedDecisionCount 防止覆盖别人刚做的裁决。"
+        + "historical=true 仅用于把历史评审结论补登到已结项任务：允许对已结束（Done/Cancelled）的任务裁决，"
+        + "只留痕、不重开已闭轮、不改本轮结论。")]
     public async Task<ReviewToolResult> DecideReviewFindingAsync(
         Guid taskId, int round, string key, string status, string reason, string? commitHash = null,
-        string? actor = null, int? expectedDecisionCount = null, CancellationToken cancellationToken = default)
+        string? actor = null, int? expectedDecisionCount = null, CancellationToken cancellationToken = default,
+        bool historical = false)
     {
         try
         {
             var result = await reviews.DecideFindingAsync(taskId, round, key, status, reason, commitHash,
                 actor ?? sessionAccessor?.CurrentAgentId, cancellationToken: cancellationToken,
-                expectedDecisionCount: expectedDecisionCount);
+                expectedDecisionCount: expectedDecisionCount, historical: historical);
             return new ReviewToolResult { Ok = true, Round = result };
         }
         catch (Exception ex) when (ex is GuanfuException or InvalidOperationException)

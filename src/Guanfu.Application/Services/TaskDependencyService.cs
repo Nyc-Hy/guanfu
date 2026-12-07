@@ -376,6 +376,18 @@ public static class TaskEventTypes
     public const string ReviewFindingsImported = "review.findings_imported";
     public const string ReviewFindingDecided = "review.finding_decided";
 
+    /// <summary>
+    /// 把历史评审结论补登到已结项任务（发现项导入）。
+    ///
+    /// 跟 <see cref="ReviewFindingsImported"/> 分开记：账本要分得清
+    /// 「这轮活没干完的发现项」与「结项之后补登的历史项」，
+    /// 后者不动已闭轮的结论。
+    /// </summary>
+    public const string ReviewHistoryFindingsImported = "review.history_findings_imported";
+
+    /// <summary>补登到已结项任务的历史发现项裁决。</summary>
+    public const string ReviewHistoryFindingDecided = "review.history_finding_decided";
+
     /// <summary>项目规约（DoD）某一条的判定结果。</summary>
     public const string SpecVerdictResult = "review.spec_verdict";
 
@@ -399,4 +411,7 @@ public static class TaskEventTypes
 
     /// <summary>打了一个交付包（这个迭代版本要发出去的东西）。</summary>
     public const string DeliveryPacked = "delivery.packed";
+
+    /// <summary>给任务登记了一个旧编号别名（迁移 / 重排之后旧号仍能查到它）。</summary>
+    public const string KeyAliasRegistered = "task.key_alias_registered";
 }

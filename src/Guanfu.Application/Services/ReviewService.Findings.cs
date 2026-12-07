@@ -10,10 +10,11 @@ public sealed partial class ReviewService
 
     public async Task<ReviewRoundDto> ImportFindingsAsync(
         Guid taskId, int round, IReadOnlyList<ReviewFindingInput> findings, string? actor = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, bool historical = false)
     {
         await using var transaction = await db.BeginWriteTransactionAsync(cancellationToken);
-        var current = await StageFindingsAsync(taskId, round, findings, actor, TaskEventSource.Agent, cancellationToken);
+        var current = await StageFindingsAsync(taskId, round, findings, actor, TaskEventSource.Agent, cancellationToken,
+            historical);
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return ToDto(current);
@@ -22,7 +23,7 @@ public sealed partial class ReviewService
     // 调用方持有写事务，使插件报告、发现项与执行记录可以一起提交。
     internal async Task<ReviewRound> StageFindingsAsync(
         Guid taskId, int round, IReadOnlyList<ReviewFindingInput> findings, string? actor, TaskEventSource source,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool historical = false)
     {
         if (findings is not { Count: >= 1 and <= MaxFindings } ||
             findings.Any(f => f is null || string.IsNullOrWhiteSpace(f.Key) || f.Key.Length > 100))
@@ -30,7 +31,7 @@ public sealed partial class ReviewService
             throw new GuanfuException($"每次请提供 1 至 {MaxFindings} 条发现项，每条都要有编号（最多 100 字符）。");
         }
 
-        var current = await GetFindingRoundAsync(taskId, round, cancellationToken);
+        var current = await GetFindingRoundAsync(taskId, round, cancellationToken, historical);
         var ledger = ReadFindingLedger(current);
         if (ledger is null)
         {
@@ -78,16 +79,24 @@ public sealed partial class ReviewService
 
         var who = FindingActor(actor, source == TaskEventSource.Human ? "human" : "agent");
         WriteFindingLedger(current, ledger with { Items = items });
-        UpdateRoundConclusion(current, who, source);
-        AddFindingEvent(current, who, source, TaskEventTypes.ReviewFindingsImported,
-            $"登记 {added.Count} 条发现项", new { round, keys = added });
+
+        // 历史补登只留痕：不重开已闭轮、不改本轮结论（结项任务的评审历史不能被改写）。
+        if (!historical)
+        {
+            UpdateRoundConclusion(current, who, source);
+        }
+
+        AddFindingEvent(current, who, source,
+            historical ? TaskEventTypes.ReviewHistoryFindingsImported : TaskEventTypes.ReviewFindingsImported,
+            historical ? $"补登 {added.Count} 条历史发现项" : $"登记 {added.Count} 条发现项",
+            new { round, keys = added });
         return current;
     }
 
     public async Task<ReviewRoundDto> DecideFindingAsync(
         Guid taskId, int round, string key, string status, string reason, string? commitHash = null,
         string? actor = null, TaskEventSource source = TaskEventSource.Agent,
-        CancellationToken cancellationToken = default, int? expectedDecisionCount = null)
+        CancellationToken cancellationToken = default, int? expectedDecisionCount = null, bool historical = false)
     {
         if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(reason) ||
             reason.Length > 2_000 || commitHash?.Length > 200)
@@ -96,7 +105,7 @@ public sealed partial class ReviewService
         }
 
         await using var transaction = await db.BeginWriteTransactionAsync(cancellationToken);
-        var current = await GetFindingRoundAsync(taskId, round, cancellationToken);
+        var current = await GetFindingRoundAsync(taskId, round, cancellationToken, historical);
         var ledger = ReadFindingLedger(current) ?? throw new GuanfuException("本轮还没有导入发现项。");
         var items = ledger.Items.ToList();
         var index = items.FindIndex(i => string.Equals(i.Finding.Key, key.Trim(), StringComparison.OrdinalIgnoreCase));
@@ -123,10 +132,19 @@ public sealed partial class ReviewService
 
         items[index] = item with { Status = status, Decisions = [.. item.Decisions, decision] };
         WriteFindingLedger(current, ledger with { Items = items });
-        AddFindingEvent(current, who, source, TaskEventTypes.ReviewFindingDecided,
-            $"裁决发现项「{item.Finding.Key}」为「{option.Label}」",
+        AddFindingEvent(current, who, source,
+            historical ? TaskEventTypes.ReviewHistoryFindingDecided : TaskEventTypes.ReviewFindingDecided,
+            historical
+                ? $"补登历史发现项「{item.Finding.Key}」为「{option.Label}」"
+                : $"裁决发现项「{item.Finding.Key}」为「{option.Label}」",
             new { round, key = item.Finding.Key, decision });
-        UpdateRoundConclusion(current, who, source);
+
+        // 历史补登只留痕：不重开已闭轮、不改本轮结论。
+        if (!historical)
+        {
+            UpdateRoundConclusion(current, who, source);
+        }
+
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return ToDto(current);
@@ -191,12 +209,42 @@ public sealed partial class ReviewService
         }).Where(row => row.Ledger.Items.Count > 0).ToList();
     }
 
-    private async Task<ReviewRound> GetFindingRoundAsync(Guid taskId, int round, CancellationToken ct)
+    /// <summary>
+    /// 取当前轮（可带发现项操作）。
+    ///
+    /// <paramref name="historical"/> 为真时放宽两处：
+    /// 一是允许任务已经结束（Done / Cancelled）——历史结论要能补登到已结项任务；
+    /// 二是没开过轮时给出「先开一轮」的明确说法，而不是含糊的「未找到」。
+    /// 轮次校验（必须是当前轮）不变。
+    /// </summary>
+    private async Task<ReviewRound> GetFindingRoundAsync(Guid taskId, int round, CancellationToken ct, bool historical = false)
     {
-        var current = await LoadRoundAsync(taskId, null, ct) ?? throw new NotFoundException("评审轮次", taskId);
+        var current = await LoadRoundAsync(taskId, null, ct);
+        if (current is null)
+        {
+            throw historical
+                ? new GuanfuException("这个任务还没有评审轮次：请先开一轮（guanfu_start_review）再补登历史发现项。")
+                : new NotFoundException("评审轮次", taskId);
+        }
+
         if (current.Round != round)
         {
             throw new GuanfuException("请在当前评审轮次更新发现项。");
+        }
+
+        if (historical)
+        {
+            // 历史通道只给已结项的任务用：进行中的任务走普通导入（会正常更新本轮结论），
+            // 否则「跳过结论更新」会把活没干完的发现项藏起来。
+            var ended = await db.Tasks.AsNoTracking().AnyAsync(
+                t => t.Id == taskId && (t.Status == TaskStatus.Done || t.Status == TaskStatus.Cancelled), ct);
+            if (!ended)
+            {
+                throw new GuanfuException(
+                    "historical 只用于已结项的任务：当前任务还在进行，请用普通导入（会正常更新本轮结论）。");
+            }
+
+            return current;
         }
 
         var active = await db.Tasks.AsNoTracking().AnyAsync(

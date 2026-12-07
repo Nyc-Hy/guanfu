@@ -491,4 +491,81 @@ public class ReviewGateTests
         Assert.Contains("\"round\":1", closed.Payload);
         Assert.Equal(1, round.Round);
     }
+
+    // ---- 历史数据迁移通道：已结项任务补登历史评审结论 ----
+
+    [Fact]
+    public async Task 已结项任务普通导入仍被拒但历史通道能补登且不重开已闭轮()
+    {
+        var (host, _, taskId) = await SetupAsync();
+        using var scope = host;
+        await MoveToReviewAsync(host, taskId);
+        var round = await host.Reviews.StartAsync(taskId);
+        await PassAllAsync(host, taskId);
+
+        var closed = (await host.Reviews.GetCurrentAsync(taskId))!;
+        Assert.NotNull(closed.FinishedAt);
+        await host.Tasks.ChangeStatusAsync(taskId, TaskStatus.Done);
+
+        var findings = new[]
+        {
+            new ReviewFindingInput("H-1", "high", "历史问题一", "结项前就发现了"),
+            new ReviewFindingInput("H-2", "medium", "历史问题二", "结项前就发现了")
+        };
+
+        // 普通通道对已结束的任务仍然关门 —— 放开的只有显式声明的历史通道
+        var ex = await Assert.ThrowsAsync<GuanfuException>(() =>
+            host.Reviews.ImportFindingsAsync(taskId, round.Round, findings));
+        Assert.Contains("已经结束", ex.Message);
+
+        // 历史通道放行，但只留痕：不重开已闭轮、不改本轮结论
+        var imported = await host.Reviews.ImportFindingsAsync(taskId, round.Round, findings, historical: true);
+        Assert.Equal(2, imported.FindingLedger!.Items.Count);
+        Assert.Equal(closed.FinishedAt, imported.FinishedAt);
+        Assert.Equal("Passed", imported.Verdict);
+
+        // 逐项裁决也能补登，裁决历史追加
+        var decided = await host.Reviews.DecideFindingAsync(
+            taskId, round.Round, "H-1", "verified", "历史结论已复核", historical: true);
+        Assert.Equal(closed.FinishedAt, decided.FinishedAt);
+        var item = Assert.Single(decided.FindingLedger!.Items, i => i.Finding.Key == "H-1");
+        Assert.Equal("verified", item.Status);
+        Assert.Equal("历史结论已复核", Assert.Single(item.Decisions).Reason);
+
+        // 重导按编号去重（大小写不敏感），旧裁决保留
+        var again = await host.Reviews.ImportFindingsAsync(taskId, round.Round, new[]
+        {
+            new ReviewFindingInput("h-1", "high", "历史问题一", "换个大小写重导"),
+            new ReviewFindingInput("H-2", "medium", "历史问题二", "原样重导")
+        }, historical: true);
+        Assert.Equal(2, again.FindingLedger!.Items.Count);
+        Assert.Equal("历史结论已复核",
+            Assert.Single(again.FindingLedger!.Items.Single(i => i.Finding.Key == "H-1").Decisions).Reason);
+
+        // 事件：走历史专用类型，且带结构化载荷
+        var events = await host.Tasks.ListEventsAsync(taskId, 100);
+        Assert.DoesNotContain(events, e => e.EventType == TaskEventTypes.ReviewRoundReopened);
+        Assert.DoesNotContain(events, e => e.EventType == TaskEventTypes.ReviewFindingsImported);
+        Assert.DoesNotContain(events, e => e.EventType == TaskEventTypes.ReviewFindingDecided);
+
+        var importedEvent = Assert.Single(events, e => e.EventType == TaskEventTypes.ReviewHistoryFindingsImported);
+        Assert.Contains("\"round\":1", importedEvent.Payload);
+        Assert.Contains("H-1", importedEvent.Payload);
+
+        var decidedEvent = Assert.Single(events, e => e.EventType == TaskEventTypes.ReviewHistoryFindingDecided);
+        Assert.Contains("\"key\":\"H-1\"", decidedEvent.Payload);
+        Assert.Contains("verified", decidedEvent.Payload);
+    }
+
+    [Fact]
+    public async Task 任务没开过轮时历史补登要让调用方先开一轮()
+    {
+        var (host, _, taskId) = await SetupAsync();
+        using var scope = host;
+
+        var ex = await Assert.ThrowsAsync<GuanfuException>(() =>
+            host.Reviews.ImportFindingsAsync(taskId, 1,
+                new[] { new ReviewFindingInput("H-1", "high", "历史问题", "补登") }, historical: true));
+        Assert.Contains("先开一轮", ex.Message);
+    }
 }
