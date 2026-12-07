@@ -83,7 +83,8 @@ public enum DocFormat
     PlainText = 4,
     UnifiedDiff = 5,
     Json = 6,
-    Html = 7
+    Html = 7,
+    Spreadsheet = 8
 }
 
 /// <summary>修订（补丁）类型。</summary>

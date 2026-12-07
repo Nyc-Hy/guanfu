@@ -62,6 +62,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton<IDocumentParser, DiffDocumentParser>();
         services.AddSingleton<IDocumentParser, JsonDocumentParser>();
         services.AddSingleton<IDocumentParser, HtmlDocumentParser>();
+        services.AddSingleton<IDocumentParser, XlsxDocumentParser>();
         services.AddSingleton<IDocumentParser, PlainTextDocumentParser>();
         services.AddSingleton<IDocumentParserRegistry, DocumentParserRegistry>();
 

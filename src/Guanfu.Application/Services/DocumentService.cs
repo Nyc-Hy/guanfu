@@ -187,8 +187,8 @@ public sealed class DocumentService(
     /// 以前什么都能传 —— 上传是外部输入口，agent 传什么都照收，
     /// 白名单一收紧，存一堆没人能解析的东西就进不来了。
     ///
-    /// 覆盖两类：能解析的文档（md/docx/pdf/txt/diff/patch/json/html/csv）
-    /// 与需要留档但没法解析的二进制（图片、压缩包）。
+    /// 覆盖两类：能解析的文档（md/docx/pdf/xlsx/txt/diff/patch/json/html/csv）
+    /// 与需要留档但没法解析的二进制（图片、压缩包、旧版 .xls）。
     /// </summary>
     private static readonly HashSet<string> AllowedExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -196,6 +196,8 @@ public sealed class DocumentService(
         ".md", ".markdown", ".mdown", ".mkd",
         ".docx",
         ".pdf",
+        // 表格：.xlsx 能解析成结构化表格；旧版 .xls 只留档（解析结果里会说清为什么没内容）
+        ".xlsx", ".xls",
         ".txt", ".log", ".text",
         ".diff", ".patch",
         ".json",
@@ -1013,6 +1015,7 @@ public sealed class DocumentService(
     {
         ".md" or ".markdown" or ".mdown" or ".mkd" => DocFormat.Markdown,
         ".docx" => DocFormat.Docx,
+        ".xlsx" or ".xls" => DocFormat.Spreadsheet,
         ".pdf" => DocFormat.Pdf,
         ".diff" or ".patch" => DocFormat.UnifiedDiff,
         ".json" => DocFormat.Json,
@@ -1025,6 +1028,8 @@ public sealed class DocumentService(
     {
         ".md" or ".markdown" => "text/markdown",
         ".docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ".xls" => "application/vnd.ms-excel",
         ".pdf" => "application/pdf",
         ".json" => "application/json",
         ".html" or ".htm" => "text/html",

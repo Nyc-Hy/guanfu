@@ -328,6 +328,8 @@ public class TaskPlanningTests
     [InlineData("接口文档.docx", true)]
     [InlineData("截图.png", true)]
     [InlineData("数据.csv", true)]
+    [InlineData("导入模板.xlsx", true)]
+    [InlineData("旧台账.xls", true)]
     [InlineData("变更脚本.sql", true)]
     [InlineData("脚本.sh", true)]
     [InlineData("evil.exe", false)]
