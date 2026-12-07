@@ -45,8 +45,23 @@ internal static partial class PluginManifestReader
             }
 
             var start = bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? 3 : 0;
-            var manifest = JsonSerializer.Deserialize<PluginManifest>(bytes.AsSpan(start), GuanfuJson.Options)
-                           ?? throw new GuanfuException("插件清单为空。");
+            PluginManifest? manifest;
+            try
+            {
+                manifest = JsonSerializer.Deserialize<PluginManifest>(bytes.AsSpan(start), GuanfuJson.Options);
+            }
+            catch (JsonException ex)
+            {
+                // 字段名写错（大小写、拼写）是接入方最常踩的坑，报错要把「哪一行哪个位置」带出来。
+                throw new GuanfuException(
+                    $"插件清单不是合法的 JSON（{ex.Message}）。字段名拼错或缺失时，对应字段会被当成没填 —— 校验报错会点名到那个字段。", ex);
+            }
+
+            if (manifest is null)
+            {
+                throw new GuanfuException("插件清单为空。");
+            }
+
             Validate(manifest);
 
             var command = ResolveCommand(directory, manifest.Command);
@@ -77,41 +92,182 @@ internal static partial class PluginManifestReader
         return command;
     }
 
-    private static bool Text(string? value, int maxLength) =>
-        !string.IsNullOrWhiteSpace(value) && value.Length <= maxLength;
-
     private static bool Key(string? value) => value is not null && Identifier().IsMatch(value);
 
+    /// <summary>标识（插件 id / 工具 id / 参数名）的规则，写进报错里 —— 接入方不必翻源码。</summary>
+    private const string KeyRule =
+        "必须全小写：以小写字母开头，只能含小写字母、数字、下划线和连字符，长度 1–64（规则 [a-z][a-z0-9_-]{0,63}）";
+
+    /// <summary>
+    /// 校验清单。
+    ///
+    /// 以前所有问题挤成一句「需要有效的标识、名称、版本……」，
+    /// 接入方只能回源码里找规则（驼峰 id 为什么被拒就是这么查出来的）。
+    /// 现在逐条列出：**哪个字段、收到什么、规则是什么**，一次把全部问题说完。
+    /// </summary>
     private static void Validate(PluginManifest manifest)
     {
-        if (manifest.SchemaVersion != 1 || !Key(manifest.Id) || !Text(manifest.Name, 100) ||
-            !Text(manifest.Version, 60) || !Text(manifest.Command, 1_000) || manifest.Command.Contains('\0') ||
-            manifest.Arguments?.Count > 32 ||
-            manifest.Arguments?.Any(arg => arg is null || arg.Length > 1_000 || arg.Contains('\0')) == true ||
-            manifest.Tools is not { Count: >= 1 and <= 20 })
+        var problems = new List<string>();
+
+        if (manifest.SchemaVersion != 1)
         {
-            throw new GuanfuException("插件清单需要有效的标识、名称、版本、启动命令和 1 至 20 个工具，schemaVersion 须为 1。");
+            problems.Add($"schemaVersion 必须是 1（收到 {manifest.SchemaVersion}）。");
         }
 
-        var toolIds = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var tool in manifest.Tools)
+        CheckKey(problems, "id", manifest.Id);
+        CheckText(problems, "name", manifest.Name, 100);
+        CheckText(problems, "version", manifest.Version, 60);
+        CheckText(problems, "command", manifest.Command, 1_000);
+        if (manifest.Command?.Contains('\0') == true)
         {
-            if (tool is null || !Key(tool.Id) || !toolIds.Add(tool.Id) ||
-                !Text(tool.Name, 100) || !Text(tool.Description, 500) || tool.Parameters?.Count > 20)
-            {
-                throw new GuanfuException("工具需要唯一的标识、名称和说明，最多声明 20 个参数。");
-            }
+            problems.Add("command 不能包含 NUL 字符。");
+        }
 
-            var parameterNames = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var parameter in tool.Parameters ?? [])
+        if (manifest.Arguments is { Count: > 32 } arguments)
+        {
+            problems.Add($"arguments 最多 32 项（收到 {arguments.Count} 项）。");
+        }
+
+        for (var index = 0; index < (manifest.Arguments?.Count ?? 0); index++)
+        {
+            var argument = manifest.Arguments![index];
+            if (argument is null)
             {
-                if (parameter is null || !Key(parameter.Name) || !parameterNames.Add(parameter.Name) ||
-                    !Text(parameter.Label, 100) || parameter.Description?.Length > 500 ||
-                    parameter.Type is not ("string" or "integer" or "number" or "boolean"))
+                problems.Add($"arguments[{index}] 不能为空。");
+            }
+            else if (argument.Length > 1_000)
+            {
+                problems.Add($"arguments[{index}] 最多 1000 个字符（收到 {argument.Length}）。");
+            }
+            else if (argument.Contains('\0'))
+            {
+                problems.Add($"arguments[{index}] 不能包含 NUL 字符。");
+            }
+        }
+
+        if (manifest.Tools is not { Count: >= 1 and <= 20 } tools)
+        {
+            problems.Add($"tools 必须声明 1 至 20 个工具（收到 {manifest.Tools?.Count ?? 0} 个）。");
+        }
+        else
+        {
+            var toolIds = new HashSet<string>(StringComparer.Ordinal);
+            for (var index = 0; index < tools.Count; index++)
+            {
+                var tool = tools[index];
+                var path = $"tools[{index}]";
+                if (tool is null)
                 {
-                    throw new GuanfuException($"工具「{tool.Name}」有无效参数。请声明唯一参数名、标签及支持的类型。");
+                    problems.Add($"{path} 不能为空。");
+                    continue;
+                }
+
+                CheckKey(problems, $"{path}.id", tool.Id);
+                if (tool.Id is not null && !toolIds.Add(tool.Id))
+                {
+                    problems.Add($"{path}.id「{tool.Id}」与前面的工具重复 —— 工具标识必须唯一。");
+                }
+
+                CheckText(problems, $"{path}.name", tool.Name, 100);
+                CheckText(problems, $"{path}.description", tool.Description, 500);
+
+                if (tool.Parameters is { Count: > 20 } parameters)
+                {
+                    problems.Add($"{path}.parameters 最多 20 个（收到 {parameters.Count} 个）。");
+                }
+
+                var parameterNames = new HashSet<string>(StringComparer.Ordinal);
+                for (var position = 0; position < (tool.Parameters?.Count ?? 0); position++)
+                {
+                    var parameter = tool.Parameters![position];
+                    var parameterPath = $"{path}.parameters[{position}]";
+                    if (parameter is null)
+                    {
+                        problems.Add($"{parameterPath} 不能为空。");
+                        continue;
+                    }
+
+                    CheckKey(problems, $"{parameterPath}.name", parameter.Name);
+                    if (parameter.Name is not null && !parameterNames.Add(parameter.Name))
+                    {
+                        problems.Add($"{parameterPath}.name「{parameter.Name}」与同一工具里的其它参数重复 —— 参数名必须唯一。");
+                    }
+
+                    CheckText(problems, $"{parameterPath}.label", parameter.Label, 100);
+                    if (parameter.Description?.Length > 500)
+                    {
+                        problems.Add($"{parameterPath}.description 最多 500 个字符（收到 {parameter.Description.Length}）。");
+                    }
+
+                    if (parameter.Type is not ("string" or "integer" or "number" or "boolean"))
+                    {
+                        problems.Add(
+                            $"{parameterPath}.type「{parameter.Type}」不合法：只能是 string、integer、number、boolean 之一。");
+                    }
                 }
             }
         }
+
+        if (problems.Count > 0)
+        {
+            var detail = string.Join(Environment.NewLine, problems.Select((problem, index) => $"{index + 1}. {problem}"));
+            throw new GuanfuException($"插件清单有 {problems.Count} 处不合规：{Environment.NewLine}{detail}");
+        }
+    }
+
+    private static void CheckText(List<string> problems, string field, string? value, int maxLength)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            problems.Add($"{field} 缺失：必须是非空文本，最多 {maxLength} 个字符。");
+        }
+        else if (value.Length > maxLength)
+        {
+            problems.Add($"{field} 太长：最多 {maxLength} 个字符（收到 {value.Length}）。");
+        }
+    }
+
+    private static void CheckKey(List<string> problems, string field, string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            problems.Add($"{field} 缺失：{KeyRule}。");
+            return;
+        }
+
+        if (Key(value))
+        {
+            return;
+        }
+
+        var hint = value.Any(char.IsUpper)
+            ? $"大写或驼峰要改成全小写，例如「{SuggestKey(value)}」。"
+            : string.Empty;
+        problems.Add($"{field}「{value}」不合法：{KeyRule}。{hint}");
+    }
+
+    /// <summary>把驼峰 / 大写标识改写成合规的小写连字符形式，只用来给报错举例。</summary>
+    private static string SuggestKey(string value)
+    {
+        var builder = new StringBuilder(value.Length + 4);
+        foreach (var character in value)
+        {
+            if (char.IsUpper(character))
+            {
+                if (builder.Length > 0 && builder[^1] != '-')
+                {
+                    builder.Append('-');
+                }
+
+                builder.Append(char.ToLowerInvariant(character));
+            }
+            else
+            {
+                builder.Append(character);
+            }
+        }
+
+        var suggestion = builder.ToString();
+        return Key(suggestion) ? suggestion : "release-check";
     }
 }

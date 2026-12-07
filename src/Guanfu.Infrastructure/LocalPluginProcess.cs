@@ -42,6 +42,14 @@ public sealed class LocalPluginProcess(string executable, string assemblyPath) :
             }
         }
 
+        // 观复写给插件的是 UTF-8 字节、读回来也按 UTF-8 解。
+        // Windows 上的 Python 默认按控制台代码页（中文 Windows 是 GBK）读写三条流：
+        // 读 stdin 时中文变乱码、往 stdout 写结果时编码对不上，JSON 直接解析失败。
+        // 这里把 Python 的三条流钉成 UTF-8 —— 非 Python 插件不受影响；
+        // 插件自己再起的子进程拿不到这两个变量，得由插件自己带上（见 docs/PROJECT_PLUGINS.md）。
+        startInfo.Environment["PYTHONIOENCODING"] = "utf-8";
+        startInfo.Environment["PYTHONUTF8"] = "1";
+
         if (string.Equals(Path.GetFileNameWithoutExtension(executable), "dotnet", StringComparison.OrdinalIgnoreCase))
         {
             startInfo.ArgumentList.Add(assemblyPath);

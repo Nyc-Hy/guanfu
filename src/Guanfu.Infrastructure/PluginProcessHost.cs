@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace Guanfu.Infrastructure;
 
@@ -55,7 +56,12 @@ public static class PluginProcessHost
         }
         catch (Exception ex) when (ex is Win32Exception or IOException or InvalidOperationException or ArgumentException)
         {
-            Console.Error.WriteLine($"无法启动插件进程。{ex.Message}");
+            // 宿主是个中转进程：父进程按 UTF-8 读它的标准错误。
+            // 走 Console.Error.WriteLine 的话，中文 Windows 上会按 GBK 编码，父进程解出来就是乱码。
+            var message = Encoding.UTF8.GetBytes($"无法启动插件进程。{ex.Message}\n");
+            using var error = Console.OpenStandardError();
+            error.Write(message, 0, message.Length);
+            error.Flush();
             return 1;
         }
     }

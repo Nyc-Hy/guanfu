@@ -13,12 +13,15 @@ public sealed class ProjectPluginMcpTools(
     ILocalFileAccess? local = null)
 {
     [McpServerTool(Name = "guanfu_list_plugin_tools")]
-    [Description("列出项目已启用的本机插件工具、版本和参数。projectId 可从会话绑定取得。")]
+    [Description("列出项目已启用的本机插件工具、版本和参数。projectId 可从会话绑定取得。" +
+                 "已启用但当前不可用的插件会列在 issues 里并带原因（清单或路径变了、需要人重新确认启用等）——" +
+                 "issues 非空时工具清单为空是正常的，先看原因。")]
     public async Task<PluginToolList> ListAsync(Guid? projectId = null, CancellationToken cancellationToken = default)
     {
         EnsureLocal();
         var project = await scope.ResolveAsync(projectId, cancellationToken);
-        return new PluginToolList(true, null, await plugins.ListToolsAsync(project.ProjectId, cancellationToken));
+        var list = await plugins.ListToolsWithIssuesAsync(project.ProjectId, cancellationToken);
+        return new PluginToolList(true, null, list.Tools, list.Issues);
     }
 
     [McpServerTool(Name = "guanfu_run_plugin_tool")]

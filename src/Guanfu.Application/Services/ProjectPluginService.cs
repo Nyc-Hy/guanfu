@@ -26,6 +26,9 @@ public sealed class ProjectPluginService(
 {
     private const int MaxPlugins = 20;
 
+    /// <summary>授权对不上时统一带的出路 —— agent 与人都要知道「下一步去哪、要不要凭证」。</summary>
+    private const string ReconfirmHint = "请到「项目设置 → 插件」重新预览并确认启用（需要人工凭证）。";
+
     public async Task<PluginPreview> PreviewAsync(Guid projectId, string path, CancellationToken ct = default)
     {
         EnsureManager();
@@ -97,30 +100,42 @@ public sealed class ProjectPluginService(
         return result;
     }
 
-    public async Task<IReadOnlyList<ProjectPluginTool>> ListToolsAsync(Guid projectId, CancellationToken ct = default)
+    public async Task<IReadOnlyList<ProjectPluginTool>> ListToolsAsync(Guid projectId, CancellationToken ct = default) =>
+        (await ListToolsWithIssuesAsync(projectId, ct)).Tools;
+
+    /// <summary>
+    /// 工具清单 + 「已启用但当前不可用」的插件及原因。
+    ///
+    /// 以前失效的插件在这里被悄悄吞掉，agent 只看到一份空清单，
+    /// 既不知道有插件没生效，也不知道为什么 —— 只能回头去问人。
+    /// </summary>
+    public async Task<ProjectPluginToolList> ListToolsWithIssuesAsync(Guid projectId, CancellationToken ct = default)
     {
         var project = await db.Projects.AsNoTracking().SingleOrDefaultAsync(p => p.Id == projectId, ct)
                       ?? throw new NotFoundException("项目", projectId);
         if (project.IsArchived)
         {
-            return [];
+            return new ProjectPluginToolList([], []);
         }
-        var result = new List<ProjectPluginTool>();
+
+        var tools = new List<ProjectPluginTool>();
+        var issues = new List<PluginIssue>();
         foreach (var entry in await GetEntriesAsync(projectId, ct))
         {
             try
             {
                 var plugin = await ReadEnabledAsync(project, entry, ct);
-                result.AddRange(plugin.Manifest.Tools.Select(tool =>
+                tools.AddRange(plugin.Manifest.Tools.Select(tool =>
                     new ProjectPluginTool(entry.PluginId, entry.Name, entry.Version, tool)));
             }
-            catch (GuanfuException)
+            catch (GuanfuException ex)
             {
-                // 其它已启用的工具仍然可用。设置页会显示失效原因。
+                // 其它已启用的工具仍然可用；失效原因要带给调用方（设置页与 agent 都看得到）。
+                issues.Add(new PluginIssue(entry.PluginId, entry.Name, entry.ManifestPath, ex.Message));
             }
         }
 
-        return result;
+        return new ProjectPluginToolList(tools, issues);
     }
 
     public async Task<PluginRunResult> RunAsync(
@@ -292,14 +307,63 @@ public sealed class ProjectPluginService(
     private async Task<PluginPreview> ReadEnabledAsync(Project project, ProjectPlugin entry, CancellationToken ct)
     {
         var preview = await PluginManifestReader.ReadAsync(project, entry.ManifestPath, ct);
-        if (entry.ActivationId == Guid.Empty ||
-            authorization.Sign(project.Id, entry.ActivationId, preview.Fingerprint) != entry.Fingerprint ||
-            preview.Manifest.Id != entry.PluginId)
+
+        if (preview.Manifest.Id != entry.PluginId)
         {
-            throw new GuanfuException("插件在本机未经确认，或清单及本地路径已变更。请在项目设置中重新预览并启用。");
+            throw new GuanfuException(
+                $"插件清单里的标识「{preview.Manifest.Id}」与已启用的「{entry.PluginId}」不一致（清单已变更）。{ReconfirmHint}");
+        }
+
+        if (entry.ActivationId == Guid.Empty)
+        {
+            // 签名机制之前启用的老记录：库里存的是**原始指纹**，没有 ActivationId。
+            // 清单、路径、启动命令都没变的话指纹就还相等 —— 那就按当前本机凭证就地续签，
+            // 不必让人回页面重新预览一遍（升级观复不该逼人把插件重新启用一次）。
+            // 指纹不等 = 清单或路径真的变了，照旧要求重新确认。
+            if (!string.Equals(entry.Fingerprint, preview.Fingerprint, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new GuanfuException($"插件清单或本地路径已变更（与上次确认时的指纹不符）。{ReconfirmHint}");
+            }
+
+            if (!await AdoptLegacyAsync(entry, preview.Fingerprint, ct))
+            {
+                throw new GuanfuException($"插件授权记录在读取期间被改动，无法自动续签。{ReconfirmHint}");
+            }
+
+            return preview;
+        }
+
+        if (authorization.Sign(project.Id, entry.ActivationId, preview.Fingerprint) != entry.Fingerprint)
+        {
+            // 两种可能都归到这一条：清单 / 路径变了，或本机凭证（数据目录）变了 —— 签名对不上就是「未经确认」。
+            throw new GuanfuException($"插件在本机未经确认，或清单及本地路径已变更。{ReconfirmHint}");
         }
 
         return preview;
+    }
+
+    /// <summary>
+    /// 给老记录补上 ActivationId 与签名。条件更新里带着「还是老样子」，
+    /// 两个人同时读到同一条老记录时只有一个能续签成功，另一个按「记录被改动」拒。
+    /// </summary>
+    private async Task<bool> AdoptLegacyAsync(ProjectPlugin entry, string fingerprint, CancellationToken ct)
+    {
+        var activationId = Guid.NewGuid();
+        var signed = authorization.Sign(entry.ProjectId, activationId, fingerprint);
+        var updated = await db.ProjectPlugins
+            .Where(p => p.ProjectId == entry.ProjectId && p.PluginId == entry.PluginId &&
+                        p.ActivationId == Guid.Empty && p.Fingerprint == entry.Fingerprint)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(p => p.ActivationId, activationId)
+                .SetProperty(p => p.Fingerprint, signed), ct);
+        if (updated != 1)
+        {
+            return false;
+        }
+
+        entry.ActivationId = activationId;
+        entry.Fingerprint = signed;
+        return true;
     }
 
     private void EnsureManager()
