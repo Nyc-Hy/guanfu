@@ -41,6 +41,7 @@ public interface ISessionWriteGrantService
     ///
     /// 团队形态下只有**给授权的人**和管理员能撤 —— 与审批同一个口径：
     /// 普通成员只管自己名下的，管理员管全部。
+    /// 「谁撤的」有成员会话时以成员显示名为准，不采信调用方自报的名字。
     /// </summary>
     Task<SessionWriteGrantDto?> RevokeAsync(
         Guid id,
@@ -136,7 +137,14 @@ public sealed class SessionWriteGrantService(
         CancellationToken cancellationToken = default)
     {
         var now = clock.UtcNow;
-        var actor = string.IsNullOrWhiteSpace(revokedBy) ? "human" : revokedBy.Trim();
+
+        // 谁撤的：有成员会话就以成员为准 —— 成员身份是服务端认的，
+        // 请求里带来的名字只是给人看的补充（单人本机模式下没有成员会话，才沿用它）。
+        // 不这样的话，成员能把自己那条授权的撤销人写成任意名字，账上就查不出是谁撤的。
+        var memberName = Scope?.DisplayName;
+        var actor = !string.IsNullOrWhiteSpace(memberName)
+            ? memberName
+            : (string.IsNullOrWhiteSpace(revokedBy) ? "human" : revokedBy.Trim());
 
         // 先认归属：没有这条 = 返回 null；有、但不是自己给的 = 拒（管理员与单人本机不限）。
         var existing = await db.SessionWriteGrants

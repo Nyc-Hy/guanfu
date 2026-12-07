@@ -304,6 +304,11 @@ public sealed class TaskService(
             throw new GuanfuException("任务标题不能为空。");
         }
 
+        // 编号空间按项目串行（规矩 12）：定编号是「查完再写」，登记旧号也是 ——
+        // 两边同时来就可能都通过检查，同一个号既成了现行编号又成了旧号，
+        // 「按编号找任务」就有歧义了。唯一索引只管同一张表里的重号，拦不住这种跨表的。
+        using var keySpace = await TaskKeySpaceLock.AcquireAsync(projectId, cancellationToken);
+
         var projectState = await db.Projects.AsNoTracking()
             .Where(p => p.Id == projectId)
             .Select(p => new { p.IsArchived, p.Name })

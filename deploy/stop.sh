@@ -12,10 +12,15 @@
 #
 # 按端口找等于「谁占着端口就杀谁」，所以杀之前先看命令行：
 #   - 是观复（命令行里有 Guanfu.Web / guanfu-server）才动；
-#   - 是别的程序（反代、容器、别的服务）→ 多半是端口给错了，一律不动；
+#   - 是别的程序（反代、容器、别的服务）→ 不动它，只在结尾说明；
 #   - 看不清是谁（别的用户起的、没权限）→ 也不动，提示用 sudo 再跑一次。
 #
-# 退出码：0 = 没有观复在监听了；1 = 没停成（不是观复 / 看不清是谁 / 强杀之后还在监听）。
+# 同一个端口号上既有观复又有别的程序（IPv4 / IPv6 分开绑、反代占着同号）时，
+# 只停观复那一个 —— 端口上有个不相干的进程就不让停观复，等于脚本没了「腾出端口」这个用途。
+#
+# 退出码：0 = 观复已经不在这个端口上监听了（本来就没有，或者这次停掉了；端口上还留着别的程序时会在结尾说明）。
+#         1 = 没停成：端口上只有别的程序、观复根本没在跑（多半是端口给错了）；
+#             看不清是谁的进程还在，没法确认观复停了；强杀之后观复还在监听。
 #
 # 兼容 macOS 自带的 bash 3.2：不用数组、不用 mapfile；变量后面紧跟中文时要写 ${var}
 # （裸写 $var 会把中文的首字节吞进变量名，开着 -u 直接报 unbound variable）。Git Bash（Windows）也能跑。
@@ -71,7 +76,12 @@ command_of() {
 # 别人起的观复在它眼里等于「没人监听」，得用这条再问一遍，不然会报「不用停」。
 listening_anywhere() {
   if command -v ss >/dev/null 2>&1; then
-    ss -ltn 2>/dev/null | awk -v port=":$PORT" '$4 ~ port"$" { found = 1 } END { exit found ? 0 : 1 }'
+    # 不钉列号：哪一列以「:端口」结尾就算（本机地址在第几列，各版本不一样）
+    ss -ltn 2>/dev/null | awk -v port=":$PORT" '
+      $1 == "LISTEN" {
+        for (i = 2; i <= NF; i++) { if ($i ~ port"$") { found = 1 } }
+      }
+      END { exit found ? 0 : 1 }'
   elif command -v netstat >/dev/null 2>&1; then
     # 本机地址在状态列前面，但不见得紧挨着（macOS 的 netstat 在中间还隔着一列远端地址）
     netstat -an 2>/dev/null | awk -v port="$PORT" '
@@ -135,9 +145,9 @@ listener_pids() {
   fi
 
   local rows
-  # ss 的行以状态开头（LISTEN  Recv-Q Send-Q 本机地址 远端地址 进程），本机地址固定是第 4 列；
+  # ss 的行以状态开头（LISTEN  Recv-Q Send-Q 本机地址 远端地址 进程），
   # netstat 的行以协议开头（Linux：tcp … 本机地址 … LISTEN 1234/dotnet；Windows：TCP … LISTENING 1234），
-  # 本机地址在哪一列各系统不一样，所以按「哪一列以 :端口 结尾」找。
+  # 本机地址在哪一列各系统、各版本都不一样，所以按「哪一列以 :端口 结尾」找，不钉列号。
   rows="$(printf '%s\n' "$raw" | awk -v port=":$PORT" '
     $1 == "LISTEN" || tolower($1) ~ /^tcp/ {
       local_addr = ""
@@ -177,36 +187,92 @@ shorten() {
   printf '%s' "$1" | cut -c1-200
 }
 
-ROWS="$(listeners)" || exit 1
+# 把监听者分成三类（调用前自己把这三个变量清空）：
+#   GUANFU_PIDS  要停的观复，空格分隔的进程号
+#   FOREIGN      别的程序，一行一条「进程号<TAB>命令行」，不动
+#   UNKNOWN      看不清是谁的（进程号；「-」表示连进程号都看不到），不动
+classify() {
+  local pid command
+  while read -r pid command || [ -n "$pid" ]; do
+    if [ -z "$pid" ]; then
+      continue
+    fi
+    if [ "$pid" = "-" ] || [ -z "$command" ]; then
+      UNKNOWN="$UNKNOWN $pid"
+    elif is_guanfu "$command"; then
+      GUANFU_PIDS="$GUANFU_PIDS $pid"
+    else
+      FOREIGN="$(printf '%s%s\t%s\n' "$FOREIGN" "$pid" "$command")"
+    fi
+  done
+}
+
+print_foreign() {
+  local pid command
+  while read -r pid command || [ -n "$pid" ]; do
+    if [ -n "$pid" ]; then
+      echo "  进程 ${pid}：$(shorten "$command")"
+    fi
+  done <<EOF
+$FOREIGN
+EOF
+}
+
+# 重新认一遍端口上的监听者，结果覆盖 ROWS / GUANFU_PIDS / FOREIGN / UNKNOWN。
+reclassify() {
+  ROWS="$(listeners)" || exit 1
+  GUANFU_PIDS=""
+  FOREIGN=""
+  UNKNOWN=""
+  classify <<EOF
+$ROWS
+EOF
+}
+
+# 目标进程号里还有没有在监听的。等待期间只比进程号、不问命令行 ——
+# 问命令行在 Windows 上每轮都要起一次 PowerShell。
+still_listening() {
+  local pids pid want
+  pids="$(listener_pids)" || return 1
+  for want in $GUANFU_PIDS; do
+    for pid in $pids; do
+      if [ "$pid" = "$want" ]; then
+        return 0
+      fi
+    done
+  done
+  return 1
+}
+
+reclassify
 
 if [ -z "$ROWS" ]; then
   echo "端口 $PORT 上没有在监听的进程 —— 不用停。"
   exit 0
 fi
 
-# 先把每个监听的进程都认一遍：有一个不是观复（或看不清）就一个都不动。
-echo "$ROWS" |
-while read -r pid command; do
-  if [ "$pid" = "-" ] || [ -z "$command" ]; then
+# 端口上只有别的程序（或看不清是谁）而没有观复：一个都不动，照实说。
+if [ -z "$GUANFU_PIDS" ]; then
+  if [ -n "$UNKNOWN" ]; then
     echo "端口 $PORT 上有进程在监听，但看不清它是谁（多半是别的用户起的）。" >&2
     echo "确认它是观复的话，用 sudo 再跑一次这个脚本。" >&2
     exit 1
   fi
-  if ! is_guanfu "$command"; then
-    echo "监听 $PORT 的不是观复，不动它 —— 要停的观复要是换了端口，用 --port 指定。" >&2
-    echo "  进程 ${pid}：$(shorten "$command")" >&2
-    exit 1
-  fi
-done
+  echo "端口 $PORT 上没有观复在监听，不动它 —— 要停的观复要是换了端口，用 --port 指定。" >&2
+  print_foreign >&2
+  exit 1
+fi
 
-PIDS=""
-while read -r pid command; do
-  PIDS="$PIDS $pid"
-done <<EOF
-$ROWS
-EOF
-
-echo "==> 停止监听 $PORT 的观复：$(echo "$PIDS" | sed 's/^ //')"
+# 同一个端口上既有观复又有别的程序时只停观复 —— 有个不相干的进程就不让停观复，
+# 等于脚本没了「腾出端口」这个用途。
+echo "==> 停止监听 $PORT 的观复：$(echo "$GUANFU_PIDS" | sed 's/^ //')"
+if [ -n "$FOREIGN" ]; then
+  echo "端口 $PORT 上还有别的程序在监听，不动它们：" >&2
+  print_foreign >&2
+fi
+if [ -n "$UNKNOWN" ]; then
+  echo "端口 $PORT 上还有看不清是谁的进程在监听，不动它。" >&2
+fi
 
 # pkill -P 只管直接子进程，孙进程会漏 —— 所以自己往下走：先子后父。
 kill_tree() {
@@ -218,41 +284,49 @@ kill_tree() {
 }
 
 # 先给优雅退出（写完日志、关掉 SQLite）留 5 秒
-for pid in $PIDS; do
+for pid in $GUANFU_PIDS; do
   kill "$pid" 2>/dev/null || true
 done
 
 waited=0
 while [ "$waited" -lt 10 ]; do
-  if [ -z "$(listeners)" ]; then
-    echo "已停止。"
-    exit 0
+  if ! still_listening; then
+    break
   fi
   sleep 0.5
   waited=$((waited + 1))
 done
 
-# 到点还在就强杀整棵进程树
-for pid in $PIDS; do
-  echo "==> 进程 $pid 没退干净，强杀整棵进程树。"
-  if [ "$WINDOWS" = 1 ]; then
-    taskkill //PID "$pid" //T //F >/dev/null 2>&1 || kill -9 "$pid" 2>/dev/null || true
-  else
-    kill_tree "$pid"
-  fi
-done
-
-sleep 1
-
-# 强杀不等于停了：复核一遍，还在监听就照实说没停成
-LEFT="$(listeners)"
-if [ -n "$LEFT" ]; then
-  echo "没停成：端口 $PORT 上还有进程在监听。" >&2
-  echo "$LEFT" | while read -r pid command; do
-    echo "  进程 ${pid}：$(shorten "$command")" >&2
+# 进程号没了不等于停了：dotnet run 起的子进程可能换了个进程号接着监听，
+# 所以无条件重新认一遍；还有观复就强杀整棵进程树。
+reclassify
+if [ -n "$GUANFU_PIDS" ]; then
+  for pid in $GUANFU_PIDS; do
+    echo "==> 进程 $pid 没退干净，强杀整棵进程树。"
+    if [ "$WINDOWS" = 1 ]; then
+      taskkill //PID "$pid" //T //F >/dev/null 2>&1 || kill -9 "$pid" 2>/dev/null || true
+    else
+      kill_tree "$pid"
+    fi
   done
-  echo "手动处理：kill -9 ${PIDS}（Windows：taskkill /PID <pid> /T /F）。" >&2
+  sleep 1
+  reclassify
+fi
+
+# 强杀不等于停了：复核一遍，照实说。
+if [ -n "$GUANFU_PIDS" ]; then
+  echo "没停成：端口 $PORT 上观复还在监听（进程$(echo "$GUANFU_PIDS" | sed 's/^ //')）。" >&2
+  echo "手动处理：kill -9 <pid>（Windows：taskkill /PID <pid> /T /F）。" >&2
   exit 1
+fi
+if [ -n "$UNKNOWN" ]; then
+  echo "观复已停，但端口 $PORT 上还有看不清是谁的进程在监听 —— 没法确认它不是观复。" >&2
+  echo "确认的话，用 sudo 再跑一次这个脚本。" >&2
+  exit 1
+fi
+if [ -n "$FOREIGN" ]; then
+  echo "观复已停。端口 $PORT 上还留着别的程序（没动它们）："
+  print_foreign
 fi
 
 echo "已停止。"

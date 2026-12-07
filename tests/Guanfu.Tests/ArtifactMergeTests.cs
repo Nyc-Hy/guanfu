@@ -44,6 +44,7 @@ public sealed class ArtifactMergeTests
     [InlineData(ArtifactType.DeployRecord)]
     [InlineData(ArtifactType.Commit)]
     [InlineData(ArtifactType.Screenshot)]
+    [InlineData(ArtifactType.CodeChange)]
     [InlineData(ArtifactType.Other)]
     public async Task 脚本与发布记录同标题也各留各的(ArtifactType type)
     {

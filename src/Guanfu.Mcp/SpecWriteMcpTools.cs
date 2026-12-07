@@ -100,6 +100,12 @@ public sealed class SpecWriteMcpTools(
     IProjectScopeResolver? scopeResolver = null,
     IAgentSessionAccessor? sessions = null)
 {
+    /// <summary>整条摘要的预算（字符）。审批页上只显示这一句，没上限的话人翻不到「批准」。</summary>
+    private const int SummaryBudget = 2000;
+
+    /// <summary>单个文本字段的前后值各截多少字符。</summary>
+    private const int TextSnippetBudget = 300;
+
     [McpServerTool(Name = "guanfu_set_project_spec")]
     [McpRequiresApproval]
     [Description(
@@ -287,7 +293,24 @@ public sealed class SpecWriteMcpTools(
         AddTextChange(changes, "分支命名约定", current.BranchConvention, next.BranchConvention);
         AddTextChange(changes, "红线与禁忌", current.Guardrails, next.Guardrails);
 
-        return $"修改{scopeLabel}的规约：{string.Join("；", changes)}。";
+        // 整条摘要也要有预算：五个文本字段各带前后全文的话，一句摘要能到几万字，
+        // 审批页上人翻不到「批准」按钮。超了就写明还差几项 —— 全文在审批的「查看原始请求」里。
+        // 第一条（完成定义几条 → 几条）永远留着：它最短，也最该让人一眼看见。
+        var parts = new List<string>();
+        var used = 0;
+        foreach (var change in changes)
+        {
+            if (parts.Count > 0 && used + change.Length > SummaryBudget)
+            {
+                parts.Add($"等 {changes.Count - parts.Count} 项改动没列出来");
+                break;
+            }
+
+            parts.Add(change);
+            used += change.Length + 1;
+        }
+
+        return $"修改{scopeLabel}的规约：{string.Join("；", parts)}。";
     }
 
     /// <summary>
@@ -330,6 +353,15 @@ public sealed class SpecWriteMcpTools(
             return;
         }
 
-        changes.Add($"{label}「{b ?? "（空）"}」→「{a ?? "（空）"}」");
+        changes.Add($"{label}「{Snippet(b)}」→「{Snippet(a)}」");
     }
+
+    /// <summary>
+    /// 单个字段的前后值各截一段：全文照抄的话，一条摘要就能把审批页撑爆。
+    /// 截断处写省略号，全文在审批的「查看原始请求」里。
+    /// </summary>
+    private static string Snippet(string? text) =>
+        text is null
+            ? "（空）"
+            : text.Length > TextSnippetBudget ? text[..TextSnippetBudget] + "…" : text;
 }

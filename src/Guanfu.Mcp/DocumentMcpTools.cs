@@ -140,7 +140,8 @@ public sealed class DocumentMcpTools(
         if (!owner.IsValid)
         {
             return new DocUploadToolResult(
-                false, null, "文档得挂在任务、迭代版本或项目三者之一上：taskId / milestoneId / projectId 恰好给一个。");
+                false, null, "文档得挂在任务、迭代版本或项目三者之一上：taskId / milestoneId / projectId 恰好给一个。",
+                [], []);
         }
 
         var items = documents is { Count: > 0 }
@@ -159,12 +160,13 @@ public sealed class DocumentMcpTools(
 
         if (total == 0)
         {
-            return new DocUploadToolResult(false, null, "fileName、documents 与 localPaths 至少要给一个。");
+            return new DocUploadToolResult(false, null, "fileName、documents 与 localPaths 至少要给一个。", [], []);
         }
 
         if (total > MaxBatchDocuments)
         {
-            return new DocUploadToolResult(false, null, $"一次最多上传 {MaxBatchDocuments} 个文件，收到 {total} 个。");
+            return new DocUploadToolResult(
+                false, null, $"一次最多上传 {MaxBatchDocuments} 个文件，收到 {total} 个。", [], []);
         }
 
         var uploaded = new List<DocumentDto>();

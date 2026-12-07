@@ -287,7 +287,8 @@ public sealed class GuanfuMcpTools(
     [Description(
         "更新任务的标题、描述、绑定分支或迭代归属。taskId 和 taskKey 至少给一个；" +
         "taskKey 是编号（如 REQ-001），只在绑定了会话或传了 projectId 时可用。" +
-        "title / description 传了的才改：标题不能是空的；description 传空字符串表示清空。branch 设置本地守卫的分支，空字符串解除绑定。" +
+        "title / description 传了的才改：标题不能是空的；description 传空字符串表示清空。branch 设置本地守卫的分支；" +
+        "空字符串能解除绑定，但分支守卫报错时会要求先与人确认 —— 那种情况下别自己解绑。" +
         "milestoneId 指定同一项目下的迭代，传 null 移到未排期，省略则保留归属。改动写入流水。")]
     public async Task<TaskSummaryDto> UpdateTaskAsync(
         Guid? taskId = null,

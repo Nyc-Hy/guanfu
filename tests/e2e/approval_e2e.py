@@ -6,6 +6,7 @@ import argparse
 import html
 import json
 import os
+import re
 import select
 import socket
 import sys
@@ -255,8 +256,13 @@ def main() -> int:
                     f"{rest}/approvals?tab=grants&grant={grants[0]['id']}", timeout=10
                 ) as response:
                     focused_page = html.unescape(response.read().decode())
+                # 只认「这一行带着描边类」，不认属性的先后 —— 调一下标记顺序不该让端到端变红。
+                focused_row = re.search(
+                    r'<tr[^>]*\bid="grant-' + re.escape(grants[0]["id"]) + r'"[^>]*>',
+                    focused_page,
+                )
                 expect(
-                    f'class="wb-approval-focus" {grant_row}' in focused_page,
+                    focused_row is not None and 'class="wb-approval-focus"' in focused_row.group(0),
                     "带授权号的深链落到「写授权」页签并描出那一张",
                 )
 

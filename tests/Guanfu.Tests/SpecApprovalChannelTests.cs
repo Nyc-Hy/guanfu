@@ -427,6 +427,45 @@ public sealed class SpecApprovalChannelTests
         Assert.Matches(@"等 \d+ 条", truncated);
     }
 
+    [Fact]
+    public async Task 摘要整体有预算_超了写明还差几项()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("项目");
+        var tools = SpecTools(host);
+
+        // 先落一份现成的规约：这样「移除」也会出现，摘要才够长
+        await host.Specs.UpdateAsync(project.Id, new ProjectSpecInput(
+            Purpose: "旧目标",
+            DefinitionOfDone: ["旧的一条"],
+            CommitConvention: "旧提交约定",
+            TestCommand: "旧测试命令",
+            BranchConvention: "旧分支约定",
+            Guardrails: "旧红线"), "测试");
+
+        var longText = new string('长', 5000);
+        await tools.SetProjectSpecAsync(
+            projectId: project.Id,
+            purpose: longText,
+            definitionOfDone: Enumerable.Range(1, 30).Select(i => $"第{i}条" + new string('长', 60)).ToArray(),
+            commitConvention: longText,
+            testCommand: longText,
+            branchConvention: longText,
+            guardrails: longText);
+
+        var approval = Assert.Single(
+            await host.Approvals.ListAsync(ApprovalStatus.Pending),
+            a => a.Summary.Contains("完成定义 1 条 → 30 条"));
+
+        // 五个字段各带前后全文的话，这一句能到五万字 —— 审批页上人翻不到「批准」
+        Assert.True(approval.Summary.Length <= 2800, $"摘要 {approval.Summary.Length} 字，超出预算。");
+        Assert.Contains("没列出来", approval.Summary);
+        Assert.Contains("…", approval.Summary);
+
+        // 截断的只是给人看的那一句；全文仍在审批的原始请求里，人签之前看得全
+        Assert.Contains(longText, approval.Payload);
+    }
+
     private static CredentialIdentity MemberCredential(Guid memberId, MemberRole role) => new(
         CredentialKind.Member, "member", [], "fp", MemberId: memberId, MemberRole: role);
 

@@ -285,21 +285,40 @@ public static class GuanfuApi
 
         // ---- 任务的旧编号别名 ----
         // 迁移 / 重排之后旧号仍能查到任务；登记与删除是 agent / CI 的正常工作面，不要人工凭证。
+        //
+        // 账本上的来源跟着入口走（规矩 12）：这两条端点是 agent / CI 在用，
+        // 有人登录（成员会话）才算人，否则记成 agent —— 别把 agent 干的记成「人」。
         api.MapGet("/tasks/{taskId:guid}/key-aliases", async (
             Guid taskId, ITaskKeyAliasService aliases, CancellationToken ct) =>
             Results.Ok(await aliases.ListAsync(taskId, ct)));
 
         api.MapPost("/tasks/{taskId:guid}/key-aliases", async (
-            Guid taskId, RegisterKeyAliasRequest request, ITaskKeyAliasService aliases, CancellationToken ct) =>
+            Guid taskId, RegisterKeyAliasRequest request, ITaskKeyAliasService aliases,
+            HttpContext http, CancellationToken ct) =>
         {
-            var created = await aliases.RegisterAsync(taskId, request.OldKey, request.Actor, request.Note, ct);
+            // 身份从请求的服务里取（不注入）：没注册身份服务的宿主连路由表都物化不出来
+            // （`EndpointClassificationTests` 就是这样的宿主），注入会直接抛异常。
+            var scope = http.RequestServices.GetService<ICurrentMemberScope>()?.Current;
+            var created = await aliases.RegisterAsync(
+                taskId,
+                request.OldKey,
+                actor: scope?.DisplayName ?? request.Actor,
+                note: request.Note,
+                cancellationToken: ct,
+                source: scope is null ? TaskEventSource.Agent : TaskEventSource.Human);
             return Results.Created($"/api/tasks/{taskId}/key-aliases", created);
         });
 
         api.MapDelete("/tasks/{taskId:guid}/key-aliases/{aliasId:guid}", async (
-            Guid taskId, Guid aliasId, ITaskKeyAliasService aliases, CancellationToken ct) =>
+            Guid taskId, Guid aliasId, string? actor, ITaskKeyAliasService aliases,
+            HttpContext http, CancellationToken ct) =>
         {
-            await aliases.RemoveAsync(aliasId, ct);
+            var scope = http.RequestServices.GetService<ICurrentMemberScope>()?.Current;
+            await aliases.RemoveAsync(
+                aliasId,
+                ct,
+                actor: scope?.DisplayName ?? actor,
+                source: scope is null ? TaskEventSource.Agent : TaskEventSource.Human);
             return Results.NoContent();
         });
 
@@ -645,7 +664,8 @@ public static class GuanfuApi
         // ---- 会话级写授权 ----
         //
         // 授权只能由人签产生（批准一条 db_execute 审批时勾一下）。
-        // 这里只提供「看」与「撤」：看是普通读，撤与裁决同权 —— 要人工凭证。
+        // 这里只提供「看」与「撤」：看是普通读；撤要人工凭证，
+        // 有成员会话时成员也能撤 —— 「谁能撤这一条」由服务层判（自己给的、或管理员）。
         api.MapGet("/session-grants", async (
             ISessionWriteGrantService grants, Guid? projectId, bool? includeInactive, CancellationToken ct) =>
         {

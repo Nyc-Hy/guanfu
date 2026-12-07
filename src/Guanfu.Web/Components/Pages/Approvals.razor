@@ -554,6 +554,9 @@ else
     private string? _appliedTab;
     private string? _appliedGrant;
 
+    /// <summary>界面被深链带到了别的页签，地址栏还没跟上 —— 交互渲染之后补上。</summary>
+    private bool _urlSyncNeeded;
+
     private string HistoryStatusFilter { get; set; } = string.Empty;
     private string SelectedProjectId { get; set; } = string.Empty;
     private string ToolFilter { get; set; } = string.Empty;
@@ -656,19 +659,7 @@ else
         var tab = NormalizeTab(Tab);
         if (_appliedTab != tab)
         {
-            _appliedTab = tab;
-            var changed = ActiveTab != tab;
-            ActiveTab = tab;
-            CloseDetails();
-            _focusId = null;
-            _focusGrantId = null;
-            _selected.Clear();
-            _confirmBatchApprove = false;
-
-            if (changed)
-            {
-                await RefreshAsync(resetPage: true);
-            }
+            await ApplyTabAsync(tab);
         }
 
         if (_appliedFocus != FocusId && Guid.TryParse(FocusId, out var focus))
@@ -684,6 +675,70 @@ else
         }
 
         _appliedGrant = FocusGrantQuery;
+    }
+
+    /// <summary>
+    /// 把界面落到某个页签上：记忆位、页签本身、详情与选择一起清掉，页签真变了才重新取数。
+    /// 记忆位（<see cref="_appliedTab"/>）只用来判断「要不要重新对一次」——
+    /// 地址栏与它一致就不动，界面被深链带到别的页签时由 <see cref="MarkUrlSync"/> 把它对齐。
+    /// </summary>
+    private async Task ApplyTabAsync(string tab)
+    {
+        _appliedTab = tab;
+        var changed = ActiveTab != tab;
+        ActiveTab = tab;
+        CloseDetails();
+        _focusId = null;
+        _focusGrantId = null;
+        _selected.Clear();
+        _confirmBatchApprove = false;
+
+        if (changed)
+        {
+            await RefreshAsync(resetPage: true);
+        }
+    }
+
+    /// <summary>
+    /// 深链把界面带到了别的页签（定位一条已裁决的审批 → 历史；定位一张授权 → 写授权）时，
+    /// 地址栏得跟着改：页签的唯一来源是 URL（规矩 32），界面停在「历史」而地址栏写着
+    /// 「待处理」，刷新一次就跳回去了。
+    ///
+    /// 改地址栏放在交互渲染之后做（见 OnAfterRenderAsync）—— 预渲染阶段不能导航。
+    /// 先把记忆位对上：同步之前的这一小段时间里页面若被重绘触发一次参数落地，
+    /// 不能因为「地址栏还是旧页签」就被打回原形、把定位清掉。
+    /// </summary>
+    private void MarkUrlSync()
+    {
+        if (NormalizeTab(Tab) == ActiveTab)
+        {
+            return;
+        }
+
+        _appliedTab = ActiveTab;
+        _urlSyncNeeded = true;
+    }
+
+    /// <summary>指定页签的地址。深链参数默认带上；点页签时（keepFocus: false）不带。</summary>
+    private string UrlForTab(string tab, bool keepFocus = true)
+    {
+        var parts = new List<string>();
+        if (tab != TabPending)
+        {
+            parts.Add($"tab={tab}");
+        }
+
+        if (keepFocus && !string.IsNullOrWhiteSpace(FocusId))
+        {
+            parts.Add($"id={FocusId}");
+        }
+
+        if (keepFocus && !string.IsNullOrWhiteSpace(FocusGrantQuery))
+        {
+            parts.Add($"grant={FocusGrantQuery}");
+        }
+
+        return parts.Count == 0 ? "/approvals" : "/approvals?" + string.Join("&", parts);
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -706,6 +761,13 @@ else
         {
             _needScrollGrant = false;
             await ScrollToElementAsync("grant-" + grantId);
+        }
+
+        // 深链把界面带到了别的页签：把地址栏补上（预渲染阶段不会走到这里，导航只能在交互阶段做）。
+        if (_urlSyncNeeded)
+        {
+            _urlSyncNeeded = false;
+            Nav.NavigateTo(UrlForTab(ActiveTab), replace: true);
         }
     }
 
@@ -744,6 +806,7 @@ else
         _confirmBatchApprove = false;
         ShowHistory = target.Status != nameof(ApprovalStatus.Pending);
         HistoryStatusFilter = ShowHistory ? target.Status : string.Empty;
+        MarkUrlSync();
 
         await RefreshAsync();
 
@@ -775,6 +838,8 @@ else
         {
             ActiveTab = TabGrants;
         }
+
+        MarkUrlSync();
 
         await RefreshAsync(resetPage: true);
 
@@ -848,8 +913,13 @@ else
     /// <summary>
     /// 切页签：只改地址栏，落地交给 OnParametersSetAsync ——
     /// 页签只有一个来源（URL），点出来的和链接进来的走的是同一条路。
+    ///
+    /// 两处不能想当然：
+    /// ① 地址栏已经是目标页签时（深链把界面带到了别的页签、地址栏还没跟上），
+    ///    导航到同一个地址未必会再触发一次参数落地 —— 这里直接对上；
+    /// ② 其余情况把记忆位清掉再导航：落地时看到「页签没变」就会跳过同步，点了没反应。
     /// </summary>
-    private void SwitchTabAsync(string tab)
+    private async Task SwitchTabAsync(string tab)
     {
         var target = NormalizeTab(tab);
 
@@ -858,7 +928,14 @@ else
             return;
         }
 
-        Nav.NavigateTo(target == TabPending ? "/approvals" : $"/approvals?tab={target}", replace: true);
+        if (NormalizeTab(Tab) == target)
+        {
+            await ApplyTabAsync(target);
+            return;
+        }
+
+        _appliedTab = null;
+        Nav.NavigateTo(UrlForTab(target, keepFocus: false), replace: true);
     }
 
     private async Task FiltersChangedAsync()

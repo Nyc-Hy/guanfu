@@ -77,6 +77,11 @@ public sealed class TaskKeyAliasService(
                        .FirstOrDefaultAsync(t => t.Id == taskId, cancellationToken)
                    ?? throw new NotFoundException("任务", taskId);
 
+        // 编号空间按项目串行（规矩 12）：下面全是「查完再写」，
+        // 现行编号与旧号在两张表里，唯一索引拦不住跨表的冲突 ——
+        // 并发时一个登记旧号 REQ-002、另一个建现行编号 REQ-002，两个检查都会通过。
+        using var keySpace = await TaskKeySpaceLock.AcquireAsync(task.ProjectId, cancellationToken);
+
         if (string.Equals(TaskKeys.Normalize(task.Key ?? string.Empty), normalized, StringComparison.Ordinal))
         {
             throw new GuanfuException($"「{key}」就是这条任务现在的编号（{task.Key}），不用登记成旧号。");
@@ -230,6 +235,11 @@ public sealed class TaskKeyAliasService(
             throw new NotFoundException("旧编号别名", aliasId);
         }
 
+        // 记账与删除放进同一个写事务：两步各提交一次的话，第二步失败（库忙 / 锁 / 磁盘满）
+        // 或进程在中间退出，账上就留下一条「删了」而旧号其实还在 —— 记一条不实的账比不记更糟，
+        // 重试还会再记一条。
+        await using var transaction = await db.BeginWriteTransactionAsync(cancellationToken);
+
         // 先记账再删：账本里留一笔「谁、什么时候把哪个旧号删了」，删完就查不到它曾经指过谁了
         db.StatusEvents.Add(new StatusEvent
         {
@@ -250,6 +260,8 @@ public sealed class TaskKeyAliasService(
         await db.SaveChangesAsync(cancellationToken);
 
         await db.TaskKeyAliases.Where(a => a.Id == aliasId).ExecuteDeleteAsync(cancellationToken);
+
+        await transaction.CommitAsync(cancellationToken);
     }
 
     private static TaskKeyAliasDto ToDto(TaskKeyAlias alias) => new(

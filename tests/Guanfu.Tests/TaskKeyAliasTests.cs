@@ -310,6 +310,47 @@ public sealed class TaskKeyAliasTests
         Assert.Contains(task.Key!, missing.AvailableKeys!);
     }
 
+    /// <summary>
+    /// 现行编号与旧号在两张表里，唯一索引拦不住跨表的冲突（规矩 12），
+    /// 靠的是两边都进同一个项目的编号空间锁。这里钉住「两边确实都进这把锁」——
+    /// 有人先占着锁时，建任务与登记旧号都得等；锁一放就照常走完。
+    ///
+    /// （不写成「并发跑几百轮看有没有撞上」：实测那类写法撞不进
+    /// 「两个检查都通过」的窗口，拆掉互斥也照样全绿 —— 空测试比没测试更糟。）
+    /// </summary>
+    [Fact]
+    public async Task 建任务与登记旧号都进同一个项目的编号空间锁()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("并发项目");
+        var seed = await host.Tasks.CreateAsync(project.Id, "第一条");
+        var aliases = NewService(host);
+
+        // 建任务：占着锁时得等
+        var held = await TaskKeySpaceLock.AcquireAsync(project.Id);
+        var creating = host.Tasks.CreateAsync(project.Id, "被挡住的活", key: "REQ-900");
+        await Task.Delay(200);
+        Assert.False(creating.IsCompleted, "建任务没等编号空间的锁 —— 查完就写，中间能被别人插进来。");
+
+        held.Dispose();
+        Assert.Equal("REQ-900", (await creating).Key);
+
+        // 登记旧号：同样得等
+        var heldAgain = await TaskKeySpaceLock.AcquireAsync(project.Id);
+        var registering = aliases.RegisterAsync(seed.Id, "OLD-900");
+        await Task.Delay(200);
+        Assert.False(registering.IsCompleted, "登记旧号没等编号空间的锁 —— 同上。");
+
+        heldAgain.Dispose();
+        Assert.Equal("OLD-900", (await registering).AliasKey);
+
+        // 别的项目不受影响：编号空间是按项目分的
+        var otherHeld = await TaskKeySpaceLock.AcquireAsync(project.Id);
+        var other = await host.Projects.CreateAsync("别的项目");
+        Assert.Equal("REQ-001", (await host.Tasks.CreateAsync(other.Id, "别的项目的活")).Key);
+        otherHeld.Dispose();
+    }
+
     private sealed class FakeScope(MemberScope? scope) : ICurrentMemberScope
     {
         public MemberScope? Current { get; set; } = scope;
