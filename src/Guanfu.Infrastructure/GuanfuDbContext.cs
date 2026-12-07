@@ -43,6 +43,7 @@ public sealed class GuanfuDbContext(DbContextOptions<GuanfuDbContext> options) :
     public DbSet<ArtifactRevision> ArtifactRevisions => Set<ArtifactRevision>();
     public DbSet<DeliveryPackage> DeliveryPackages => Set<DeliveryPackage>();
     public DbSet<Member> Members => Set<Member>();
+    public DbSet<TaskKeyAlias> TaskKeyAliases => Set<TaskKeyAlias>();
 
     /// <inheritdoc />
     public void ClearTracking() => ChangeTracker.Clear();
@@ -93,6 +94,18 @@ public sealed class GuanfuDbContext(DbContextOptions<GuanfuDbContext> options) :
                 entry.Entity.KeyNormalized = entry.Entity.Key is null
                     ? null
                     : TaskKeys.Normalize(entry.Entity.Key);
+            }
+        }
+
+        // 旧编号别名同一套口径：唯一索引按归一化形式比，
+        // 少填一处就等于「req-001」和「REQ-001」能同时登记成两条别名。
+        foreach (var entry in ChangeTracker.Entries<TaskKeyAlias>())
+        {
+            if (entry.State is EntityState.Added or EntityState.Modified)
+            {
+                entry.Entity.AliasNormalized = string.IsNullOrEmpty(entry.Entity.AliasKey)
+                    ? null
+                    : TaskKeys.Normalize(entry.Entity.AliasKey);
             }
         }
     }
@@ -457,6 +470,26 @@ public sealed class GuanfuDbContext(DbContextOptions<GuanfuDbContext> options) :
 
             e.HasIndex(x => new { x.ProjectId, x.Order });
             e.HasIndex(x => x.ParentId);
+        });
+
+        modelBuilder.Entity<TaskKeyAlias>(e =>
+        {
+            e.ToTable("task_key_aliases");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.AliasKey).HasMaxLength(50).IsRequired();
+            e.Property(x => x.AliasNormalized).HasMaxLength(50);
+            e.Property(x => x.Note).HasMaxLength(1000);
+            e.Property(x => x.CreatedBy).HasMaxLength(200);
+
+            // 任务删了，旧号别名跟着走 —— 留着就是指向空气的旧号
+            e.HasOne(x => x.Task)
+                .WithMany()
+                .HasForeignKey(x => x.TaskId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            // 同一个项目里旧号唯一：「req-001」与「REQ-001」算同一个号（规矩 12 的同一口径）
+            e.HasIndex(x => new { x.ProjectId, x.AliasNormalized }).IsUnique();
+            e.HasIndex(x => x.TaskId);
         });
 
         modelBuilder.Entity<TaskDependency>(e =>

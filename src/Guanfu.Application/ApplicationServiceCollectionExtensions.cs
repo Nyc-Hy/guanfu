@@ -28,6 +28,8 @@ public static class ApplicationServiceCollectionExtensions
         // 评审服务同时是门禁的实现 —— 注册同一个实例，别造两份
         services.AddScoped<IReviewGate>(sp => sp.GetRequiredService<IReviewService>());
         services.AddScoped<ITaskDependencyService, TaskDependencyService>();
+        // 任务的旧编号别名：迁移 / 重排之后旧号仍能查到任务
+        services.AddScoped<ITaskKeyAliasService, TaskKeyAliasService>();
         services.AddScoped<IExportService, ExportService>();
 
         // agent 会话：把「agent 这次干活」跟「项目 / 任务」接上。

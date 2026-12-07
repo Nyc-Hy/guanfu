@@ -1291,3 +1291,40 @@ public class SchemaVersion
     /// <summary>这次升级做了什么（建了哪些表、补了哪些列）。</summary>
     public string? Note { get; set; }
 }
+
+/// <summary>
+/// 任务的**旧编号**别名。
+///
+/// 迁移 / 重排之后，旧号没人认领了：PR 标题、聊天记录、文档里写的还是旧号，
+/// agent 按旧号查就查不到。登记一条别名把旧号指回任务，
+/// 「按编号找任务」先认现行编号、认不到再认旧号。
+///
+/// 归一化口径与任务编号一致（规矩 12）：同一个项目里别名唯一，
+/// 「req-001」与「REQ-001」算同一个号。归一化列由 <c>GuanfuDbContext</c> 统一填。
+/// </summary>
+public class TaskKeyAlias
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    /// <summary>所属项目（编号按「项目 + 类型」排，别名也按项目隔离）。</summary>
+    public Guid ProjectId { get; set; }
+
+    /// <summary>旧编号指向的任务。</summary>
+    public Guid TaskId { get; set; }
+
+    public TaskItem? Task { get; set; }
+
+    /// <summary>旧编号，人怎么写的就怎么存（查的时候按归一化比）。</summary>
+    public string AliasKey { get; set; } = string.Empty;
+
+    /// <summary>归一化形式，唯一索引的载体。由 GuanfuDbContext 在保存前统一填。</summary>
+    public string? AliasNormalized { get; set; }
+
+    /// <summary>为什么登记（从哪次迁移来的、谁说的）。</summary>
+    public string? Note { get; set; }
+
+    /// <summary>谁登记的。</summary>
+    public string? CreatedBy { get; set; }
+
+    public DateTimeOffset CreatedAt { get; set; }
+}

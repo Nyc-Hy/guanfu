@@ -283,6 +283,26 @@ public static class GuanfuApi
             return Results.NoContent();
         });
 
+        // ---- 任务的旧编号别名 ----
+        // 迁移 / 重排之后旧号仍能查到任务；登记与删除是 agent / CI 的正常工作面，不要人工凭证。
+        api.MapGet("/tasks/{taskId:guid}/key-aliases", async (
+            Guid taskId, ITaskKeyAliasService aliases, CancellationToken ct) =>
+            Results.Ok(await aliases.ListAsync(taskId, ct)));
+
+        api.MapPost("/tasks/{taskId:guid}/key-aliases", async (
+            Guid taskId, RegisterKeyAliasRequest request, ITaskKeyAliasService aliases, CancellationToken ct) =>
+        {
+            var created = await aliases.RegisterAsync(taskId, request.OldKey, request.Actor, request.Note, ct);
+            return Results.Created($"/api/tasks/{taskId}/key-aliases", created);
+        });
+
+        api.MapDelete("/tasks/{taskId:guid}/key-aliases/{aliasId:guid}", async (
+            Guid taskId, Guid aliasId, ITaskKeyAliasService aliases, CancellationToken ct) =>
+        {
+            await aliases.RemoveAsync(aliasId, ct);
+            return Results.NoContent();
+        });
+
         // ---- 导出 ----
         api.MapGet("/tasks/{taskId:guid}/export/events", async (
             Guid taskId, IExportService exports, string? format, CancellationToken ct) =>
@@ -1471,6 +1491,12 @@ public sealed record AddDependencyRequest(
     Guid DependsOnTaskId,
     string? Type = null,
     string? Note = null);
+
+/// <summary>给任务登记一个旧编号别名。</summary>
+public sealed record RegisterKeyAliasRequest(
+    string OldKey,
+    string? Note = null,
+    string? Actor = null);
 
 /// <summary>批量裁决审批。部分失败不吞掉 —— 逐条回。</summary>
 public sealed record BatchDecideApprovalRequest(

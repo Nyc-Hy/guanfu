@@ -1,0 +1,226 @@
+using Guanfu.Application.Services;
+using Guanfu.Domain;
+
+namespace Guanfu.Tests;
+
+/// <summary>
+/// 任务的旧编号别名。
+///
+/// 迁移 / 重排之后旧号没人认领了：PR 标题、聊天记录、文档里写的还是旧号。
+/// 这里钉住三件事：
+/// ① 旧号能查到任务（归一化口径与任务编号一致）；
+/// ② 别名不能占用别的任务**现行**的编号，也不能一个旧号指向两条任务；
+/// ③ 登记会进事件账本（带结构化 Payload）。
+/// </summary>
+public sealed class TaskKeyAliasTests
+{
+    private static TaskKeyAliasService NewService(GuanfuTestHost host) => new(host.Db, host.Clock);
+
+    [Fact]
+    public async Task 登记后按旧号能解析到任务()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("迁移项目");
+        var task = await host.Tasks.CreateAsync(project.Id, "老需求");
+
+        var alias = await NewService(host).RegisterAsync(task.Id, "OLD-001", "agent-a", "从旧库迁过来");
+
+        Assert.Equal("OLD-001", alias.AliasKey);
+        Assert.Equal(task.Id, alias.TaskId);
+        Assert.Equal("agent-a", alias.CreatedBy);
+
+        // 归一化：连字符与大小写都无所谓
+        var resolved = await NewService(host).ResolveAsync(project.Id, "old001");
+        var hit = Assert.Single(resolved);
+        Assert.Equal(task.Id, hit.TaskId);
+
+        var listed = await NewService(host).ListAsync(task.Id);
+        Assert.Single(listed);
+    }
+
+    [Fact]
+    public async Task 登记会进事件账本并带结构化载荷()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("迁移项目");
+        var task = await host.Tasks.CreateAsync(project.Id, "老需求");
+
+        await NewService(host).RegisterAsync(task.Id, "OLD-9", "agent-a", "重排前的老号");
+
+        var events = await host.Tasks.ListEventsAsync(task.Id);
+        var registered = Assert.Single(events, e => e.EventType == TaskEventTypes.KeyAliasRegistered);
+        Assert.Contains("OLD-9", registered.Note);
+        Assert.NotNull(registered.Payload);
+        Assert.Contains("\"aliasKey\":\"OLD-9\"", registered.Payload);
+    }
+
+    [Fact]
+    public async Task 旧号不能占用别的任务现行的编号()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("迁移项目");
+        var first = await host.Tasks.CreateAsync(project.Id, "第一条");
+        var second = await host.Tasks.CreateAsync(project.Id, "第二条");
+
+        // second 的现行编号是 REQ-002 —— 不能把它登记成 first 的旧号
+        var error = await Assert.ThrowsAsync<GuanfuException>(
+            () => NewService(host).RegisterAsync(first.Id, second.Key!));
+
+        Assert.Contains("现行编号", error.Message);
+        Assert.Contains(second.Key!, error.Message);
+    }
+
+    [Fact]
+    public async Task 自己的现行编号不用登记成旧号()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("迁移项目");
+        var task = await host.Tasks.CreateAsync(project.Id, "老需求");
+
+        var error = await Assert.ThrowsAsync<GuanfuException>(
+            () => NewService(host).RegisterAsync(task.Id, task.Key!));
+
+        Assert.Contains("不用登记", error.Message);
+    }
+
+    [Fact]
+    public async Task 一个旧号只能指向一条任务()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("迁移项目");
+        var first = await host.Tasks.CreateAsync(project.Id, "第一条");
+        var second = await host.Tasks.CreateAsync(project.Id, "第二条");
+
+        await NewService(host).RegisterAsync(first.Id, "LEGACY-1");
+
+        var error = await Assert.ThrowsAsync<GuanfuException>(
+            () => NewService(host).RegisterAsync(second.Id, "legacy-1"));
+
+        Assert.Contains("已经登记给另一条任务", error.Message);
+    }
+
+    [Fact]
+    public async Task 同一个任务重复登记同一个旧号是幂等的()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("迁移项目");
+        var task = await host.Tasks.CreateAsync(project.Id, "老需求");
+
+        var first = await NewService(host).RegisterAsync(task.Id, "LEGACY-1");
+        var again = await NewService(host).RegisterAsync(task.Id, "legacy-1");
+
+        Assert.Equal(first.Id, again.Id);
+        Assert.Single(await NewService(host).ListAsync(task.Id));
+    }
+
+    [Fact]
+    public async Task 别的项目的旧号查不到()
+    {
+        using var host = new GuanfuTestHost();
+        var mine = await host.Projects.CreateAsync("我的项目");
+        var other = await host.Projects.CreateAsync("别的项目");
+        var task = await host.Tasks.CreateAsync(mine.Id, "老需求");
+
+        await NewService(host).RegisterAsync(task.Id, "LEGACY-1");
+
+        Assert.Empty(await NewService(host).ResolveAsync(other.Id, "LEGACY-1"));
+        Assert.Single(await NewService(host).ResolveAsync(mine.Id, "LEGACY-1"));
+    }
+
+    [Fact]
+    public async Task 空旧号与控制字符被拒()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("迁移项目");
+        var task = await host.Tasks.CreateAsync(project.Id, "老需求");
+
+        await Assert.ThrowsAsync<GuanfuException>(() => NewService(host).RegisterAsync(task.Id, "  "));
+        await Assert.ThrowsAsync<GuanfuException>(() => NewService(host).RegisterAsync(task.Id, "---"));
+        await Assert.ThrowsAsync<GuanfuException>(() => NewService(host).RegisterAsync(task.Id, "A\u0001B"));
+    }
+
+    [Fact]
+    public async Task 删掉别名后旧号又查不到了()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("迁移项目");
+        var task = await host.Tasks.CreateAsync(project.Id, "老需求");
+
+        var alias = await NewService(host).RegisterAsync(task.Id, "LEGACY-1");
+        await NewService(host).RemoveAsync(alias.Id);
+
+        Assert.Empty(await NewService(host).ResolveAsync(project.Id, "LEGACY-1"));
+        Assert.Empty(await NewService(host).ListAsync(task.Id));
+    }
+
+    [Fact]
+    public async Task 看不见的任务的旧号解析不到()
+    {
+        using var host = new GuanfuTestHost();
+        var members = new MemberService(host.Db, host.Clock);
+        var alice = await members.CreateAsync("alice", "爱丽丝", "password-1");
+        var bob = await members.CreateAsync("bob", "鲍勃", "password-2");
+
+        var project = await host.Projects.CreateAsync("迁移项目");
+        var theirs = await host.Tasks.CreateAsync(project.Id, "别人的活");
+        await host.Tasks.SetAssignmentAsync(theirs.Id, "鲍勃", assigneeMemberId: bob.Id);
+
+        await NewService(host).RegisterAsync(theirs.Id, "LEGACY-1");
+
+        var scoped = new TaskKeyAliasService(host.Db, host.Clock,
+            new FakeScope(new MemberScope(alice.Id, "alice", "爱丽丝", MemberRole.Member)));
+
+        Assert.Empty(await scoped.ResolveAsync(project.Id, "LEGACY-1"));
+        await Assert.ThrowsAsync<NotFoundException>(() => scoped.ListAsync(theirs.Id));
+    }
+
+    [Fact]
+    public async Task 按编号找任务认不到现行编号时认旧号()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("迁移项目");
+        var task = await host.Tasks.CreateAsync(project.Id, "老需求");
+        await NewService(host).RegisterAsync(task.Id, "OLD-001", "agent-a", "从旧库迁过来");
+
+        var tools = new Guanfu.Mcp.GuanfuMcpTools(
+            host.Projects, host.Tasks, host.Approvals, host.Audit, host.Dependencies, host.Exports,
+            db: host.Db, keyAliases: NewService(host));
+
+        // 现行编号照旧能查到
+        var current = await tools.GetTaskByKeyAsync(project.Id, task.Key);
+        Assert.True(current.Ok);
+        Assert.Null(current.MatchedAlias);
+
+        // 旧号也能查到，并带回旧号与说明
+        var aliased = await tools.GetTaskByKeyAsync(project.Id, "old001");
+        Assert.True(aliased.Ok);
+        Assert.Equal(task.Id, Assert.Single(aliased.Tasks!).Id);
+        Assert.Equal("OLD-001", aliased.MatchedAlias);
+        Assert.Equal("从旧库迁过来", aliased.MatchedAliasNote);
+    }
+
+    [Fact]
+    public async Task 查不到时纠正清单里带着旧号()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("迁移项目");
+        var task = await host.Tasks.CreateAsync(project.Id, "老需求");
+        await NewService(host).RegisterAsync(task.Id, "OLD-001");
+
+        var tools = new Guanfu.Mcp.GuanfuMcpTools(
+            host.Projects, host.Tasks, host.Approvals, host.Audit, host.Dependencies, host.Exports,
+            db: host.Db, keyAliases: NewService(host));
+
+        var missing = await tools.GetTaskByKeyAsync(project.Id, "REQ-999");
+
+        Assert.False(missing.Ok);
+        Assert.Contains("旧编号别名都查过了", missing.Error);
+        Assert.Contains("OLD-001", missing.AvailableKeys!);
+        Assert.Contains(task.Key!, missing.AvailableKeys!);
+    }
+
+    private sealed class FakeScope(MemberScope? scope) : ICurrentMemberScope
+    {
+        public MemberScope? Current { get; set; } = scope;
+    }
+}

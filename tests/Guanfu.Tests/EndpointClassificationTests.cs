@@ -40,6 +40,9 @@ public class EndpointClassificationTests
         "POST /api/tasks/{taskId:guid}/assign",
         "POST /api/tasks/{taskId:guid}/dependencies",
         "DELETE /api/tasks/{taskId:guid}/dependencies/{dependsOnTaskId:guid}",
+        // 旧编号别名：迁移 / 重排之后让旧号仍能查到任务，登记与删除是 agent / CI 的正常工作面
+        "POST /api/tasks/{taskId:guid}/key-aliases",
+        "DELETE /api/tasks/{taskId:guid}/key-aliases/{aliasId:guid}",
         "POST /api/tasks/{taskId:guid}/status",
         "POST /api/tasks/{taskId:guid}/claim",
         "POST /api/tasks/{taskId:guid}/plan",

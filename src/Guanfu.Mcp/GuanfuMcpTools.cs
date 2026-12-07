@@ -32,7 +32,8 @@ public sealed class GuanfuMcpTools(
     IHandoffService? handoff = null,
     IMyWorkService? myWork = null,
     ILocalFileAccess? localFiles = null,
-    IArtifactService? artifacts = null)
+    IArtifactService? artifacts = null,
+    ITaskKeyAliasService? keyAliases = null)
 {
     /// <summary>
     /// 算出这次调用算在哪个项目上。
@@ -346,14 +347,37 @@ public sealed class GuanfuMcpTools(
 
         var found = await tasks.ListAsync(scope.ProjectId, null, null, null, key, null, cancellationToken);
 
+        if (found.Count == 0 && keyAliases is not null)
+        {
+            // 现行编号认不到 → 认旧号别名。旧号只能指向一条任务（唯一索引兜着），
+            // 但这里仍按「可能多条」处理：数据被手工改过时不至于丢结果。
+            var matched = await keyAliases.ResolveAsync(scope.ProjectId, key!, cancellationToken);
+            if (matched.Count > 0)
+            {
+                var ids = matched.Select(a => a.TaskId).Distinct().ToList();
+                var aliased = await tasks.ListAsync(
+                    scope.ProjectId, null, null, null, null, null, cancellationToken,
+                    taskIds: ids);
+                if (aliased.Count > 0)
+                {
+                    return new TaskLookupResult(true, null, aliased, null, matched[0].AliasKey, matched[0].Note);
+                }
+            }
+        }
+
         if (found.Count == 0)
         {
             // 把项目里现有的编号列出来，agent 能自己改对，而不是卡在这。
             // 用 SQL 粗筛（只取 Key 列 + 字母前缀 Like），不再把整个项目的任务全量加载进内存。
             var keys = await ListAvailableKeysAsync(scope.ProjectId, key!, cancellationToken);
+            if (keyAliases is not null)
+            {
+                var aliasKeys = await keyAliases.ListProjectAliasKeysAsync(scope.ProjectId, cancellationToken);
+                keys = keys.Concat(aliasKeys).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            }
 
             return TaskLookupResult.Fail(
-                $"项目里没有编号为 {key} 的任务。", keys);
+                $"项目里没有编号为 {key} 的任务（现行编号与旧编号别名都查过了）。", keys);
         }
 
         return new TaskLookupResult(true, null, found);
@@ -1185,7 +1209,11 @@ public sealed record TaskLookupResult(
     bool Ok,
     string? Error = null,
     IReadOnlyList<TaskSummaryDto>? Tasks = null,
-    IReadOnlyList<string>? AvailableKeys = null)
+    IReadOnlyList<string>? AvailableKeys = null,
+    /// <summary>命中的是**旧编号别名**时带上的旧号；现行编号命中时为空。</summary>
+    string? MatchedAlias = null,
+    /// <summary>登记这个旧号时留的说明。</summary>
+    string? MatchedAliasNote = null)
 {
     public static TaskLookupResult Fail(string error, IReadOnlyList<string>? available = null) =>
         new(false, error, null, available);

@@ -164,6 +164,7 @@ public static class UiText
         "task.type_changed" => "改类型",
         "task.details_changed" => "改标题或描述",
         "task.branch_bound" => "绑分支",
+        "task.key_alias_registered" => "登记旧编号",
         "task.schedule_pinned" => "调整排期",
         "task.handoff" => "交接",
         "review.round_opened" => "开评审",
@@ -202,9 +203,10 @@ public static class UiText
         "artifact.added" or "artifact.updated" => "wb-ev-cyan",
         "test.reported" => "wb-ev-green",
         "task.assigned" or "milestone.assigned" or "task.type_changed" or "task.details_changed"
-            or "task.schedule_pinned" => "wb-ev-amber",
+            or "task.schedule_pinned" or "task.key_alias_registered" => "wb-ev-amber",
         "review.round_opened" or "review.dimension_result" or "review.round_closed" or "review.round_reopened"
             or "review.findings_imported" or "review.finding_decided" or "review.spec_verdict"
+            or "review.history_findings_imported" or "review.history_finding_decided"
             or "review.dimension_claimed" or "review.spec_claimed" => "wb-ev-purple",
         "agent.launched" => "wb-ev-green",
         "task.branch_bound" or "task.claimed" or "task.released" or "task.handoff" => "wb-ev-cyan",
@@ -277,6 +279,8 @@ public static class UiText
         "guanfu_list_tasks" => "查看任务列表",
         "guanfu_get_task" => "查看任务",
         "guanfu_get_task_by_key" => "按编号找任务",
+        "guanfu_register_task_key_alias" => "登记旧编号",
+        "guanfu_list_task_key_aliases" => "查看旧编号",
         "guanfu_claim_task" => "认领任务",
         "guanfu_get_context" => "读取任务上下文",
         "guanfu_set_plan" => "回写开发计划",

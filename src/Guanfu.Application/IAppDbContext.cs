@@ -41,6 +41,7 @@ public interface IAppDbContext
     DbSet<ArtifactRevision> ArtifactRevisions { get; }
     DbSet<DeliveryPackage> DeliveryPackages { get; }
     DbSet<Member> Members { get; }
+    DbSet<TaskKeyAlias> TaskKeyAliases { get; }
 
     /// <summary>把版本验收检查与会改变验收结果的写入放在同一 SQLite 写事务中。</summary>
     Task<IDbContextTransaction> BeginWriteTransactionAsync(CancellationToken cancellationToken = default);
