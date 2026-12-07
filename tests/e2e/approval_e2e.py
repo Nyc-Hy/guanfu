@@ -141,7 +141,7 @@ def main() -> int:
 
         def request_write(statement: str, **arguments) -> dict:
             return mcp.call("db_execute", {
-                "projectId": project_id, "sql": statement, "waitSeconds": 1,
+                "projectId": project_id, "sql": statement,
                 "callerId": "e2e-agent", **arguments,
             })
 
@@ -153,7 +153,9 @@ def main() -> int:
         expect(not denied.get("ok") and "禁止写" in (denied.get("error") or ""), "禁写表直接拒绝")
         expect(not rest_json(rest, "GET", f"/api/approvals?projectId={project_id}"), "禁写不创建审批")
 
+        started = time.monotonic()
         pending = request_write(sql)
+        expect(time.monotonic() - started < 10, "需审批的首调在客户端超时前返回")
         approval_id = pending.get("approvalId")
         expect(bool(approval_id) and pending.get("approvalStatus") == "Pending", "未批准时 SQL 只创建待审审批")
         status, _ = rest_status(rest, "POST", f"/api/approvals/{approval_id}/decide",
@@ -284,7 +286,7 @@ def main() -> int:
             },
         )
 
-        no_token_status, _ = rest_status(
+        no_token_status, no_token_body = rest_status(
             rest,
             "POST",
             f"/api/milestones/{delivery_milestone['id']}/delivery/packages",
@@ -295,6 +297,8 @@ def main() -> int:
             no_token_status == 401,
             f"没人工凭证不该打得了交付包（实际 {no_token_status}）",
         )
+        expect(".human-token" in no_token_body and "GUANFU_HOME" in no_token_body,
+               "后台部署的 401 响应指明人工凭证落盘文件")
 
         with_token_status, body = rest_status(
             rest,

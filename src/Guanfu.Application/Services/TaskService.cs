@@ -153,7 +153,8 @@ public interface ITaskService
         string? author = null,
         DateTimeOffset? occurredAt = null,
         CancellationToken cancellationToken = default,
-        TaskEventSource source = TaskEventSource.Agent);
+        TaskEventSource source = TaskEventSource.Agent,
+        bool reviseByTitle = false);
 
     /// <summary>回写测试结果。<paramref name="occurredAt"/> 同上：实际发生时间（补报用）。</summary>
     Task<TestResultDto> ReportTestResultAsync(
@@ -179,7 +180,10 @@ public interface ITaskService
         Guid id,
         int eventLimit = 20,
         CancellationToken cancellationToken = default,
-        bool includeActivityDetails = true);
+        bool includeActivityDetails = true,
+        bool excludeContent = false,
+        int artifactOffset = 0,
+        int? artifactLimit = null);
 
     /// <summary>
     /// 设置分派信息：负责人、优先级、截止日、权重。
@@ -1369,20 +1373,46 @@ public sealed class TaskService(
         string? author = null,
         DateTimeOffset? occurredAt = null,
         CancellationToken cancellationToken = default,
-        TaskEventSource source = TaskEventSource.Agent)
+        TaskEventSource source = TaskEventSource.Agent,
+        bool reviseByTitle = false)
     {
+        await using var transaction = reviseByTitle ? await db.BeginWriteTransactionAsync(cancellationToken) : null;
         author = ResolveActor(author);
-        var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == id, cancellationToken)
+        var task = await db.Tasks.VisibleTo(Scope).FirstOrDefaultAsync(t => t.Id == id, cancellationToken)
                    ?? throw new NotFoundException("任务", id);
 
         var recordedAt = clock.UtcNow;
         var happenedAt = ResolveOccurredAt(occurredAt, recordedAt);
 
+        title = string.IsNullOrWhiteSpace(title) ? type.ToString() : title.Trim();
+        if (reviseByTitle)
+        {
+            var matches = await db.Artifacts.AsNoTracking()
+                .Where(a => a.TaskId == id && a.Title == title)
+                .Select(a => new { a.Id, a.Type }).Take(2).ToListAsync(cancellationToken);
+            if (matches.Count > 1)
+            {
+                throw new GuanfuException("任务中已有多条同标题产物，请用 guanfu_update_artifact 按 artifactId 更新指定条目。");
+            }
+            if (matches.Count == 1)
+            {
+                if (matches[0].Type != type)
+                {
+                    throw new GuanfuException("同标题产物的类型不同。请核对类型或为新产物另起标题。");
+                }
+                var current = await db.Artifacts.AsNoTracking().SingleAsync(a => a.Id == matches[0].Id, cancellationToken);
+                var revised = await ArtifactService.ReviseAsync(db, current, title, content, author, null, recordedAt,
+                    source, cancellationToken, externalPath, commitSha, branch, OccurredAtIfBackdated(happenedAt, recordedAt));
+                await transaction!.CommitAsync(cancellationToken);
+                return revised;
+            }
+        }
+
         var artifact = new Artifact
         {
             TaskId = id,
             Type = type,
-            Title = string.IsNullOrWhiteSpace(title) ? type.ToString() : title.Trim(),
+            Title = title,
             Content = content,
             ExternalPath = externalPath,
             CommitSha = commitSha,
@@ -1421,6 +1451,7 @@ public sealed class TaskService(
         });
 
         await db.SaveChangesAsync(cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
         return ToArtifactDto(artifact);
     }
 
@@ -1626,7 +1657,9 @@ public sealed class TaskService(
             throw new NotFoundException("任务", id);
         }
 
-        var artifactCount = await db.Artifacts.CountAsync(artifact => artifact.TaskId == id, cancellationToken);
+        var artifacts = await db.Artifacts.Where(a => a.TaskId == id).GroupBy(a => a.TaskId)
+            .Select(g => new { Total = g.Count(), Documents = g.Count(a => ArtifactService.DocumentTypes.Contains(a.Type)) })
+            .SingleOrDefaultAsync(cancellationToken);
         var events = db.StatusEvents.AsNoTracking().Where(evt => evt.TaskId == id);
         var groups = await events.GroupBy(evt => evt.EventType).Select(group => new { Type = group.Key, Count = group.Count() })
             .ToListAsync(cancellationToken);
@@ -1635,9 +1668,9 @@ public sealed class TaskService(
             .OrderByDescending(evt => evt.OccurredAt ?? evt.CreatedAt).ThenByDescending(evt => evt.Id)
             .FirstOrDefaultAsync(cancellationToken);
 
-        return new(artifactCount, groups.Sum(group => group.Count),
+        return new(artifacts?.Total ?? 0, groups.Sum(group => group.Count),
             groups.Select(group => group.Type).OfType<string>().Where(type => type.Length > 0).ToList(),
-            handoffCount, handoff is null ? null : ToEventDto(handoff));
+            handoffCount, handoff is null ? null : ToEventDto(handoff), artifacts?.Documents ?? 0);
     }
 
     /// <summary>归档 / 取消归档。归档不是删除 —— 流水、产物、评审全都留着。</summary>
@@ -1872,7 +1905,10 @@ public sealed class TaskService(
         Guid id,
         int eventLimit = 20,
         CancellationToken cancellationToken = default,
-        bool includeActivityDetails = true)
+        bool includeActivityDetails = true,
+        bool excludeContent = false,
+        int artifactOffset = 0,
+        int? artifactLimit = null)
     {
         var task = await db.Tasks.AsNoTracking()
             .VisibleTo(Scope)
@@ -1890,11 +1926,19 @@ public sealed class TaskService(
         var documents = await RelatedDocumentsQuery(db, id, task.ProjectId, task.MilestoneId)
             .ToListAsync(cancellationToken);
 
-        List<Artifact> artifacts = !includeActivityDetails ? [] : await db.Artifacts
-            .AsNoTracking()
-            .Where(a => a.TaskId == id)
-            .OrderBy(a => a.CreatedAt)
-            .ToListAsync(cancellationToken);
+        List<ArtifactDto> artifacts = [];
+        int? artifactTotal = null;
+        if (includeActivityDetails)
+        {
+            var query = db.Artifacts.AsNoTracking().Where(a => a.TaskId == id);
+            IQueryable<Artifact> page = query.OrderBy(a => a.CreatedAt).ThenBy(a => a.Id).Skip(Math.Max(artifactOffset, 0));
+            if (artifactLimit.HasValue)
+            {
+                artifactTotal = await query.CountAsync(cancellationToken);
+                page = page.Take(Math.Clamp(artifactLimit.Value, 0, 100));
+            }
+            artifacts = await ArtifactService.ProjectRows(page, !excludeContent).ToListAsync(cancellationToken);
+        }
 
         List<StatusEvent> events = !includeActivityDetails ? [] : await db.StatusEvents
             .AsNoTracking()
@@ -1932,10 +1976,10 @@ public sealed class TaskService(
             projectContext,
             plan is null ? null : ToPlanDto(plan),
             documents.Select(ToDocumentDto).ToList(),
-            artifacts.Select(ToArtifactDto).ToList(),
+            artifacts,
             events.Select(ToEventDto).ToList(),
             TaskStatusMachine.AllowedFrom(task.Status).Select(s => s.ToString()).ToList(),
-            specDto);
+            specDto, artifactTotal);
     }
 
 
@@ -2322,7 +2366,10 @@ public sealed class TaskService(
         a.CommitSha,
         a.Branch,
         a.Author,
-        a.CreatedAt);
+        a.CreatedAt,
+        a.Revision,
+        a.UpdatedAt,
+        a.EditedBy);
 
     internal static PlanDto ToPlanDto(Plan p) => new(
         p.Id,

@@ -16,7 +16,8 @@ public sealed record BindSessionToolResult(
     bool Ok,
     AgentSessionDto? Session,
     string? Error = null,
-    IReadOnlyList<string>? CandidateProjects = null);
+    IReadOnlyList<string>? CandidateProjects = null,
+    string? NextCallHint = null);
 
 /// <summary>
 /// 从 HTTP 头里认出「当前这次调用属于哪个会话」。
@@ -205,7 +206,7 @@ public sealed class SessionMcpTools(
     [McpServerTool(Name = "guanfu_bind_session")]
     [Description(
         "把当前这次干活绑定到观复里的项目：传你所在仓库的绝对路径，观复会找到绑定了这个仓库的项目，" +
-        "并记住本次会话。之后所有工具调用都会自动归属到该项目与任务，不用再自己传 projectId。" +
+        "后续请求沿用同一 Mcp-Session-Id 时自动归属；无状态客户端请传 session.projectId，或在后续请求头 X-Guanfu-Session 填 session.id。" +
         "同一个仓库被多个项目绑过时，返回候选项目名 —— 照着挑一个再传 projectId 绑一次。")]
     public async Task<BindSessionToolResult> BindSessionAsync(
         string repoPath,
@@ -248,6 +249,10 @@ public sealed class SessionMcpTools(
             return new BindSessionToolResult(false, null, bound.Error, bound.CandidateProjects);
         }
 
+        var hint = string.IsNullOrWhiteSpace(mcpSessionId)
+            ? $"后续工具请传 projectId={bound.Session.ProjectId}，或随请求发送 X-Guanfu-Session: {bound.Session.Id}。"
+            : "后续请求沿用本次 Mcp-Session-Id 时可省略 projectId。";
+
         // 顺手把任务挂上：agent 说「我在干 REQ-001」，这次会话的归属就定死了。
         if (!string.IsNullOrWhiteSpace(taskKey))
         {
@@ -268,10 +273,10 @@ public sealed class SessionMcpTools(
 
             var attached = await sessions.AttachTaskAsync(bound.Session.Id, task.Id, cancellationToken);
 
-            return new BindSessionToolResult(true, attached ?? bound.Session);
+            return new BindSessionToolResult(true, attached ?? bound.Session, NextCallHint: hint);
         }
 
-        return new BindSessionToolResult(true, bound.Session);
+        return new BindSessionToolResult(true, bound.Session, NextCallHint: hint);
     }
 
     [McpServerTool(Name = "guanfu_get_session")]
@@ -288,7 +293,7 @@ public sealed class SessionMcpTools(
             return new BindSessionToolResult(
                 false,
                 null,
-                "当前调用没有绑定会话。先调 guanfu_bind_session 绑定你所在的仓库。");
+                "当前请求没有可识别的会话。项目工具可直接传 projectId；已绑定时请随请求发送返回的 session.id（X-Guanfu-Session）。");
         }
 
         return new BindSessionToolResult(true, current);

@@ -261,6 +261,8 @@ public static class UiText
         "guanfu_set_plan" => "回写开发计划",
         "guanfu_update_status" => "推进状态",
         "guanfu_add_artifact" => "登记产物",
+        "guanfu_update_artifact" => "更新产物",
+        "guanfu_get_artifact" => "读取产物",
         "guanfu_report_test_result" => "回写测试结果",
         "guanfu_post_event" => "写一条动态",
         "guanfu_list_events" => "查看事件流水",

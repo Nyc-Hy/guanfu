@@ -19,7 +19,7 @@ public static class ApprovalUiGuard
     public const string MissingTokenMessage = "请先提供人工凭证再裁决审批。";
 
     /// <summary>凭证不对时给用户看的话。</summary>
-    public const string InvalidTokenMessage = "人工凭证不对。请从启动观复的控制台复制正确的 token 再试。";
+    public const string InvalidTokenMessage = "人工凭证不对。请从服务端数据目录的 .human-token 文件或启动控制台复制正确的凭证 再试。";
 
     /// <summary>手上的凭证与服务端 token 是否一致。</summary>
     public static bool CanDecide(string? presentedToken, string expectedToken) =>
@@ -149,7 +149,7 @@ public sealed class UiTokenGate
         }
         else
         {
-            Hint = "没能自动取到人工凭证（远程访问时这是正常的）。请从启动观复的控制台复制 token 粘贴到上面。";
+            Hint = "没能自动取到人工凭证（远程访问时这是正常的）。请从服务端数据目录的 .human-token 文件或启动控制台复制凭证 粘贴到上面。";
         }
     }
 }

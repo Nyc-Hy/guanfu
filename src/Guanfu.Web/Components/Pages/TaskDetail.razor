@@ -89,10 +89,10 @@ else
         <div class="wb-panel">
             <p class="wb-error">@TokenAction 需要人工凭证。</p>
             <p class="wb-muted">
-                在本机打开观复时会自动获取；远程访问请从启动观复的控制台复制人工 token，粘贴到下面。
+                在本机打开观复时会自动获取；远程访问请从服务端数据目录的 .human-token 文件或启动控制台复制人工凭证，粘贴到下面。
             </p>
             <div class="wb-form-row">
-                <input class="wb-input" type="password" placeholder="人工 token（控制台里那串）"
+                <input class="wb-input" type="password" placeholder="人工凭证"
                        @oninput="OnTokenInputChanged" />
                 <button class="wb-btn wb-btn-primary"
                         disabled="@string.IsNullOrWhiteSpace(TokenInput)"
@@ -117,7 +117,7 @@ else
                 </button>
                 <button class="wb-tab @(ActiveTab == "docs" ? "wb-tab-active" : "")" role="tab"
                         aria-selected="@(ActiveTab == "docs")" @onclick='() => GoTab("docs")'>
-                    文档 <span class="wb-count">@OwnDocumentCount</span>
+                    文档 <span class="wb-count">@VisibleDocumentCount</span>
                 </button>
                 <button class="wb-tab @(ActiveTab == "review" ? "wb-tab-active" : "")" role="tab"
                         aria-selected="@(ActiveTab == "review")" @onclick='() => GoTab("review")'>
@@ -218,6 +218,11 @@ else
                 @* 这个活自己挂的文档：上传、列表、就地查看 —— 与迭代页、项目页的「文档」页签共用一个面板 *@
                 <DocumentPanel Owner="taskDocumentsOwner" Changed="DocumentsChangedAsync" />
             </section>
+
+            @if (ActivityOverview?.DocumentArtifactCount > 0)
+            {
+                <TaskArtifactList @key="TaskId" TaskId="TaskId" RefreshVersion="ActivityVersion" DocumentLinksOnly="true" />
+            }
 
             @* 所在迭代版本、所属项目上挂的文档：这个活该照着做的共用材料 ——
                需求文档多半挂在迭代上（先有迭代再有任务）。在这儿只能看，改要回到它挂的那一层。 *@
@@ -1217,7 +1222,7 @@ else
     private DocumentOwner taskDocumentsOwner => DocumentOwner.OfTask(TaskId);
 
     /// <summary>页签上数的是这个任务自己的文档 —— 迭代、项目上的不算进来。</summary>
-    private int OwnDocumentCount => Context?.Documents.Count(d => d.TaskId is not null) ?? 0;
+    private int VisibleDocumentCount => (Context?.Documents.Count ?? 0) + (ActivityOverview?.DocumentArtifactCount ?? 0);
 
     /// <summary>
     /// 上下文包里不挂在任务上的那些文档：所在迭代版本、所属项目上的。

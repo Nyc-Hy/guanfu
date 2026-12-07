@@ -16,7 +16,11 @@ public sealed record DbQueryToolResult(
     bool Truncated,
     int RowLimit,
     long DurationMs,
-    string? Error = null);
+    string? Error = null,
+    Guid? ConnectionId = null,
+    string? ConnectionName = null,
+    string? Server = null,
+    string? Database = null);
 
 /// <summary>
 /// db_execute 的统一返回：
@@ -90,21 +94,23 @@ public sealed class DatabaseMcpTools(
         }
 
         throw new GuanfuException(
-            "当前调用没有绑定项目，也没有传 projectId。请先调用 guanfu_bind_session。");
+            "当前调用没有绑定项目。请显式传 projectId。");
     }
 
     [McpServerTool(Name = "db_query")]
     [Description(
-        "只读查询项目配置的 SQL Server 数据库。返回列名与行数据，执行记录保留有上限的查询结果快照。" +
+        "只读查询 SQL Server。用 db_list_connections 查看连接，传 connectionId 或 connectionName 选库，省略则用默认连接。返回实际连接名、服务器、数据库和行集。" +
         "只放行能确认为只读的语句（SELECT / WITH…SELECT 等）；" +
         "写操作或认不出来的语句会被拒，请改用 db_execute（会走人工审批）。" +
         "已绑定会话时不用传 projectId。")]
     public async Task<DbQueryToolResult> QueryAsync(
         Guid? projectId = null,
         string? sql = null,
-        string? callerId = null,
+        [Description("审计里的调用者标识。传此参数时请同时用 connectionId 或 connectionName 指定数据库。")] string? callerId = null,
         int maxRows = 200,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Guid? connectionId = null,
+        string? connectionName = null)
     {
         var started = clock.UtcNow;
 
@@ -123,8 +129,7 @@ public sealed class DatabaseMcpTools(
 
             scope = await ResolveScopeAsync(projectId, cancellationToken);
 
-            config = await connections.GetAsync(scope.ProjectId, null, cancellationToken)
-                     ?? throw new GuanfuException("该项目没有配置数据库连接。");
+            config = await ResolveQueryConnectionAsync(scope.ProjectId, connectionId, connectionName, callerId, cancellationToken);
 
             // 先判定语句性质：认不出来也要拦，而且要说清「请改用 db_execute」。
             // 拦下来的记 denied，不记 error —— 这不是执行失败，是策略拦的。
@@ -152,7 +157,8 @@ public sealed class DatabaseMcpTools(
                     callerId: callerId ?? scope.AgentId,
                     started, cancellationToken);
 
-                return new DbQueryToolResult(false, [], [], false, maxRows, 0, reason);
+                return new DbQueryToolResult(false, [], [], false, maxRows, 0, reason,
+                    config?.Id, config?.Name, config?.Server, config?.Database);
             }
 
             // 表级规则：AllowRead=false 的表不许读。
@@ -187,7 +193,8 @@ public sealed class DatabaseMcpTools(
                     callerId: callerId ?? scope.AgentId,
                     started, cancellationToken);
 
-                return new DbQueryToolResult(false, [], [], false, maxRows, 0, readReason);
+                return new DbQueryToolResult(false, [], [], false, maxRows, 0, readReason,
+                    config?.Id, config?.Name, config?.Server, config?.Database);
             }
 
             var result = await runner.QueryAsync(config, sql, Math.Clamp(maxRows, 1, 5000), cancellationToken);
@@ -212,7 +219,8 @@ public sealed class DatabaseMcpTools(
                 started, CancellationToken.None, new DbQuerySnapshot(result.Columns, result.Rows, result.Truncated));
 
             return new DbQueryToolResult(
-                true, result.Columns, result.Rows, result.Truncated, result.RowLimit, duration);
+                true, result.Columns, result.Rows, result.Truncated, result.RowLimit, duration,
+                ConnectionId: config.Id, ConnectionName: config.Name, Server: config.Server, Database: config.Database);
         }
         catch (Exception ex)
         {
@@ -239,15 +247,45 @@ public sealed class DatabaseMcpTools(
             }
 
             // 不抛异常：MCP 会把异常吞成一句泛化信息，agent 就看不到原因了
-            return new DbQueryToolResult(false, [], [], false, maxRows, 0, ex.Message);
+            return new DbQueryToolResult(false, [], [], false, maxRows, 0, ex.Message,
+                    config?.Id, config?.Name, config?.Server, config?.Database);
         }
+    }
+
+    private async Task<DbConnectionConfig> ResolveQueryConnectionAsync(Guid projectId, Guid? id,
+        string? name, string? callerId, CancellationToken ct)
+    {
+        if (id.HasValue && name is not null)
+        {
+            throw new GuanfuException("connectionId 和 connectionName 请选择一个。");
+        }
+
+        if (callerId is not null && id is null && name is null)
+        {
+            throw new GuanfuException("callerId 仅用于审计。请用 connectionId 或 connectionName 明确选择查询库。");
+        }
+
+        if (name is not null)
+        {
+            var configured = await connections.ListAsync(projectId, ct);
+            var matches = configured.Where(c => string.Equals(c.Name, name.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+            return matches.Count switch
+            {
+                1 => matches[0],
+                0 => throw new GuanfuException($"当前项目找不到连接「{name}」。请用 db_list_connections 查看。"),
+                _ => throw new GuanfuException($"当前项目有多个连接名为「{name}」。请用 connectionId 选择。")
+            };
+        }
+
+        return await connections.GetAsync(projectId, id, ct)
+            ?? throw new GuanfuException(id.HasValue ? "当前项目找不到该 connectionId。" : "该项目没有配置默认数据库连接。");
     }
 
     [McpServerTool(Name = "db_execute")]
     [McpRequiresApproval]
     [Description(
         "执行写操作（INSERT / UPDATE / DELETE / DDL）。必须人工审批通过后才会真正执行。" +
-        "首次调用会生成一条审批请求并等待人工决定（waitSeconds 内没批就返回 pending）。" +
+        "需审批时默认立即返回 Pending 和 approvalId。用 guanfu_get_approval 查询，或显式传 waitSeconds 限时等待。" +
         "如果审批是在之后才通过的，用 approvalId 再次调用本工具即可直接执行——这就是令牌式续跑。" +
         "注意：续跑时执行的 SQL 必须和当初审批的那条完全一致，且默认数据库连接不能变，否则会被拒。" +
         "只有当每一条语句都是可识别目标表的写、且这些表都配了免审批写时，才不用等人工。" +
@@ -256,7 +294,7 @@ public sealed class DatabaseMcpTools(
         Guid? projectId = null,
         string? sql = null,
         string? callerId = null,
-        int waitSeconds = 60,
+        int waitSeconds = 0,
         Guid? taskId = null,
         Guid? approvalId = null,
         CancellationToken cancellationToken = default)

@@ -45,7 +45,7 @@ FAILURES: list[str] = []
 
 
 class Mcp:
-    """极简 MCP over Streamable HTTP 客户端（无 session id 的无状态模式）。"""
+    """极简 MCP over Streamable HTTP 客户端。"""
 
     def __init__(self, base_url: str, headers: dict | None = None, with_human_token: bool = True):
         self.base = base_url.rstrip("/") + "/mcp"
@@ -114,20 +114,28 @@ class Mcp:
 
     def call(self, tool: str, args: dict):
         """返回工具结果。工具不抛异常，失败也有结构化的 ok/error。"""
-        response = self._rpc("tools/call", {"name": tool, "arguments": args})
+        response = self.call_rpc(tool, args)
         if "error" in response:
             return {"ok": False, "error": f"RPC error: {response['error']}"}
 
         result = response.get("result", {})
-        if result.get("isError"):
-            texts = [c.get("text", "") for c in result.get("content", [])]
-            return {"ok": False, "error": texts[0] if texts else "isError"}
-
-        text = result.get("content", [{}])[0].get("text", "")
+        text = (result.get("content") or [{}])[0].get("text", "")
         try:
-            return json.loads(text)
+            payload = json.loads(text)
         except json.JSONDecodeError:
-            return {"ok": False, "error": f"non-json response: {text[:200]}"}
+            return {"ok": False, "error": text or "工具没有返回 JSON"}
+        if result.get("isError") and not (isinstance(payload, dict) and payload.get("ok") is False):
+            return {"ok": False, "error": text}
+        return payload
+
+    def call_rpc(self, tool: str, args: dict):
+        params = {"name": tool, "arguments": args}
+        if version := self.headers.get("MCP-Protocol-Version"):
+            params["_meta"] = {
+                "io.modelcontextprotocol/protocolVersion": version,
+                "io.modelcontextprotocol/clientCapabilities": {},
+            }
+        return self._rpc("tools/call", params)
 
 
 def expect(condition: bool, label: str):
@@ -302,6 +310,44 @@ def main() -> int:
         artifact.get("content") == "# 本地测试报告\n\n全部通过",
         f"产物按本地路径读正文，内容不经过工具参数（{str(artifact)[:160]}）",
     )
+    revised_args = {"taskId": local_task, "title": local_report, "type": "TestReport",
+                    "content": "复验😀" + "报告正文" * 6000}
+    revised = bare.call("guanfu_add_artifact", revised_args)
+    retry = bare.call("guanfu_add_artifact", revised_args)
+    expect(revised.get("id") == artifact["id"] and revised.get("revision") == 2
+           and retry.get("revision") == 2, "同标题重传沿用原 ID，重复请求不新增版本")
+    history = rest_json(rest, "GET", f"/api/tasks/{local_task}/artifacts/{artifact['id']}/revisions")
+    expect([row["version"] for row in history] == [2, 1]
+           and history[1]["content"] == artifact["content"], "重传后仍能读取上一版正文")
+
+    updated = bare.call("guanfu_update_artifact", {"taskId": local_task, "artifactId": artifact["id"],
+                                                  "title": "已更新的测试报告"})
+    expect(updated.get("revision") == 3, "可按产物 ID 更新并递增版本")
+    bare.call("guanfu_add_artifact", {"taskId": local_task, "title": "部署 SQL", "type": "SqlScript",
+                                     "content": "SELECT 1"})
+    first = bare.call("guanfu_get_context", {"taskId": local_task, "artifactLimit": 1})
+    second = bare.call("guanfu_get_context", {"taskId": local_task, "artifactLimit": 1, "artifactOffset": 1})
+    returned = (first.get("artifacts") or []) + (second.get("artifacts") or [])
+    expect(first.get("artifactTotal") == 2 and len({a["id"] for a in returned}) == 2
+           and all(a.get("content") is None for a in returned), "上下文产物默认不带正文，可分页且总数准确")
+    with_content = bare.call("guanfu_get_context", {"taskId": local_task, "excludeContent": False})
+    expect(any(a.get("id") == artifact["id"] and a.get("content") == revised_args["content"]
+               for a in with_content.get("artifacts", [])), "显式要求正文时也可从上下文读取")
+    page = bare.call("guanfu_get_artifact", {"taskId": local_task, "artifactId": artifact["id"], "limit": 3})
+    expect((page.get("artifact") or {}).get("content") == "复验😀" and page.get("nextOffset") == 4,
+           "大产物分段读取时保留完整字符和下一段位置")
+    next_page = bare.call("guanfu_get_artifact", {"taskId": local_task, "artifactId": artifact["id"],
+                                                 "offset": page.get("nextOffset", 0), "limit": 4})
+    expect((next_page.get("artifact") or {}).get("content") == "报告正文", "可从上一段的 nextOffset 续读产物")
+
+    with urllib.request.urlopen(f"{rest}/tasks/{local_task}?tab=docs", timeout=10) as response:
+        task_docs = html.unescape(response.read().decode())
+    expect("已更新的测试报告" in task_docs, "任务文档页列出登记在产出中的报告")
+    expect(f"tab=deliver&artifact={artifact['id']}" in task_docs, "任务文档页链接到具体产出原件")
+    expect("部署 SQL" not in task_docs, "脚本不出现在文档列表")
+    with urllib.request.urlopen(f"{rest}/tasks/{local_task}?tab=deliver&artifact={artifact['id']}", timeout=10) as response:
+        opened = html.unescape(response.read().decode())
+    expect("复验😀报告正文" in opened, "打开文档页链接时直接展开对应产物正文")
     shutil.rmtree(local_dir, ignore_errors=True)
 
     def move_to_review(task_id: str):
@@ -332,6 +378,11 @@ def main() -> int:
 
     print("\n-- 按编号找任务（人说的是 req001） --")
     task_id = new_task("REQ-001")
+    rejected = mcp.call_rpc("guanfu_update_status", {"taskId": task_id, "status": "Review"}).get("result", {})
+    details = json.loads(rejected["content"][0]["text"])
+    expect(rejected.get("isError") is True and details.get("ok") is False
+           and "DocsReady" in (details.get("allowedTransitions") or []),
+           "非法流转返回 MCP isError，并保留允许迁移列表")
     for spoken in ["req001", "REQ-001", "Req-001"]:
         found = mcp.call("guanfu_get_task_by_key", {"projectId": project_id, "key": spoken})
         tasks = found.get("tasks") or []

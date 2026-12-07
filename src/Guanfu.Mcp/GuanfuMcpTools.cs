@@ -31,7 +31,8 @@ public sealed class GuanfuMcpTools(
     ITaskUsageService? usage = null,
     IHandoffService? handoff = null,
     IMyWorkService? myWork = null,
-    ILocalFileAccess? localFiles = null)
+    ILocalFileAccess? localFiles = null,
+    IArtifactService? artifacts = null)
 {
     /// <summary>
     /// 算出这次调用算在哪个项目上。
@@ -55,7 +56,7 @@ public sealed class GuanfuMcpTools(
         }
 
         throw new GuanfuException(
-            "当前调用没有绑定项目，也没有传 projectId。请先调用 guanfu_bind_session。");
+            "当前调用没有绑定项目。请显式传 projectId。");
     }
 
     /// <summary>
@@ -560,18 +561,22 @@ public sealed class GuanfuMcpTools(
     [McpServerTool(Name = "guanfu_get_context")]
     [Description(
         "一次性取回干活所需的全部上下文：任务信息、关联文档、已有计划、产物、最近事件、当前允许的状态迁移、git 分支与 HEAD。" +
-        "先调这个，再决定做什么，避免反复零散调用。" +
+        "默认只取前 50 条产物的元数据。按 artifactOffset / artifactLimit 翻页（最多 100 条）；excludeContent=false 可含正文，大文件用 guanfu_get_artifact 分段读。" +
         "taskId 不给就用 taskKey（如 REQ-001），可用 projectId 指定项目。")]
     public async Task<TaskContextDto> GetContextAsync(
         Guid? taskId = null,
         int eventLimit = 20,
         string? taskKey = null,
         CancellationToken cancellationToken = default,
-        Guid? projectId = null)
+        Guid? projectId = null,
+        bool excludeContent = true,
+        int artifactOffset = 0,
+        int artifactLimit = 50)
     {
         var id = await ResolveTaskIdAsync(taskId, taskKey, cancellationToken, projectId);
 
-        return await tasks.GetContextAsync(id, eventLimit, cancellationToken);
+        return await tasks.GetContextAsync(id, eventLimit, cancellationToken,
+            excludeContent: excludeContent, artifactOffset: artifactOffset, artifactLimit: artifactLimit);
     }
 
     [McpServerTool(Name = "guanfu_set_plan")]
@@ -644,7 +649,7 @@ public sealed class GuanfuMcpTools(
 
     [McpServerTool(Name = "guanfu_add_artifact")]
     [Description(
-        "上传开发过程产物（代码变更摘要、测试报告、部署单、commit 等）。" +
+        "登记开发产物。同一任务同标题重传会更新原产物，内容和元数据都相同时保留当前版本；遇到历史重名请按 artifactId 更新。" +
         "**脚本类产物用 SqlScript（SQL 脚本）或 Script（其它脚本）** —— " +
         "它们会被归档，并可随迭代版本打包交付。" +
         "调用方与观复在同一台机器上时（单人形态），文本产物可以直接给 localPath（本地文件的绝对路径）：" +
@@ -679,8 +684,40 @@ public sealed class GuanfuMcpTools(
         author = await ResolveActorAsync(author, cancellationToken);
 
         return await tasks.AddArtifactAsync(
-            taskId, artifactType, title, content, externalPath, commitSha, branch, author, occurredAt, cancellationToken);
+            taskId, artifactType, title, content, externalPath, commitSha, branch, author, occurredAt, cancellationToken,
+            reviseByTitle: true);
     }
+
+    [McpServerTool(Name = "guanfu_update_artifact")]
+    [Description("按任务和产物 ID 修改标题或正文，保留版本历史。可用 localPath 提交本机文本文件。")]
+    public async Task<ArtifactDto> UpdateArtifactAsync(Guid taskId, Guid artifactId, string? title = null,
+        string? content = null, string? localPath = null, string? note = null, string? editor = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (localPath is not null) content = await ReadLocalTextAsync(localPath, cancellationToken);
+        editor = await ResolveActorAsync(editor, cancellationToken);
+        return await ArtifactService.UpdateAsync(taskId, artifactId, title, content, editor, note,
+            cancellationToken, TaskEventSource.Agent);
+    }
+
+    [McpServerTool(Name = "guanfu_get_artifact")]
+    [Description("读取一个产物和一段正文。offset 从 0 开始，limit 默认 8000（最多 16000 个 UTF-16 单元）。用返回的 nextOffset 接着读，null 表示读完。")]
+    public async Task<ArtifactContentPage> GetArtifactAsync(Guid taskId, Guid artifactId, int offset = 0,
+        int limit = 8000, CancellationToken cancellationToken = default)
+    {
+        var artifact = await ArtifactService.GetAsync(taskId, artifactId, cancellationToken);
+        var content = artifact.Content;
+        var length = content?.Length ?? 0;
+        if (offset < 0 || offset > length || limit < 1 || (offset < length && char.IsLowSurrogate(content![offset])))
+        {
+            throw new GuanfuException("正文偏移或长度无效，请从 offset=0 开始并沿用 nextOffset。");
+        }
+        var end = offset + Math.Min(length - offset, Math.Min(limit, 16000));
+        if (end < length && char.IsLowSurrogate(content![end])) end++;
+        return new(artifact with { Content = content?[offset..end] }, length, end < length ? end : null);
+    }
+
+    private IArtifactService ArtifactService => artifacts ?? throw new InvalidOperationException("产物服务未注册。");
 
     /// <summary>
     /// 按本地路径读一篇文本当产物正文。

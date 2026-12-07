@@ -137,6 +137,9 @@ def main() -> int:
         decided = rest_json(url, "POST", f"/api/approvals/{approval_id}/decide",
                             {"approve": True, "decidedBy": "e2e-human", "reason": "可以跑"})
         expect(decided.get("status") == "Approved", f"审批应已批准（实际 {decided.get('status')}）")
+        waiting = mcp.call("db_execute", {"projectId": project_id, "sql": "UPDATE dbo.Probe SET Id = 2"})
+        expect(waiting.get("approvalStatus") == "Pending" and waiting.get("approvalId") != approval_id,
+               "另一个写入只登记待审")
 
         # ---- 3 执行途中把服务杀了 ----
         def execute() -> None:
@@ -177,6 +180,9 @@ def main() -> int:
 
         after = rest_json(url, "GET", "/api/approvals")
         row = next((a for a in after if a.get("id") == approval_id), None)
+        preserved = next((a for a in after if a.get("id") == waiting.get("approvalId")), None)
+        expect(preserved is not None and preserved.get("status") == "Pending",
+               "重启后未到期的待审单仍可审批")
 
         expect(row is not None, "重启后应还能查到那条审批")
         if row is not None:

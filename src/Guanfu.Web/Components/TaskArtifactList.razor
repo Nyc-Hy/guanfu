@@ -2,18 +2,21 @@
 
 <section class="wb-panel">
     <div class="wb-card-head">
-        <h3>登记的产物</h3>
+        <h3>@(DocumentLinksOnly ? "登记在产出里的文档" : "登记的产物")</h3>
         <button type="button" class="wb-btn" disabled="@Loading" @onclick="() => LoadAsync(Page.PageIndex)">刷新</button>
     </div>
     <TransientNotice Error="Error" />
     <div class="wb-filter-bar">
-        <select class="wb-input" aria-label="产物类型" @bind="TypeFilter" @bind:after="FiltersChangedAsync">
-            <option value="">全部类型</option>
-            @foreach (var type in Enum.GetValues<ArtifactType>())
-            {
-                <option value="@type">@UiText.ArtifactTypeLabel(type)</option>
-            }
-        </select>
+        @if (!DocumentLinksOnly)
+        {
+            <select class="wb-input" aria-label="产物类型" @bind="TypeFilter" @bind:after="FiltersChangedAsync">
+                <option value="">全部类型</option>
+                @foreach (var type in Enum.GetValues<ArtifactType>())
+                {
+                    <option value="@type">@UiText.ArtifactTypeLabel(type)</option>
+                }
+            </select>
+        }
         <input class="wb-input" type="search" aria-label="搜索产物" placeholder="按标题或路径搜索"
                @bind="Keyword" @bind:after="FiltersChangedAsync" />
     </div>
@@ -53,12 +56,19 @@
                             <td>@(row.Author ?? "—")</td>
                             <td class="wb-muted">@UiText.AbsoluteTime(row.UpdatedAt ?? row.CreatedAt)</td>
                             <td class="wb-history-actions">
-                                <button type="button" class="wb-btn wb-btn-link" @onclick='() => OpenAsync(row.Id, "detail")'
-                                        aria-expanded="@(_selectedId == row.Id && Mode == "detail" ? "true" : "false")">
-                                    @(_selectedId == row.Id && Mode == "detail" ? "收起详情" : "查看详情")
-                                </button>
-                                <button type="button" class="wb-btn wb-btn-link" disabled="@Saving" @onclick='() => OpenAsync(row.Id, "edit")'>编辑</button>
-                                <button type="button" class="wb-btn wb-btn-link" @onclick='() => OpenAsync(row.Id, "history")'>版本历史</button>
+                                @if (DocumentLinksOnly)
+                                {
+                                    <a href="@($"/tasks/{TaskId}?tab=deliver&artifact={row.Id}")">查看产出原件</a>
+                                }
+                                else
+                                {
+                                    <button type="button" class="wb-btn wb-btn-link" @onclick='() => OpenAsync(row.Id, "detail")'
+                                            aria-expanded="@(_selectedId == row.Id && Mode == "detail" ? "true" : "false")">
+                                        @(_selectedId == row.Id && Mode == "detail" ? "收起详情" : "查看详情")
+                                    </button>
+                                    <button type="button" class="wb-btn wb-btn-link" disabled="@Saving" @onclick='() => OpenAsync(row.Id, "edit")'>编辑</button>
+                                    <button type="button" class="wb-btn wb-btn-link" @onclick='() => OpenAsync(row.Id, "history")'>版本历史</button>
+                                }
                             </td>
                         </tr>
                         @if (_selectedId == row.Id)
@@ -86,6 +96,7 @@
 </section>
 
 @code {
+    [Parameter] public bool DocumentLinksOnly { get; set; }
     [Parameter] public Guid TaskId { get; set; }
     [Parameter] public int RefreshVersion { get; set; }
     [Parameter] public Guid? FocusArtifact { get; set; }
@@ -244,7 +255,8 @@
             using var scope = ScopeFactory.CreateScope();
             var artifacts = scope.ServiceProvider.GetRequiredService<IArtifactService>();
             var type = Enum.TryParse<ArtifactType>(TypeFilter, out var parsed) ? parsed : (ArtifactType?)null;
-            var result = await artifacts.ListPageAsync(TaskId, index, PageSize, type, Keyword, focus: FocusArtifact);
+            var result = await artifacts.ListPageAsync(TaskId, index, PageSize, type, Keyword, focus: FocusArtifact,
+                documentsOnly: DocumentLinksOnly);
             if (request == _listRequest)
             {
                 Page = result;
