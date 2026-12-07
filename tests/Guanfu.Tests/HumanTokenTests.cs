@@ -33,6 +33,8 @@ public class HumanTokenTests
     [InlineData("POST", "/api/db-connections/11111111-1111-1111-1111-111111111111/test")]
     [InlineData("PUT", "/api/mcp/tools/db_execute")]
     [InlineData("POST", "/api/mcp/tools/reset")]
+    // 会话级写授权的撤销：改的是「哪条写操作能免审批」，与裁决同权
+    [InlineData("POST", "/api/session-grants/11111111-1111-1111-1111-111111111111/revoke")]
     public void 敏感端点要人工在场(string method, string path)
     {
         Assert.True(HumanTokenPolicy.IsSensitiveEndpoint(method, path));
@@ -52,6 +54,8 @@ public class HumanTokenTests
     [InlineData("GET", "/api/db-connections/11111111-1111-1111-1111-111111111111/rules")]
     [InlineData("GET", "/api/mcp/tools")]
     [InlineData("GET", "/api/search")]
+    // 看授权清单是普通读；撤销才要人工在场
+    [InlineData("GET", "/api/session-grants")]
     // 撤销只保护 POST；GET 同名路径不是写操作
     [InlineData("GET", "/api/approvals/11111111-1111-1111-1111-111111111111/revoke")]
     public void 普通端点保持开放(string method, string path)
@@ -123,6 +127,7 @@ public class HumanTokenTests
     [InlineData("PUT", "/api/mcp/tools/db_execute")]
     [InlineData("POST", "/api/mcp/tools/reset")]
     [InlineData("DELETE", "/api/db-connections/11111111-1111-1111-1111-111111111111/rules/22222222-2222-2222-2222-222222222222")]
+    [InlineData("POST", "/api/session-grants/11111111-1111-1111-1111-111111111111/revoke")]
     public async Task 新增敏感端点不带凭证也401(string method, string path)
     {
         var result = await RunAsync(method, path);

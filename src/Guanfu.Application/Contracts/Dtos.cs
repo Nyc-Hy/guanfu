@@ -318,7 +318,50 @@ public sealed record ApprovalDto(
     /// 跟「执行失败」不是一回事：失败的可以重试，未知的要先人工确认。
     /// </summary>
     bool OutcomeUnknown = false,
-    string? DatabaseDisplayName = null);
+    string? DatabaseDisplayName = null,
+    /// <summary>
+    /// 这条审批来自哪个 agent 会话（为空 = 没带会话或老数据）。
+    /// </summary>
+    Guid? SessionId = null,
+    /// <summary>
+    /// 能不能给这个会话授权（数据库写 + 有会话）。
+    ///
+    /// 只有「人批一条数据库写审批」才有授权这回事 ——
+    /// 别的工具、没绑会话的调用都不给这个口子。
+    /// </summary>
+    bool CanGrantSessionWrites = false,
+    /// <summary>这次批准顺手给出的会话授权 id（没给成 = 空）。</summary>
+    Guid? SessionGrantId = null,
+    /// <summary>
+    /// 授权结果说明。
+    ///
+    /// 没给成授权时要写清为什么（没绑会话 / 不是数据库写 / 读不出连接）——
+    /// 人批都批了，不能因为授权没给成就把人卡在半路上。
+    /// </summary>
+    string? SessionGrantNote = null);
+
+/// <summary>
+/// 会话级写授权。
+///
+/// 界面上不许露 GUID，所以人看的是「到什么时候为止」；
+/// 这份形状主要给 REST / 调试用。
+/// </summary>
+public sealed record SessionWriteGrantDto(
+    Guid Id,
+    Guid ProjectId,
+    Guid SessionId,
+    Guid ConnectionId,
+    string Server,
+    string Database,
+    string GrantedBy,
+    Guid? GrantedByMemberId,
+    Guid? ApprovalId,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset ExpiresAt,
+    DateTimeOffset? RevokedAt,
+    string? RevokedBy,
+    /// <summary>现在还生效吗（没撤销且没过期）。</summary>
+    bool IsActive);
 
 public sealed record ProjectContextDto(
     Guid Id,

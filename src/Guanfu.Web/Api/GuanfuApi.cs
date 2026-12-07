@@ -564,9 +564,13 @@ public static class GuanfuApi
         {
             try
             {
+                // grantSessionWrites：人点头时勾一下，同一会话内的同类写免逐条审批。
+                // 给不成授权也照批 —— 授权没给成不把人卡在半路上（原因写在返回里）。
                 var approval = await approvals.DecideAsync(
                     approvalId, request.Approve, request.DecidedBy, request.Reason,
-                    ct, decidedByCredential: CredentialFingerprint(http));
+                    ct, decidedByCredential: CredentialFingerprint(http),
+                    grantSessionWrites: request.GrantSessionWrites,
+                    grantMinutes: request.GrantMinutes);
                 return Results.Ok(approval);
             }
             catch (GuanfuException ex)
@@ -616,6 +620,36 @@ public static class GuanfuApi
             }
 
             return Results.Ok(new { total = results.Count, failed, results });
+        });
+
+        // ---- 会话级写授权 ----
+        //
+        // 授权只能由人签产生（批准一条 db_execute 审批时勾一下）。
+        // 这里只提供「看」与「撤」：看是普通读，撤与裁决同权 —— 要人工凭证。
+        api.MapGet("/session-grants", async (
+            ISessionWriteGrantService grants, Guid? projectId, bool? includeInactive, CancellationToken ct) =>
+        {
+            return Results.Ok(await grants.ListAsync(
+                projectId, includeInactive ?? false, limit: 200, cancellationToken: ct));
+        });
+
+        api.MapPost("/session-grants/{grantId:guid}/revoke", async (
+            Guid grantId, RevokeSessionGrantRequest? request, ISessionWriteGrantService grants, CancellationToken ct) =>
+        {
+            try
+            {
+                var revoked = await grants.RevokeAsync(grantId, request?.RevokedBy, ct);
+                if (revoked is null)
+                {
+                    return Results.BadRequest("这条授权不存在或已经被撤销。");
+                }
+
+                return Results.Ok(revoked);
+            }
+            catch (GuanfuException ex)
+            {
+                return Results.BadRequest(ex.Message);
+            }
         });
 
         // ---- 项目配置 ----
@@ -1310,7 +1344,22 @@ public sealed record TestResultRequest(
 
 /// <summary>写一条流水。OccurredAt 同上（实际发生时间）。</summary>
 public sealed record PostEventRequest(string Message, string? Actor, DateTimeOffset? OccurredAt = null);
-public sealed record DecideApprovalRequest(bool Approve, string? DecidedBy, string? Reason);
+public sealed record DecideApprovalRequest(
+    bool Approve,
+    string? DecidedBy,
+    string? Reason,
+    /// <summary>
+    /// 批准时顺手给这个会话授权：同一个会话内的同类写不用逐条再批。
+    ///
+    /// 只有人能勾（走的是带人工凭证的裁决端点）。给不成时照批，
+    /// 原因写在返回的 sessionGrantNote 里。
+    /// </summary>
+    bool GrantSessionWrites = false,
+    /// <summary>授权时长（分钟）。不给 = 默认 60，夹在 5..480。</summary>
+    int? GrantMinutes = null);
+
+/// <summary>撤销一条会话级写授权。谁撤的记谁。</summary>
+public sealed record RevokeSessionGrantRequest(string? RevokedBy = null);
 
 /// <summary>人工撤销审批。理由可选，但建议写 —— 账本里要能看懂为什么撤。</summary>
 public sealed record RevokeApprovalRequest(string? Reason = null);

@@ -22,6 +22,7 @@ public interface IAppDbContext
     DbSet<Milestone> Milestones { get; }
     DbSet<TestRun> TestRuns { get; }
     DbSet<Approval> Approvals { get; }
+    DbSet<SessionWriteGrant> SessionWriteGrants { get; }
     DbSet<ToolCallAudit> ToolCallAudits { get; }
     DbSet<DbConnectionConfig> DbConnections { get; }
     DbSet<DbTableRule> DbTableRules { get; }

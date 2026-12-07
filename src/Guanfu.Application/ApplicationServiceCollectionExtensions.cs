@@ -14,6 +14,9 @@ public static class ApplicationServiceCollectionExtensions
         services.AddScoped<IDocumentService, DocumentService>();
         services.AddScoped<IApprovalService, ApprovalService>();
         services.AddScoped<IApprovalGate, ApprovalGate>();
+        // 会话级写授权：人批准时勾一下，同一会话内的同类写就免逐条审批。
+        // 授权只能由人签产生 —— agent 没有任何口子能给自己发授权。
+        services.AddScoped<ISessionWriteGrantService, SessionWriteGrantService>();
         services.AddScoped<IToolAuditService, ToolAuditService>();
         services.AddScoped<IDbConnectionService, DbConnectionService>();
         services.AddScoped<IMilestoneService, MilestoneService>();

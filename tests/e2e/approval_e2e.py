@@ -12,7 +12,7 @@ import time
 import urllib.error
 import urllib.request
 
-from mcp_e2e import Mcp, expect, section, rest_json, FAILURES
+from mcp_e2e import Mcp, expect, section, rest_json, FAILURES, make_temp_repo
 
 def create_fixture_connection(rest: str, project_id: str, server: str = "127.0.0.1,1") -> dict:
     """只在临时服务登记测试用的回环连接。"""
@@ -172,6 +172,112 @@ def main() -> int:
         expect(status == 200, "人工可以撤销未执行的数据库写入审批")
         revoked = request_write(sql, approvalId=approval_id)
         expect(not revoked.get("ok") and revoked.get("approvalStatus") == "Rejected", "已撤销的审批不能执行")
+
+        # ── D17 会话级写授权 ───────────────────────────────────────────
+        # 人批一次的时候勾「授权本会话」，同一个 agent 会话里的同类写
+        # 就不用再来回等人点头了。换个会话照样要批。
+        print("\n-- D17 人批一次，同会话的写免逐条审批 --")
+        repo = make_temp_repo("grant")
+        if repo is None:
+            print("  ⚠ git 不可用，跳过会话级授权场景")
+        else:
+            grant_project = rest_json(rest, "POST", "/api/projects", {
+                "name": f"会话授权 e2e {suffix}", "repoPath": repo,
+            })
+            grant_project_id = grant_project["id"]
+
+            # 单独一个假库端口：授权生效的写会真的去连它，
+            # 连上就说明「走了执行路径」，而不是又变成一条待审单。
+            with socket.socket() as grant_database:
+                grant_database.bind(("127.0.0.1", 0))
+                grant_database.listen()
+                grant_server = f"127.0.0.1,{grant_database.getsockname()[1]}"
+                grant_connection = create_fixture_connection(rest, grant_project_id, grant_server)
+
+                bound = Mcp(args.url)
+                bound.initialize()
+                bound_session = bound.call("guanfu_bind_session", {"repoPath": repo, "agentId": "grant-agent"})
+                expect(bool(bound_session.get("ok")), "会话绑定成功（授权要挂在会话上）")
+                session_id = (bound_session.get("session") or {}).get("id")
+
+                def grant_write(statement: str, **arguments) -> dict:
+                    return bound.call("db_execute", {
+                        "sql": statement, "callerId": "grant-agent", **arguments,
+                    })
+
+                first = grant_write("UPDATE dbo.GrantProbe SET Id = 1")
+                expect(
+                    first.get("approvalStatus") == "Pending" and bool(first.get("approvalId")),
+                    "会话里的第一次写仍要等人批",
+                )
+                grant_approval_id = first.get("approvalId")
+
+                # 人批准，并且勾上「授权本会话」
+                status, body = rest_status(rest, "POST", f"/api/approvals/{grant_approval_id}/decide", {
+                    "approve": True, "decidedBy": "e2e-human", "grantSessionWrites": True,
+                })
+                expect(status == 200, "人批的时候可以勾上会话授权")
+                try:
+                    grant_note = json.loads(body).get("sessionGrantNote") or ""
+                except Exception:
+                    grant_note = ""
+                expect("已授权" in grant_note, f"批准后应给出会话授权（实际：{grant_note}）")
+
+                grants = rest_json(rest, "GET", f"/api/session-grants?projectId={grant_project_id}")
+                expect(len(grants) == 1, f"应有一条会话授权（实际：{len(grants)} 条）")
+                expect(
+                    grants[0].get("sessionId") == session_id,
+                    "授权应挂在刚才那个会话上",
+                )
+
+                # 同会话的第二条写：不再等审批，直接去执行
+                second = grant_write("UPDATE dbo.GrantProbe SET Id = 2")
+                expect(
+                    second.get("approvalStatus") != "Pending",
+                    "同会话的写有了授权就不该再等审批",
+                )
+                pending_after = rest_json(rest, "GET", f"/api/approvals?projectId={grant_project_id}&status=Pending")
+                expect(not pending_after, "授权生效后不该再产生新的待审单")
+
+                # 「SQL 真的落库」这条只能验到「真的去连库执行了」——
+                # e2e 用的是假端口，没有真 SQL Server。
+                connected, _, _ = select.select([grant_database], [], [], 2)
+                expect(bool(connected), "授权下的写该真的去连库执行")
+
+                # 换个会话：照样要批（同一个仓库，但另一个 agent 会话）
+                other_bound = Mcp(args.url)
+                other_bound.initialize()
+                other_session = other_bound.call(
+                    "guanfu_bind_session", {"repoPath": repo, "agentId": "other-agent"}
+                )
+                expect(bool(other_session.get("ok")), "另一个会话绑定成功")
+                other_write = other_bound.call("db_execute", {
+                    "sql": "UPDATE dbo.GrantProbe SET Id = 3", "callerId": "other-agent",
+                })
+                expect(
+                    other_write.get("approvalStatus") == "Pending",
+                    "换会话仍然要重新审批",
+                )
+
+                # 撤销授权：立刻回到逐条审批
+                revoke_status, _ = rest_status(
+                    rest, "POST", f"/api/session-grants/{grants[0]['id']}/revoke", {"revokedBy": "e2e-human"}
+                )
+                expect(revoke_status == 200, "人可以撤销会话授权")
+
+                after_revoke = grant_write("UPDATE dbo.GrantProbe SET Id = 4")
+                expect(
+                    after_revoke.get("approvalStatus") == "Pending",
+                    "撤销授权后应回到逐条审批",
+                )
+
+                # 每条执行都留审计
+                grant_audit = mcp.call(
+                    "guanfu_list_audit", {"projectId": grant_project_id, "limit": 200}
+                )
+                write_rows = [a for a in (grant_audit or []) if a.get("toolName") == "db_execute"]
+                expect(len(write_rows) > 0, "会话授权下的写也要留审计")
+
 
         # ── D8 只读通道不许写 ──────────────────────────────────────────
         print("\n-- D8 只读通道不许写 --")

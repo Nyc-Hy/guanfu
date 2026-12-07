@@ -1,0 +1,246 @@
+using Microsoft.EntityFrameworkCore;
+using Guanfu.Application.Contracts;
+using Guanfu.Domain;
+
+namespace Guanfu.Application.Services;
+
+/// <summary>
+/// 会话级写授权。
+///
+/// **为什么有它**：按次审批在高频造数时太粗 —— 人点一次头，
+/// 脚本只能再改一条 SQL、重新申请一次审批。人点头时勾一个
+/// 「本会话内同类写免逐条审批」，这一条就顶一段时间（SIT 造数场景）。
+///
+/// **谁能给**：只有人。授权由「人批准一条 db_execute 审批」这件事产生，
+/// agent 自己没有任何口子能给自己发授权。
+///
+/// **授权管到哪**：绑到「会话 + 连接 + 库」。换个会话、换个库都不认。
+/// 写目标认不出来的语句永远不认授权（规矩 6.2：认错表 = 开了一扇不要审批的门）。
+public interface ISessionWriteGrantService
+{
+    /// <summary>
+    /// 给出授权。有效期夹在 5..480 分钟，默认 60。
+    /// </summary>
+    /// <param name="approvalId">这条授权是从哪条审批来的（账上要能追回去）。</param>
+    Task<SessionWriteGrantDto> GrantAsync(
+        Guid projectId,
+        Guid sessionId,
+        Guid connectionId,
+        string server,
+        string database,
+        string grantedBy,
+        Guid? grantedByMemberId = null,
+        Guid? approvalId = null,
+        int ttlMinutes = 60,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 撤销一条授权（条件更新：已撤销的撤不动）。
+    /// 授权不存在时返回 null。
+    /// </summary>
+    Task<SessionWriteGrantDto?> RevokeAsync(
+        Guid id,
+        string? revokedBy = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 列授权。**必须限量**（规矩 31）—— 列表是一次性拉进浏览器的。
+    /// </summary>
+    /// <param name="includeInactive">true = 连撤销的、过期的也一起列出来。</param>
+    Task<IReadOnlyList<SessionWriteGrantDto>> ListAsync(
+        Guid? projectId = null,
+        bool includeInactive = false,
+        int limit = 200,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 找一条**现在还生效**的授权：没撤销、没过期，且会话 / 连接 / 库都对得上。
+    /// 没有就返回 null —— 调用方据此回到逐条审批。
+    /// </summary>
+    Task<SessionWriteGrantDto?> FindLiveAsync(
+        Guid projectId,
+        Guid sessionId,
+        Guid connectionId,
+        string? server = null,
+        string? database = null,
+        CancellationToken cancellationToken = default);
+}
+
+public sealed class SessionWriteGrantService(
+    IAppDbContext db,
+    IClock clock) : ISessionWriteGrantService
+{
+    /// <summary>最短多久（分钟）。低于 5 分钟的授权跟「按次审批」没差别，别开这个口子。</summary>
+    public const int MinTtlMinutes = 5;
+
+    /// <summary>最长多久（分钟）。授权不能无限期 —— 那样就等于永久放行。</summary>
+    public const int MaxTtlMinutes = 480;
+
+    /// <summary>默认多久（分钟）。</summary>
+    public const int DefaultTtlMinutes = 60;
+
+    public async Task<SessionWriteGrantDto> GrantAsync(
+        Guid projectId,
+        Guid sessionId,
+        Guid connectionId,
+        string server,
+        string database,
+        string grantedBy,
+        Guid? grantedByMemberId = null,
+        Guid? approvalId = null,
+        int ttlMinutes = 60,
+        CancellationToken cancellationToken = default)
+    {
+        if (ttlMinutes <= 0)
+        {
+            ttlMinutes = DefaultTtlMinutes;
+        }
+
+        var minutes = Math.Clamp(ttlMinutes, MinTtlMinutes, MaxTtlMinutes);
+        var now = clock.UtcNow;
+
+        var grant = new SessionWriteGrant
+        {
+            ProjectId = projectId,
+            SessionId = sessionId,
+            ConnectionId = connectionId,
+            Server = server ?? string.Empty,
+            Database = database ?? string.Empty,
+            GrantedBy = string.IsNullOrWhiteSpace(grantedBy) ? "human" : grantedBy.Trim(),
+            GrantedByMemberId = grantedByMemberId,
+            ApprovalId = approvalId,
+            CreatedAt = now,
+            ExpiresAt = now.AddMinutes(minutes)
+        };
+
+        db.SessionWriteGrants.Add(grant);
+        await db.SaveChangesAsync(cancellationToken);
+
+        return ToDto(grant, now);
+    }
+
+    public async Task<SessionWriteGrantDto?> RevokeAsync(
+        Guid id,
+        string? revokedBy = null,
+        CancellationToken cancellationToken = default)
+    {
+        var now = clock.UtcNow;
+        var actor = string.IsNullOrWhiteSpace(revokedBy) ? "human" : revokedBy.Trim();
+
+        // 条件更新：撤销与「正在用它执行」可能同时发生，
+        // 只有还没被撤过的那一条才撤得动（撤两次不重复写账）。
+        var affected = await db.SessionWriteGrants
+            .Where(g => g.Id == id && g.RevokedAt == null)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(g => g.RevokedAt, now)
+                .SetProperty(g => g.RevokedBy, actor), cancellationToken);
+
+        if (affected == 0)
+        {
+            return null;
+        }
+
+        var revoked = await db.SessionWriteGrants
+            .AsNoTracking()
+            .FirstOrDefaultAsync(g => g.Id == id, cancellationToken);
+
+        return revoked is null ? null : ToDto(revoked, now);
+    }
+
+    public async Task<IReadOnlyList<SessionWriteGrantDto>> ListAsync(
+        Guid? projectId = null,
+        bool includeInactive = false,
+        int limit = 200,
+        CancellationToken cancellationToken = default)
+    {
+        var now = clock.UtcNow;
+
+        var query = db.SessionWriteGrants.AsNoTracking();
+
+        if (projectId is not null)
+        {
+            query = query.Where(g => g.ProjectId == projectId);
+        }
+
+        if (!includeInactive)
+        {
+            // 只要还生效的：没撤销、也没过期。
+            query = query.Where(g => g.RevokedAt == null && g.ExpiresAt > now);
+        }
+
+        var grants = await query
+            .OrderByDescending(g => g.CreatedAt)
+            .ThenByDescending(g => g.Id)
+            .Take(Math.Clamp(limit, 1, 1000))
+            .ToListAsync(cancellationToken);
+
+        return grants.Select(g => ToDto(g, now)).ToList();
+    }
+
+    public async Task<SessionWriteGrantDto?> FindLiveAsync(
+        Guid projectId,
+        Guid sessionId,
+        Guid connectionId,
+        string? server = null,
+        string? database = null,
+        CancellationToken cancellationToken = default)
+    {
+        var now = clock.UtcNow;
+
+        var grants = await db.SessionWriteGrants
+            .AsNoTracking()
+            .Where(g => g.ProjectId == projectId
+                        && g.SessionId == sessionId
+                        && g.ConnectionId == connectionId
+                        && g.RevokedAt == null
+                        && g.ExpiresAt > now)
+            .OrderByDescending(g => g.CreatedAt)
+            .ThenByDescending(g => g.Id)
+            .Take(20)
+            .ToListAsync(cancellationToken);
+
+        foreach (var grant in grants)
+        {
+            // 库名 / 服务器对不上就不认：连接改了指向，就该重新批。
+            if (!SameTarget(grant.Server, server) || !SameTarget(grant.Database, database))
+            {
+                continue;
+            }
+
+            return ToDto(grant, now);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// 目标是否一致。**对不上就不认**（fail closed）：
+    /// 授权是「人点头放行」，范围宁可窄一点也不肯宽 ——
+    /// 库里没记全、或连接配置读不出服务器 / 库名时，一律回到逐条审批。
+    /// </summary>
+    private static bool SameTarget(string? recorded, string? current)
+    {
+        if (string.IsNullOrWhiteSpace(recorded) || string.IsNullOrWhiteSpace(current))
+        {
+            return false;
+        }
+
+        return string.Equals(recorded.Trim(), current.Trim(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static SessionWriteGrantDto ToDto(SessionWriteGrant g, DateTimeOffset now) => new(
+        g.Id,
+        g.ProjectId,
+        g.SessionId,
+        g.ConnectionId,
+        g.Server,
+        g.Database,
+        g.GrantedBy,
+        g.GrantedByMemberId,
+        g.ApprovalId,
+        g.CreatedAt,
+        g.ExpiresAt,
+        g.RevokedAt,
+        g.RevokedBy,
+        g.RevokedAt is null && g.ExpiresAt > now);
+}

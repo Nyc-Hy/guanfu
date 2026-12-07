@@ -88,6 +88,16 @@ public static class HumanTokenPolicy
             return IsPost(method);
         }
 
+        // /api/session-grants/{id}/revoke —— 撤销会话级写授权。
+        // 授权是「哪条写操作能免审批」的门，跟裁决审批同权：必须有人在场。
+        // 读授权清单（GET /api/session-grants）是普通读，放行。
+        if (segments.Length == 4
+            && segments[1].Equals("session-grants", StringComparison.OrdinalIgnoreCase)
+            && segments[3].Equals("revoke", StringComparison.OrdinalIgnoreCase))
+        {
+            return IsPost(method);
+        }
+
         // /api/db-connections/{id}/rules —— 表级规则。
         // 加一条「免审批写」的规则等于给 db_execute 开了一扇不要审批的门，
         // 删规则同理（改的是门禁本身）。读规则是普通读，放行。

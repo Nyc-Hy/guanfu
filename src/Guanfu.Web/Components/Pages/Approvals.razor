@@ -305,6 +305,19 @@ else
                                                    @bind:get="GetReason(detail.Id)" @bind:set="value => SetReason(detail.Id, value)"
                                                    @bind:event="oninput" />
                                         </div>
+                                        @if (pending && detail.CanGrantSessionWrites)
+                                        {
+                                            @* 会话级写授权：勾上之后，这个 agent 会话里同类的写
+                                               不用再来回等人点头（默认 60 分钟，到点自动失效）。
+                                               只有人批的写操作、且绑了会话的才有这个口子。 *@
+                                            <label class="wb-check wb-mt-2"
+                                                   title="授权绑在当前这个 agent 会话和这个数据库连接上：同一会话里对同一数据库的写操作不用再逐条审批；换个会话、换个库都要重新批。只覆盖认得出目标表的写，禁写表与认不出的语句仍要逐条审批。到点自动失效，也能随时撤销。">
+                                                <input type="checkbox"
+                                                       checked="@GetGrantFlag(detail.Id)"
+                                                       @onchange="e => SetGrantFlag(detail.Id, (bool)(e.Value ?? false))" />
+                                                批准后授权本会话内对同一数据库的写操作免逐条审批（60 分钟，可撤销）
+                                            </label>
+                                        }
                                         <div class="wb-form-row wb-mt-2">
                                             @if (pending && _confirmApproveId == detail.Id)
                                             {
@@ -779,6 +792,14 @@ else
 
     private void SetReason(Guid id, string? value) => _reasons[id] = value ?? string.Empty;
 
+    // 每条审批各自的「批准后授权本会话」勾选状态。
+    // 单独记 —— 理由是每条一份，授权勾选也一样。
+    private readonly Dictionary<Guid, bool> _grantFlags = new();
+
+    private bool GetGrantFlag(Guid id) => _grantFlags.TryGetValue(id, out var flag) && flag;
+
+    private void SetGrantFlag(Guid id, bool value) => _grantFlags[id] = value;
+
     private void ToggleSelected(Guid id, bool selected)
     {
         if (selected)
@@ -883,15 +904,29 @@ else
             // 审计就分不出是谁在操作。
             var fingerprint = HumanTokenPolicy.Fingerprint(Tokens.Token);
 
-            await InScopeAsync(a => a.DecideAsync(
+            // 勾了「授权本会话」就带上 —— 批准之后，这个 agent 会话里同类的写
+            // 不用再来回等人点头。给不成授权也照批（原因由服务层写回来说明）。
+            var grantSessionWrites = approve && GetGrantFlag(approvalId);
+
+            var decided = await InScopeAsync(a => a.DecideAsync(
                 approvalId, approve,
                 IsLoggedIn ? CurrentMemberName : "human",
                 string.IsNullOrWhiteSpace(reason) ? null : reason,
-                decidedByCredential: IsLoggedIn ? null : fingerprint));
+                decidedByCredential: IsLoggedIn ? null : fingerprint,
+                grantSessionWrites: grantSessionWrites));
+
             _reasons.Remove(approvalId);
+            _grantFlags.Remove(approvalId);
             _selected.Remove(approvalId);
             CloseDetails();
             ActionError = null;
+
+            // 授权没给成要说清楚 —— 人批都批了，别让人以为勾上了。
+            if (grantSessionWrites && !string.IsNullOrWhiteSpace(decided.SessionGrantNote))
+            {
+                ActionError = PageError.Notice(decided.SessionGrantNote);
+            }
+
             await RefreshAsync();
         }
         catch (Exception ex)

@@ -33,7 +33,14 @@ public interface IApprovalGate
         /// 「审批只能个人审批」—— agent 的写操作要人点头，
         /// 点的是**这把钥匙背后的人**。传 null = 还没归到人身上。
         /// </summary>
-        Guid? requesterMemberId = null);
+        Guid? requesterMemberId = null,
+        /// <summary>
+        /// 这条审批来自哪个 agent 会话。
+        ///
+        /// 人批准时若勾了「授权本会话」，授权就挂在这个会话上
+        /// （同一个会话里的同类写不用逐条再批，换个会话照样要批）。
+        /// </summary>
+        Guid? sessionId = null);
 
     /// <summary>收尾：把审批标记为已执行（成功或失败都算消费掉了）。</summary>
     Task CompleteAsync(Guid approvalId, string? resultSummary, CancellationToken cancellationToken = default);
@@ -58,7 +65,8 @@ public sealed class ApprovalGate(IApprovalService approvals) : IApprovalGate
         Guid? approvalId,
         int waitSeconds,
         CancellationToken cancellationToken = default,
-        Guid? requesterMemberId = null)
+        Guid? requesterMemberId = null,
+        Guid? sessionId = null)
     {
         if (approvalId is not null)
         {
@@ -67,7 +75,7 @@ public sealed class ApprovalGate(IApprovalService approvals) : IApprovalGate
 
         var approval = await approvals.RequestAsync(
             toolName, kind, payload, summary, requestedBy, taskId, projectId,
-            ApprovalService.DefaultTtlMinutes, cancellationToken, requesterMemberId);
+            ApprovalService.DefaultTtlMinutes, cancellationToken, requesterMemberId, sessionId);
 
         var decided = waitSeconds <= 0
             ? approval

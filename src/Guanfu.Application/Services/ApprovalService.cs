@@ -24,7 +24,14 @@ public interface IApprovalService
         ///
         /// 「审批只能个人审批」：agent 的写操作要人点头，点的是这把钥匙背后的人。
         /// </summary>
-        Guid? assigneeMemberId = null);
+        Guid? assigneeMemberId = null,
+        /// <summary>
+        /// 这条审批来自哪个 agent 会话。
+        ///
+        /// 人批准时若勾了「授权本会话」，授权就挂在这个会话上。
+        /// 为空 = 没带会话（那种审批不给会话授权）。
+        /// </summary>
+        Guid? sessionId = null);
 
     Task<ApprovalDto?> GetAsync(Guid id, CancellationToken cancellationToken = default);
 
@@ -65,7 +72,17 @@ public interface IApprovalService
         ///
         /// 不传就算「本人批自己的」；管理员批别人的单子时由服务端按归属人补上。
         /// </summary>
-        Guid? onBehalfOfMemberId = null);
+        Guid? onBehalfOfMemberId = null,
+        /// <summary>
+        /// 批准时顺手给这个会话授权（同类写免逐条审批）。
+        ///
+        /// **只有人能勾** —— agent 调不到这个参数（服务层只认人的裁决）。
+        /// 授权只在「这条审批来自某个会话、且是数据库写、且能读出连接」时才给得成；
+        /// 给不成的照批，并在 <see cref="ApprovalDto.SessionGrantNote"/> 里写清为什么。
+        /// </summary>
+        bool grantSessionWrites = false,
+        /// <summary>授权时长（分钟）。不给 = 默认 60，夹在 5..480。</summary>
+        int? grantMinutes = null);
 
     /// <summary>
     /// 人工撤销一条审批（Pending / Approved → Rejected）。
@@ -137,9 +154,11 @@ public sealed class ApprovalService(
     IAppDbContext db,
     IClock clock,
     INotifier? notifier = null,
-    ICurrentMemberScope? currentMember = null) : IApprovalService
+    ICurrentMemberScope? currentMember = null,
+    ISessionWriteGrantService? sessionGrants = null) : IApprovalService
 {
     private readonly INotifier? _notifier = notifier;
+    private readonly ISessionWriteGrantService? _sessionGrants = sessionGrants;
 
     /// <summary>当前身份（没人登录 = 单人本机模式 = 不过滤）。</summary>
     private MemberScope? Scope => currentMember?.Current;
@@ -168,7 +187,8 @@ public sealed class ApprovalService(
         /// 「审批只能个人审批」：agent 的写操作要人点头，点的是**这把钥匙背后的人**。
         /// 为空 = 还没归到人身上（老数据）。
         /// </summary>
-        Guid? assigneeMemberId = null)
+        Guid? assigneeMemberId = null,
+        Guid? sessionId = null)
     {
         var now = clock.UtcNow;
         var hash = ComputePayloadHash(payload);
@@ -205,6 +225,7 @@ public sealed class ApprovalService(
             TaskId = taskId,
             ProjectId = projectId,
             AssigneeMemberId = assigneeMemberId,
+            SessionId = sessionId,
             CreatedAt = now,
             ExpiresAt = now.AddMinutes(Math.Clamp(ttlMinutes, 1, 24 * 60))
         };
@@ -391,7 +412,9 @@ public sealed class ApprovalService(
         ///
         /// 不传就算「本人批自己的」；管理员批别人的单子时由服务端按归属人补上。
         /// </summary>
-        Guid? onBehalfOfMemberId = null)
+        Guid? onBehalfOfMemberId = null,
+        bool grantSessionWrites = false,
+        int? grantMinutes = null)
     {
         if (!approve && string.IsNullOrWhiteSpace(reason))
         {
@@ -470,7 +493,77 @@ public sealed class ApprovalService(
         SyncTracked(id, target, decisionReason: reason, decidedBy: decidedBy, decidedAt: now);
 
         var decided = await db.Approvals.AsNoTracking().FirstAsync(a => a.Id == id, cancellationToken);
+
+        // 人批准时勾了「授权本会话」→ 顺手给这个会话一张写授权。
+        // 给不成的**照批**（人已经点头了，不能因为授权没给成就把人卡住），
+        // 只在返回里写清为什么没给成。
+        if (approve && grantSessionWrites)
+        {
+            var (grantId, grantNote) = await CreateSessionGrantAsync(
+                decided, decidedBy, grantMinutes, cancellationToken);
+
+            return ToDto(decided) with { SessionGrantId = grantId, SessionGrantNote = grantNote };
+        }
+
         return ToDto(decided);
+    }
+
+    /// <summary>
+    /// 给刚批准的审批开一张会话级写授权。
+    ///
+    /// 返回 (授权 id, 说明)。**说明一定要写**：
+    /// 人批都批了，授权没给成时得让人知道为什么（没绑会话 / 不是数据库写 /
+    /// 读不出连接），别让人以为勾上了。
+    /// </summary>
+    private async Task<(Guid? GrantId, string? Note)> CreateSessionGrantAsync(
+        Approval approval,
+        string? decidedBy,
+        int? grantMinutes,
+        CancellationToken cancellationToken)
+    {
+        if (_sessionGrants is null)
+        {
+            return (null, "会话授权功能不可用：本次只批准了这条操作，没有给出会话授权。");
+        }
+
+        if (approval.SessionId is not Guid sessionId)
+        {
+            return (null, "这条审批没有绑定会话，无法授权 —— 会话授权只对 agent 会话内的写操作有效。");
+        }
+
+        if (approval.ProjectId is not Guid projectId)
+        {
+            return (null, "这条审批没有绑定项目，无法授权。");
+        }
+
+        if (!string.Equals(approval.ToolName, "db_execute", StringComparison.Ordinal))
+        {
+            return (null, "只有数据库写操作才能授权本会话 —— 这次只批准了这条操作本身。");
+        }
+
+        // 授权要绑到「哪个库的哪条连接」上：读不出来就不给，
+        // 给了反而会授权到错的库上。
+        var sql = ApprovalSqlDetails.Read(approval.ToolName, approval.Payload);
+        if (sql is null || sql.ConnectionId is not Guid connectionId)
+        {
+            return (null, "读不出这条审批绑定的数据库连接，无法授权 —— 这次只批准了这条操作本身。");
+        }
+
+        var minutes = grantMinutes ?? SessionWriteGrantService.DefaultTtlMinutes;
+        var grant = await _sessionGrants.GrantAsync(
+            projectId,
+            sessionId,
+            connectionId,
+            sql.Server ?? string.Empty,
+            sql.Database ?? string.Empty,
+            string.IsNullOrWhiteSpace(decidedBy) ? "human" : decidedBy,
+            grantedByMemberId: null,
+            approvalId: approval.Id,
+            ttlMinutes: minutes,
+            cancellationToken: cancellationToken);
+
+        // 给人看的时间用本地时区 —— 界面上别让人拿 UTC 去对表。
+        return (grant.Id, $"已授权本会话在 {grant.ExpiresAt.ToLocalTime():yyyy-MM-dd HH:mm} 前免逐条审批同类写操作。");
     }
 
     public async Task<ApprovalDto> RevokeAsync(
@@ -824,5 +917,10 @@ public sealed class ApprovalService(
         a.AssigneeMember?.DisplayName,
         a.OnBehalfOfMemberId,
         a.OnBehalfOfMember?.DisplayName,
-        a.OutcomeUnknown);
+        a.OutcomeUnknown,
+        DatabaseDisplayName: null,
+        SessionId: a.SessionId,
+        // 只有「数据库写 + 有会话」才给会话授权这个口子
+        CanGrantSessionWrites: a.SessionId is not null
+            && string.Equals(a.ToolName, "db_execute", StringComparison.Ordinal));
 }

@@ -86,6 +86,8 @@ public class EndpointClassificationTests
         "POST /api/approvals/{approvalId:guid}/decide",
         "POST /api/approvals/{approvalId:guid}/revoke",
         "POST /api/approvals/batch-decide",
+        // 撤销会话级写授权 —— 撤的是「哪条写操作能免审批」，与裁决同权
+        "POST /api/session-grants/{grantId:guid}/revoke",
         "POST /api/projects",
         "POST /api/projects/{projectId:guid}/archive",
         "PUT /api/projects/{projectId:guid}/config",

@@ -70,7 +70,8 @@ public sealed class DatabaseMcpTools(
     IClock clock,
     IProjectScopeResolver? scopeResolver = null,
     IDbCallService? dbCalls = null,
-    IAgentSessionAccessor? sessions = null)
+    IAgentSessionAccessor? sessions = null,
+    ISessionWriteGrantService? sessionGrants = null)
 {
     /// <summary>
     /// 算出这次调用算在哪个项目上。
@@ -425,6 +426,36 @@ public sealed class DatabaseMcpTools(
                     config, sql, requestedBy, taskId, scope, kind, targetTables, analysis, started, cancellationToken);
             }
 
+            // 会话级授权：人批过一次之后，同一会话里的同类写不用逐条再批。
+            //
+            // 四条硬口径：
+            //   - 只认「认得出目标表」的写（认错表 = 开了一扇不要审批的门，规矩 6.2）；
+            //   - 禁写表检查已经跑过了（在上面），不绕过、不重排；
+            //   - 绑到具体会话 + 具体连接 + 具体库，换个会话照样要批；
+            //   - **带 approvalId 的续跑不走授权**：那条审批要按原样被消费掉
+            //     （一条审批只能执行一次 —— 留着不消费等于留了一张可以再用的牌）。
+            if (approvalId is null
+                && analysis.AllIdentifiableWrites
+                && scope.SessionId is Guid sessionId
+                && sessionGrants is not null)
+            {
+                var grant = await sessionGrants.FindLiveAsync(
+                    scope.ProjectId, sessionId, config.Id, config.Server, config.Database, cancellationToken);
+
+                if (grant is not null)
+                {
+                    // 执行前再查一次：人可能在两次查询之间把授权撤了。
+                    var stillLive = await sessionGrants.FindLiveAsync(
+                        scope.ProjectId, sessionId, config.Id, config.Server, config.Database, cancellationToken);
+
+                    if (stillLive is not null)
+                    {
+                        return await ExecuteWithSessionGrantAsync(
+                            config, sql, requestedBy, taskId, scope, kind, targetTables, stillLive, started, cancellationToken);
+                    }
+                }
+            }
+
             // payload 绑连接：connectionId + server + database + sql。
             // 续跑时闸门会比对 payload 哈希，连接或 SQL 变了都对不上。
             var payload = GuanfuJson.Serialize(new
@@ -440,7 +471,8 @@ public sealed class DatabaseMcpTools(
                 "db_execute", "db.write", payload,
                 BuildSummary(config, sql, analysis),
                 requestedBy, taskId, scope.ProjectId, approvalId, waitSeconds, cancellationToken,
-                sessions?.CurrentCredential?.MemberId);
+                sessions?.CurrentCredential?.MemberId,
+                scope.SessionId);
 
             if (!gate.Approved)
             {
@@ -721,6 +753,82 @@ public sealed class DatabaseMcpTools(
             return new DbExecuteToolResult(false, Guid.Empty, "Error", null, $"执行失败: {ex.Message}", ex.Message);
         }
     }
+
+    /// <summary>
+    /// 按会话级授权执行写操作。
+    ///
+    /// 人批准时勾了「本会话内同类写免逐条审批」，这张授权就是那张人情票：
+    /// 同一个会话、同一个连接、同一个库里，后面的同类写不用再逐条等人点头。
+    ///
+    /// 留痕跟普通执行**一致** —— 免的只是「等人工点头」这一步，不是免记录：
+    /// 审计里 RequiredApproval=true，审批号记的是那张授权的来源审批。
+    /// </summary>
+    private async Task<DbExecuteToolResult> ExecuteWithSessionGrantAsync(
+        DbConnectionConfig config,
+        string sql,
+        string? callerId,
+        Guid? taskId,
+        ProjectScope scope,
+        string kind,
+        IReadOnlyList<string> targetTables,
+        SessionWriteGrantDto grant,
+        DateTimeOffset started,
+        CancellationToken cancellationToken)
+    {
+        var grantHint =
+            $"按会话级授权执行（授权 {ShortId(grant.Id)}，到 {grant.ExpiresAt:yyyy-MM-dd HH:mm} 止）";
+
+        try
+        {
+            var result = await runner.ExecuteAsync(config, sql, cancellationToken);
+
+            await AuditAsync("db_execute", callerId, scope.ProjectId, taskId, sql,
+                requiredApproval: true, approvalId: grant.ApprovalId, outcome: "success",
+                summary: $"{grantHint}；影响 {result.RowsAffected} 行",
+                started, rowsAffected: result.RowsAffected, cancellationToken);
+
+            await RecordDbCallAsync(
+                "db_execute", scope, taskId, config, sql,
+                kind: kind,
+                targetTables: targetTables,
+                rowsAffected: result.RowsAffected,
+                outcome: "success",
+                approvalId: grant.ApprovalId,
+                callerId: callerId,
+                started, cancellationToken);
+
+            return new DbExecuteToolResult(
+                true, grant.ApprovalId ?? Guid.Empty, nameof(ApprovalStatus.Executed), result.RowsAffected,
+                $"已按会话级授权执行（授权 {ShortId(grant.Id)}，到期 {grant.ExpiresAt:yyyy-MM-dd HH:mm}）。");
+        }
+        catch (Exception ex)
+        {
+            await AuditAsync("db_execute", callerId, scope.ProjectId, taskId, sql,
+                requiredApproval: true, approvalId: grant.ApprovalId, outcome: "error",
+                summary: $"{grantHint}；执行失败: {ex.Message}",
+                started, rowsAffected: null, cancellationToken);
+
+            await RecordDbCallAsync(
+                "db_execute", scope, taskId, config, sql,
+                kind: kind,
+                targetTables: targetTables,
+                rowsAffected: null,
+                outcome: "error",
+                approvalId: grant.ApprovalId,
+                callerId: callerId,
+                started, cancellationToken);
+
+            return new DbExecuteToolResult(
+                false, grant.ApprovalId ?? Guid.Empty, nameof(ApprovalStatus.Executed), null,
+                $"执行失败: {ex.Message}", ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 授权 id 的短形式 —— 界面上不许露 GUID（规矩 30），
+    /// 审计摘要里也用它，够人认就行。
+    /// </summary>
+    private static string ShortId(Guid id) => id.ToString("N")[..8];
 
     [McpServerTool(Name = "db_schema")]
     [Description(

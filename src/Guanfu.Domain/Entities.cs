@@ -834,6 +834,70 @@ public class Approval
     /// 别让它跟「执行失败」混为一谈：失败的可以重试，未知的要先查。
     /// </summary>
     public bool OutcomeUnknown { get; set; }
+
+    /// <summary>
+    /// 这条审批来自哪个 agent 会话。
+    ///
+    /// 人批准时若勾了「授权本会话」，授权就挂在这个会话上：
+    /// 同一个会话里的同类写不用逐条再批，**换个会话照样要批**。
+    /// 为空 = 调用时没带会话，或老数据（这一列是后加的）。
+    /// </summary>
+    public Guid? SessionId { get; set; }
+}
+
+/// <summary>
+/// 会话级写授权。
+///
+/// 「按次审批」在高频造数（造数脚本一次几百条 INSERT）时太粗 ——
+/// 人点一次头，脚本只能再改一条 SQL、重新申请一次。
+/// 人点头时勾一个「本会话内同类写免逐条审批」，这一条就顶一段时间。
+///
+/// 授权只能由**人签**：它由「人批准一条 db_execute 审批」这件事产生，
+/// agent 自己没有任何口子能给自己发授权。
+///
+/// 三条硬口径：
+///   - 只认「认得出目标表」的写（规矩 6.2：认错表 = 开了一扇不要审批的门）；
+///   - 绑到**具体会话 + 具体连接 + 具体库**，换个会话/换库都不认；
+///   - 有到期时间，也会能被撤销 —— 批错了要能收回来。
+/// </summary>
+public class SessionWriteGrant
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    /// <summary>授权落在哪个项目。</summary>
+    public Guid ProjectId { get; set; }
+
+    /// <summary>授权给哪个 agent 会话。</summary>
+    public Guid SessionId { get; set; }
+
+    /// <summary>授权对哪个数据库连接有效。</summary>
+    public Guid ConnectionId { get; set; }
+
+    /// <summary>目标服务器（与连接配置一致，改了就不认这条授权）。</summary>
+    public string Server { get; set; } = string.Empty;
+
+    /// <summary>目标数据库。</summary>
+    public string Database { get; set; } = string.Empty;
+
+    /// <summary>谁给的授权（人的名字）。</summary>
+    public string GrantedBy { get; set; } = string.Empty;
+
+    /// <summary>授权人的成员 id（没有成员体系的本机模式为空）。</summary>
+    public Guid? GrantedByMemberId { get; set; }
+
+    /// <summary>这条授权是从哪条审批来的 —— 账上要能追回去。</summary>
+    public Guid? ApprovalId { get; set; }
+
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    /// <summary>到期时刻。到点自动失效，不必等人来撤。</summary>
+    public DateTimeOffset ExpiresAt { get; set; }
+
+    /// <summary>撤销时刻。非空 = 已被撤销。</summary>
+    public DateTimeOffset? RevokedAt { get; set; }
+
+    /// <summary>谁撤销的。</summary>
+    public string? RevokedBy { get; set; }
 }
 
 /// <summary>工具调用审计（append-only）。</summary>

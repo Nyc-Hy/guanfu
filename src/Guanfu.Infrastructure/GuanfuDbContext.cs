@@ -23,6 +23,7 @@ public sealed class GuanfuDbContext(DbContextOptions<GuanfuDbContext> options) :
     public DbSet<Milestone> Milestones => Set<Milestone>();
     public DbSet<TestRun> TestRuns => Set<TestRun>();
     public DbSet<Approval> Approvals => Set<Approval>();
+    public DbSet<SessionWriteGrant> SessionWriteGrants => Set<SessionWriteGrant>();
     public DbSet<ToolCallAudit> ToolCallAudits => Set<ToolCallAudit>();
     public DbSet<DbConnectionConfig> DbConnections => Set<DbConnectionConfig>();
     public DbSet<DbTableRule> DbTableRules => Set<DbTableRule>();
@@ -538,6 +539,25 @@ public sealed class GuanfuDbContext(DbContextOptions<GuanfuDbContext> options) :
 
             e.HasIndex(x => x.Status);
             e.HasIndex(x => x.CreatedAt);
+
+            // 「这条审批来自哪个会话」—— 批准时据此决定授权挂在谁头上。
+            e.HasIndex(x => x.SessionId);
+        });
+
+        modelBuilder.Entity<SessionWriteGrant>(e =>
+        {
+            e.ToTable("session_write_grants");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Server).HasMaxLength(500).IsRequired();
+            e.Property(x => x.Database).HasMaxLength(200).IsRequired();
+            e.Property(x => x.GrantedBy).HasMaxLength(200).IsRequired();
+            e.Property(x => x.RevokedBy).HasMaxLength(200);
+
+            // 最常见的问法：「这个会话在这个库上还剩多少授权」。
+            e.HasIndex(x => new { x.ProjectId, x.SessionId, x.ConnectionId });
+
+            // 过期回收与列表排序都按时间走。
+            e.HasIndex(x => x.ExpiresAt);
         });
 
         modelBuilder.Entity<ToolCallAudit>(e =>
