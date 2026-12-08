@@ -46,10 +46,19 @@
 `db_execute` 通过 `ApprovalGate` 请求并消费审批。链路 D 验证未经批准、被撤销或改换目标的请求无法到达数据库；
 `GateHardeningTests` 使用测试执行器验证批准后的实际调用次数、结果摘要和取消时的审批收尾。
 
+**写操作能选库**（2026-12-08）：`db_execute` 与 `db_query` 认同一套 `connectionId` / `connectionName`，省略则用默认连接；
+审批单、表级规则、会话级授权都绑在所选的连接上 —— 在 UAT 上批出的会话授权不跨到 SIT。
+默认连接在连接管理页换（「设为默认」），与新建连接同权，REST 要人工凭证，MCP 没有这个工具。
+**落地**：`DatabaseMcpTools.ResolveConnectionAsync`、`DbConnectionService.SetDefaultAsync`（AGENTS.md 规矩 4、17、80）
+**自动化证据**：端到端 **D9.1**（审批单绑所选连接、换连接续跑不消费审批、选不到的连接明说、连接名误填进 callerId 被拒）、
+链路 D 的「换默认连接」（没凭证 401、有凭证换得了、不指明连接的写跟着新默认走）；单测 `DbConnectionSelectionTests`（12）
+
 ### B. 审批绑定执行对象
 
 审批绑定工具、指纹和项目。数据库写入指纹包括连接 ID、目标服务器、数据库和 SQL。
 `ApprovalGateTests` 验证换 SQL、换项目、旧工具审批、重复消费和并发消费。
+续跑时连接对不上（选了别的连接、默认连接被换掉）在**消费审批之前**就拒，审批还在；
+等人批的这段时间里默认连接被换，执行前再拦一次（`DbConnectionSelectionTests`）。
 
 ### D. 数据保护：只读通道不许写
 

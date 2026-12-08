@@ -436,6 +436,8 @@ JSON 导出的 `reportFindings` 提供合并后的结果，同时保留 `finding
 ## 9. 数据库通道
 
 - **连接**在 `/db-connections` 配（SQL Server）。密码加密存（`secret.key`），存密码是敏感操作要凭证。
+  标着「默认」的连接是 **agent 不指定连接时用的那个**，读、写都走它。建完想换：那个连接的卡片上点「**设为默认**」，
+  原来那个自动让位（与新建连接同权，要人工凭证）。要动别的库不必换默认 —— 让 agent 调用时指明连接（见下）。
 - **`db_query` 只读通道**：只读判定走 **AST**（ScriptDom），不看首关键字。三档：
   `Read` 放行 / `Write` 拦 / **`Unknown` 也拦**（认不出来一律转人工审批）。
   `WITH c AS (...) SELECT` 与 `WITH c AS (...) UPDATE` 首关键字都是 WITH，`SELECT ... INTO` 会建表——
@@ -443,6 +445,11 @@ JSON 导出的 `reportFindings` 提供合并后的结果，同时保留 `finding
   `OPENROWSET` / `OPENQUERY` / `OPENDATASOURCE` / `OPENXML` 一律 `Unknown`（外层像 SELECT，实质能跑任意 SQL）。
 - 用 `db_list_connections` 查看当前项目的连接。查询可传 `connectionId` 或 `connectionName`，结果带实际选用的服务器和数据库。连接名须唯一。`callerId` 是审计用的调用方标识，不是选库的参数：它要是本项目某个连接的名字（比如把库名误填到了这里）会被拒，不会悄悄落到默认库上；正常的调用方标识照常走默认库。不传 `callerId` 时，调用方身份由会话或 `X-Guanfu-Agent` 请求头提供。
 - `db_execute` 遇到需审批的写入，默认立即返回 `Pending` 和 `approvalId`。用 `guanfu_get_approval` 查状态，批准后以相同 SQL 和审批号续跑。显式传正数 `waitSeconds` 可限时等待。重启后未到期的待审单仍可处理，待审过期后可重新申请。如果执行中断且标记 `outcomeUnknown`，请先人工确认写入结果。
+- **写操作也能选库**：`db_execute` 与 `db_query` 认同一套 `connectionId` / `connectionName`，省略则用默认连接 ——
+  双库的活（SIT / UAT）不用换默认库，调用时指明连接就行。**审批单、表级规则、会话级授权都绑在所选的连接上**：
+  审批页的「目标库」写的就是它；在 UAT 上批出的会话授权不跨到 SIT，两个库各批一次。
+  续跑要带审批时绑定的那个连接（或省略连接、且默认连接没被换掉），选错了会被拒 —— 拒在消费审批之前，审批还在。
+  等人批的这段时间里默认连接被换掉、按名字选的连接被改名，执行前会再拦一次（这时审批已经用掉，要重新申请）。
 - **表级规则**（`db_list_rules` / 连接页）：某些表免审批写、某些表不许读——把高频低风险操作放开，把敏感表锁死。
 - 每次数据库调用都留记录：SQL 原文、目标库、影响行数、审批号、结果摘要。`/db-calls` 可查、可深链。
   按会话写授权执行的写没有审批号，记的是授权号 —— 界面上标成「按授权执行」，点一下回到那条授权（见 §7）。

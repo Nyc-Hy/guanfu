@@ -175,6 +175,10 @@ def main() -> int:
         revoked = request_write(sql, approvalId=approval_id)
         expect(not revoked.get("ok") and revoked.get("approvalStatus") == "Rejected", "已撤销的审批不能执行")
 
+        # ── D9.1 写操作可以选库 ──────────────────────────────────────────
+        # 2026-12-08 外部实测：db_query 能选库，db_execute 却锁死在默认连接上 ——
+        # 双库的活（SIT / UAT）第二个库完全写不了，会话级授权也只对默认库生效。
+        print("\n-- D9.1 写操作可以选库，审批单绑的是所选的连接 --")
         sit = rest_json(rest, "POST", f"/api/projects/{project_id}/db-connections", {
             "name": "第二库", "server": server, "database": "sit",
             "userId": "test-user", "password": "test-password", "isDefault": False,
@@ -182,6 +186,33 @@ def main() -> int:
         rows = rest_json(rest, "GET", f"/api/projects/{project_id}/db-connections")
         expect(next(r for r in rows if r["id"] == sit["id"])["isDefault"] is False,
                "第二个库登记上了，而且不是默认")
+
+        by_name = request_write(sql, connectionName="第二库")
+        expect(bool(by_name.get("approvalId")) and by_name.get("approvalStatus") == "Pending",
+               "指明连接名也能发起写操作审批")
+        detail = mcp.call("guanfu_get_approval", {"approvalId": by_name["approvalId"]})
+        expect(sit["id"] in (detail.get("payload") or "")
+               and f"/sit 执行写操作" in (detail.get("summary") or ""),
+               "审批单绑的是所选的连接（摘要上写的是第二个库）")
+
+        status, _ = rest_status(rest, "POST", f"/api/approvals/{by_name['approvalId']}/decide",
+                                {"approve": True, "decidedBy": "e2e-human"})
+        expect(status == 200, "可以批准指定了连接的写操作")
+        wrong_target = request_write(sql, approvalId=by_name["approvalId"])
+        expect(not wrong_target.get("ok") and "不是审批时绑定的连接" in (wrong_target.get("error") or ""),
+               "不带连接续跑取的是默认库：与审批时绑的不是同一个，拒")
+        retained = mcp.call("guanfu_get_approval", {"approvalId": by_name["approvalId"]})
+        expect(retained.get("status") == "Approved", "换连接续跑不消费审批")
+        status, _ = rest_status(rest, "POST", f"/api/approvals/{by_name['approvalId']}/revoke",
+                                {"reason": "选库测试收尾"})
+        expect(status == 200, "撤销得了指定了连接的审批")
+
+        missing_target = request_write(sql, connectionName="没有这个库")
+        expect(not missing_target.get("ok") and "找不到连接" in (missing_target.get("error") or ""),
+               "选不到的连接明说，不落到默认库上")
+        name_as_caller = request_write(sql, callerId="第二库")
+        expect(not name_as_caller.get("ok") and "connectionName" in (name_as_caller.get("error") or ""),
+               "把连接名误填进 callerId：拒，不悄悄写到默认库")
 
         # ── 换默认连接要人工在场 ────────────────────────────────────────
         print("\n-- 换默认数据库连接：没凭证 401，有凭证才换得了 --")

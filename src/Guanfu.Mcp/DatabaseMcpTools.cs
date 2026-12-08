@@ -58,7 +58,11 @@ public sealed record DbTestConnectionToolResult(
 /// 才免审批。任何读 / Unknown / 解析失败 / 混合语句一律走人工审批 —— 宁可多问一次。
 ///
 /// 审批绑连接（P0-2）：payload 里带 connectionId + server + database + sql，
-/// 续跑前重新取默认连接，connectionId 与审批时不同就拒「默认连接已变化，请重新申请」。
+/// 续跑前按这次的选库参数再取一次连接，connectionId 与审批时不同就拒「连接已变化，请重新申请」。
+///
+/// 选库（2026-12-08）：db_query 与 db_execute 认同一套 connectionId / connectionName，省略则用默认连接
+/// （<see cref="ResolveConnectionAsync"/>）。写操作以前锁死在默认连接上 —— 双库的活（SIT / UAT）
+/// 第二个库完全写不了，会话级授权也只对默认库生效。
 /// </summary>
 [McpServerToolType]
 public sealed class DatabaseMcpTools(
@@ -140,7 +144,8 @@ public sealed class DatabaseMcpTools(
 
             scope = await ResolveScopeAsync(projectId, cancellationToken);
 
-            config = await ResolveQueryConnectionAsync(scope.ProjectId, connectionId, connectionName, callerId, cancellationToken);
+            config = await ResolveConnectionAsync(scope.ProjectId, connectionId, connectionName, callerId, cancellationToken)
+                ?? throw new GuanfuException("该项目没有配置默认数据库连接。");
 
             // 先判定语句性质：认不出来也要拦，而且要说清「请改用 db_execute」。
             // 拦下来的记 denied，不记 error —— 这不是执行失败，是策略拦的。
@@ -263,7 +268,15 @@ public sealed class DatabaseMcpTools(
         }
     }
 
-    private async Task<DbConnectionConfig> ResolveQueryConnectionAsync(Guid projectId, Guid? id,
+    /// <summary>
+    /// 按调用方的选库参数取连接 —— db_query 与 db_execute 共用这一份口径：
+    /// <list type="bullet">
+    /// <item>给了 <paramref name="id"/> 或 <paramref name="name"/>：必须是本项目自己的连接，找不到就明说；</item>
+    /// <item>都没给：用项目的默认连接，没有默认连接时返回 null（由调用方决定怎么说）。</item>
+    /// </list>
+    /// 连接永远按「项目 + 连接」查：绑在 A 项目的会话拿不到 B 项目的连接。
+    /// </summary>
+    private async Task<DbConnectionConfig?> ResolveConnectionAsync(Guid projectId, Guid? id,
         string? name, string? callerId, CancellationToken ct)
     {
         if (id.HasValue && name is not null)
@@ -274,7 +287,7 @@ public sealed class DatabaseMcpTools(
         if (callerId is not null && id is null && name is null)
         {
             // callerId 是审计用的调用方标识，不是选库的参数。把连接名误填到这里时不能悄悄落到默认库上
-            // （那是查错库）—— 所以值恰好是本项目某个连接的名字就拒。
+            // （那是查错库 / 写错库）—— 所以值恰好是本项目某个连接的名字就拒。
             // 只拦这一种：正常的调用方标识（agent-1 这种）照常走默认库。
             // 以前是「传了 callerId 就必须指定连接」一律拒，正当的调用也被挡在外面。
             var looksLikeConnection = (await connections.ListAsync(projectId, ct))
@@ -301,25 +314,42 @@ public sealed class DatabaseMcpTools(
         }
 
         return await connections.GetAsync(projectId, id, ct)
-            ?? throw new GuanfuException(id.HasValue ? "当前项目找不到该 connectionId。" : "该项目没有配置默认数据库连接。");
+            ?? (id.HasValue
+                ? throw new GuanfuException("当前项目找不到该 connectionId。")
+                : null);
     }
+
+    /// <summary>选库参数的说明 —— db_execute 与它的别名、db_query 共用，几处各写一遍迟早不一样。</summary>
+    private const string ConnectionIdDescription =
+        "选库：连接的 id（用 db_list_connections 查看）。与 connectionName 二选一，都不传就用项目的默认连接。";
+
+    private const string ConnectionNameDescription =
+        "选库：连接的名字（用 db_list_connections 查看）。与 connectionId 二选一，都不传就用项目的默认连接。";
 
     [McpServerTool(Name = "db_execute")]
     [McpRequiresApproval]
     [Description(
         "执行写操作（INSERT / UPDATE / DELETE / DDL）。必须人工审批通过后才会真正执行。" +
+        "用 db_list_connections 查看连接，传 connectionId 或 connectionName 选库（与 db_query 一样），省略则用默认连接；" +
+        "审批与会话级授权都绑在所选的连接上 —— 审批单上写着目标库，换了库要重新申请。" +
         "需审批时默认立即返回 Pending 和 approvalId。用 guanfu_get_approval 查询，或显式传 waitSeconds 限时等待。" +
         "如果审批是在之后才通过的，用 approvalId 再次调用本工具即可直接执行——这就是令牌式续跑。" +
-        "注意：续跑时执行的 SQL 必须和当初审批的那条完全一致，且默认数据库连接不能变，否则会被拒。" +
-        "只有当每一条语句都是可识别目标表的写、且这些表都配了免审批写时，才不用等人工。" +
+        "注意：续跑时执行的 SQL 必须和当初审批的那条完全一致，连接也得是审批时绑定的那个" +
+        "（省略时取默认连接，默认连接被换掉会被拒），否则会被拒。" +
+        "只有当每一条语句都是可识别目标表的写、且这些表在所选连接上都配了免审批写时，才不用等人工。" +
         "已绑定会话时不用传 projectId。")]
     public async Task<DbExecuteToolResult> ExecuteAsync(
         Guid? projectId = null,
         string? sql = null,
+        [Description(CallerIdDescription)]
         string? callerId = null,
         int waitSeconds = 0,
         Guid? taskId = null,
         Guid? approvalId = null,
+        [Description(ConnectionIdDescription)]
+        Guid? connectionId = null,
+        [Description(ConnectionNameDescription)]
+        string? connectionName = null,
         CancellationToken cancellationToken = default)
     {
         var started = clock.UtcNow;
@@ -340,6 +370,9 @@ public sealed class DatabaseMcpTools(
             // 会话认领的任务自动带上：审批单要挂在正确的任务上。
             taskId ??= scope.TaskId;
 
+            // 空白的调用方标识等于没给：别让一串空格落进审计的「谁调的」里
+            callerId = string.IsNullOrWhiteSpace(callerId) ? null : callerId.Trim();
+
             // 「谁调的」：调用方没传 callerId 时落到会话里的 agent。
             var requestedBy = callerId ?? scope.AgentId;
 
@@ -347,8 +380,32 @@ public sealed class DatabaseMcpTools(
             var kind = runner.Analyze(sql).Kind.ToString();
 
             // 先把连接取出来：审批单上要写清楚是哪个库，人批的时候才知道自己在批什么。
-            // 取不到连接不抛异常 —— 返回结构化错误，agent 才看得到原因。
-            config = await connections.GetAsync(scope.ProjectId, null, cancellationToken);
+            // 与 db_query 同一套选库口径（connectionId / connectionName，省略则用默认连接）。
+            // 取不到、选错了都不抛异常 —— 返回结构化错误，agent 才看得到原因。
+            try
+            {
+                config = await ResolveConnectionAsync(
+                    scope.ProjectId, connectionId, connectionName, callerId, cancellationToken);
+            }
+            catch (GuanfuException ex)
+            {
+                await AuditAsync("db_execute", requestedBy, scope.ProjectId, taskId, sql,
+                    requiredApproval: true, approvalId: approvalId, outcome: "error",
+                    summary: ex.Message, started, rowsAffected: null, cancellationToken);
+
+                await RecordDbCallAsync(
+                    "db_execute", scope, taskId, null, sql,
+                    kind: kind,
+                    targetTables: null,
+                    rowsAffected: null,
+                    outcome: "error",
+                    approvalId: approvalId,
+                    callerId: requestedBy,
+                    started, cancellationToken);
+
+                return Fail(ex.Message, approvalId ?? Guid.Empty);
+            }
+
             if (config is null)
             {
                 await RecordDbCallAsync(
@@ -361,19 +418,37 @@ public sealed class DatabaseMcpTools(
                     callerId: requestedBy,
                     started, cancellationToken);
 
-                return Fail("该项目没有配置数据库连接。");
+                // 有连接、但没有一个是默认的，与压根没配过连接是两回事 —— 说清楚该去哪儿。
+                var hasConnections = (await connections.ListAsync(scope.ProjectId, cancellationToken)).Count > 0;
+                return Fail(hasConnections
+                    ? "该项目没有默认数据库连接。调用时传 connectionId 或 connectionName 选一个，" +
+                      "或让人在「数据库连接」页把某个连接设为默认。"
+                    : "该项目没有配置数据库连接。");
             }
 
-            // 续跑前置校验：审批当初绑的是哪个连接？现在默认连接还是它吗？
+            // 续跑时连接对不上的说明（审批还在，没被消费）：
+            // 明确选了连接，是「选的不是审批时那个」；没选，取到的是默认连接 —— 要么默认连接被换掉了，
+            // 要么这条审批当初指定的是别的连接。
+            string ResumeMismatch() => connectionId is null && connectionName is null
+                ? "这次取到的不是审批时绑定的连接 —— 默认连接被换掉了，或者这条审批当初指定的是别的连接。"
+                : "这次指定的连接与审批时绑定的不是同一个。";
+
+            // 等人批的这段时间里连接变了的说明（审批已经消费掉了）。
+            string ChangedWhileWaiting() => connectionId is null && connectionName is null
+                ? "默认连接已变化，请重新申请。"
+                : "所选的连接已变化（被改名或删掉了），请重新申请。";
+
+            // 续跑前置校验：审批当初绑的是哪个连接？这次取到的是它吗？
             // 变了就在**消费审批之前**拒掉 —— 不白白用掉一条审批。
             if (approvalId is not null)
             {
                 var boundConnectionId = await GetBoundConnectionIdAsync(approvalId.Value, cancellationToken);
                 if (boundConnectionId is not null && boundConnectionId != config.Id)
                 {
+                    var changed = ResumeMismatch();
                     await AuditAsync("db_execute", requestedBy, scope.ProjectId, taskId, sql,
                         requiredApproval: true, approvalId: approvalId, outcome: "denied",
-                        summary: "默认连接已变化，请重新申请。", started, rowsAffected: null, cancellationToken);
+                        summary: changed, started, rowsAffected: null, cancellationToken);
 
                     await RecordDbCallAsync(
                         "db_execute", scope, taskId, config, sql,
@@ -385,7 +460,8 @@ public sealed class DatabaseMcpTools(
                         callerId: requestedBy,
                         started, cancellationToken);
 
-                    return Fail("默认连接已变化，请重新申请。", approvalId.Value);
+                    // 审批没被消费：带着审批时那个连接再来一次就行
+                    return Fail(changed + "审批还在：带上审批时绑定的连接再来一次，或重新申请。", approvalId.Value);
                 }
             }
 
@@ -519,14 +595,17 @@ public sealed class DatabaseMcpTools(
 
             try
             {
-                // 审批通过后、真正执行前，再取一次默认连接：等待人工期间它可能被换掉了。
-                // 换了就拒 —— 人批的是「在那个库上执行」，不能偷偷跑到另一个库。
-                var execConfig = await connections.GetAsync(scope.ProjectId, null, cancellationToken);
+                // 审批通过后、真正执行前，按同样的选库参数再取一次连接：等待人工期间
+                // 默认连接可能被换掉、按名字选的连接可能被改名。换了就拒 ——
+                // 人批的是「在那个库上执行」，不能偷偷跑到另一个库。
+                var execConfig = await ResolveConnectionAsync(
+                    scope.ProjectId, connectionId, connectionName, callerId, cancellationToken);
                 if (execConfig is null || execConfig.Id != requestedConnectionId)
                 {
+                    var changed = ChangedWhileWaiting();
                     await AuditAsync("db_execute", requestedBy, scope.ProjectId, taskId, sql,
                         requiredApproval: true, approvalId: gate.ApprovalId, outcome: "denied",
-                        summary: "默认连接已变化，请重新申请。", started, rowsAffected: null, cancellationToken);
+                        summary: changed, started, rowsAffected: null, cancellationToken);
 
                     await RecordDbCallAsync(
                         "db_execute", scope, taskId, config, sql,
@@ -540,8 +619,8 @@ public sealed class DatabaseMcpTools(
 
                     return new DbExecuteToolResult(
                         false, gate.ApprovalId, nameof(ApprovalStatus.Executed), null,
-                        "默认连接已变化，请重新申请。（审批已消费，请重新申请）",
-                        "默认连接已变化，请重新申请。");
+                        changed + "（审批已消费，请重新申请）",
+                        changed);
                 }
 
                 var result = await runner.ExecuteAsync(execConfig, sql, cancellationToken);
@@ -967,20 +1046,28 @@ public sealed class DatabaseMcpTools(
     [Description(
         "db_execute 的别名（新名字），旧名 db_execute 仍然可用，两者完全一样。" +
         "执行写操作（INSERT / UPDATE / DELETE / DDL）。必须人工审批通过后才会真正执行。" +
+        "用 db_list_connections 查看连接，传 connectionId 或 connectionName 选库（与 db_query 一样），省略则用默认连接；" +
+        "审批与会话级授权都绑在所选的连接上 —— 审批单上写着目标库，换了库要重新申请。" +
         "需审批时默认立即返回 Pending 和 approvalId。用 guanfu_get_approval 查询，或显式传 waitSeconds 限时等待。" +
         "如果审批是在之后才通过的，用 approvalId 再次调用本工具即可直接执行——这就是令牌式续跑。" +
-        "注意：续跑时执行的 SQL 必须和当初审批的那条完全一致，且默认数据库连接不能变，否则会被拒。" +
-        "只有当每一条语句都是可识别目标表的写、且这些表都配了免审批写时，才不用等人工。" +
+        "注意：续跑时执行的 SQL 必须和当初审批的那条完全一致，连接也得是审批时绑定的那个" +
+        "（省略时取默认连接，默认连接被换掉会被拒），否则会被拒。" +
+        "只有当每一条语句都是可识别目标表的写、且这些表在所选连接上都配了免审批写时，才不用等人工。" +
         "已绑定会话时不用传 projectId。")]
     public Task<DbExecuteToolResult> ExecuteAliasAsync(
         Guid? projectId = null,
         string? sql = null,
+        [Description(CallerIdDescription)]
         string? callerId = null,
         int waitSeconds = 0,
         Guid? taskId = null,
         Guid? approvalId = null,
+        [Description(ConnectionIdDescription)]
+        Guid? connectionId = null,
+        [Description(ConnectionNameDescription)]
+        string? connectionName = null,
         CancellationToken cancellationToken = default)
-        => ExecuteAsync(projectId, sql, callerId, waitSeconds, taskId, approvalId, cancellationToken);
+        => ExecuteAsync(projectId, sql, callerId, waitSeconds, taskId, approvalId, connectionId, connectionName, cancellationToken);
 
     [McpServerTool(Name = "guanfu_db_list_connections")]
     [Description(
