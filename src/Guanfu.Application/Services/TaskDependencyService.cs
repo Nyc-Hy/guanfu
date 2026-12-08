@@ -409,6 +409,18 @@ public static class TaskEventTypes
     /// <summary>产物被改了一版（人改 AI 写出来的东西）。</summary>
     public const string ArtifactUpdated = "artifact.updated";
 
+    /// <summary>产物被收起来了（废弃）—— 不是删除，正文与版本历史都在，随时能恢复。</summary>
+    public const string ArtifactDeprecated = "artifact.deprecated";
+
+    /// <summary>收起来（废弃）的产物被放回来了。</summary>
+    public const string ArtifactRestored = "artifact.restored";
+
+    /// <summary>任务挂的文档被收起来了（废弃）—— 不是删除，原件还在，随时能恢复。</summary>
+    public const string DocumentDeprecated = "document.deprecated";
+
+    /// <summary>收起来（废弃）的文档被放回来了。</summary>
+    public const string DocumentRestored = "document.restored";
+
     /// <summary>打了一个交付包（这个迭代版本要发出去的东西）。</summary>
     public const string DeliveryPacked = "delivery.packed";
 

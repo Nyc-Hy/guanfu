@@ -461,7 +461,7 @@ JSON 导出的 `reportFindings` 提供合并后的结果，同时保留 `finding
   单元格里的日期、百分比只有数字本身（显示格式是「数字 + 样式」，不猜）；公式取的是保存时的计算结果。
   旧版 `.xls` 只留档，解析结果里写明「请另存为 .xlsx」。
   **表格里的内容搜得到** —— 表头与单元格都进了搜索索引（`.md` / `.docx` 里的表格也一样）。
-- 工具：`doc_upload` / `doc_list` / `doc_parse` / `doc_get_outline` / `doc_get_text` / `doc_search` / `doc_list_formats`。
+- 工具：`doc_upload` / `doc_list` / `doc_parse` / `doc_get_outline` / `doc_get_text` / `doc_search` / `doc_list_formats` / `doc_deprecate` / `doc_restore`。
 - **拆任务之前先 `doc_list`**：需求文档多半挂在迭代版本上（先有迭代再有任务），那时候任务还不存在，
   取任务上下文那条路走不通。`doc_list` 按任务（`taskId`）/ 迭代版本（`milestoneId`）/ 项目（`projectId`）列，
   都不给就列当前看得见的全部；`keyword` 按文件名筛（不分大小写），`limit` 是上限（默认 100，最多 500）。
@@ -559,6 +559,26 @@ AI 写的脚本能跑，但不一定合乎生产口径 —— **人改是常态*
 
 - 版本号往上走（`第 N 版`），原来的那版**永远留着**（「版本历史」里能翻出来）；
 - 每次改动在任务流水里留一笔（`artifact.updated`：谁、哪一版、为什么改）。
+
+### 传错了的产物、过期的文档：收起来（废弃），不删
+
+agent 把产物的版本传错了、同一篇需求文档传了两遍、需求换了版本 —— 以前只能放着不管，
+后面的 agent 会把它们当成「这个活已有的产出 / 现在要做的需求」。现在可以**收起来**：
+
+- **人**：任务 →「产出」页签那一行点「废弃」（可以写一句原因）；任务 / 迭代版本 / 项目 →「文档」页签同理。
+  收起来之后列表里不再有它，勾上「**显示已废弃**」才带出来（标着「已废弃」，鼠标停上去能看到谁、何时、为什么），
+  那一行可以点「恢复」；
+- **agent**：`guanfu_deprecate_artifact`（按任务与产物 id）/ `guanfu_restore_artifact`；
+  文档是 `doc_deprecate` / `doc_restore`（别名 `guanfu_doc_deprecate` / `guanfu_doc_restore`），
+  都可以带 `reason`。`doc_list` 默认不带已废弃的，要看给 `includeDeprecated=true`；
+- **收起来之后不带它的地方**：产物列表、文档列表、全局搜索、`doc_list`、`guanfu_get_context`（上下文包）、
+  `guanfu_get_review_pack`（评审包）、交接包、「自上次查看以来」里的产出、打包交付的候选池、产物计数。
+  按 id 读照读得到（`guanfu_get_artifact`、`doc_parse`、`doc_get_text`），结果里带着 `isDeprecated`；
+- **不是删除**：正文、原件、版本历史都在，恢复就回来。废弃与恢复在任务流水里各留一笔
+  （`artifact.deprecated` / `artifact.restored` / `document.deprecated` / `document.restored`）；
+  直接挂在迭代版本或项目上的文档没有任务流水可记，谁、何时、为什么跟着文档自己走；
+- **同标题重传不算已废弃的那一份**：文档类产物废弃后，再用同一个标题登记是新建一条，不会改到收起来的那条上；
+- 观复**不做硬删除**：真删除牵连交付包、评审证据和账本，先不做；确实要清掉的，收起来就够用。
 
 ### 查看最近的任务变化
 
@@ -669,10 +689,16 @@ Claude Code 加 `--header "X-Guanfu-Token: <凭证>"`；Codex 加一行 `bearer_
 
 会话与归属：
 
+- **新版协议（2026-07-28 起）的 HTTP 传输没有会话**：客户端不回传 `Mcp-Session-Id`，Claude Code 这类客户端
+  只能把 `guanfu_bind_session` 返回的 `session.id` 当参数带着 —— 之后每次调用都传 `sessionId: <session.id>`。
+  所有工具都认这个公共参数，它等同于会话头：可以省略 `projectId`、认领后自动带 taskId、用得上会话级写授权、
+  审计按会话归属。填错了（不是 UUID、对应的会话不存在）会明说，不当成「没绑定」。
 - 老协议客户端在 `initialize` 时拿到 `Mcp-Session-Id`，之后每次请求带着它——观复靠它认出「还是那次干活」。
-  无状态客户端在后续调用传绑定结果中的 `session.projectId`，或随请求发送 `X-Guanfu-Session: <session.id>`。
+  能设请求头的客户端也可以随请求发送 `X-Guanfu-Session: <session.id>`；参数 `sessionId` 排在这些头前面。
+- 都不带也能干活：每次调用显式传 `projectId`（绑定结果里就有），只是用不上会话带来的那几样。
 - `guanfu_bind_session` 按**仓库目录**认项目：agent 工作目录落在哪个项目绑定范围内就绑哪个
   （包含关系，子目录也算）；多个命中取**最具体**的；一样长（分不出来）**就不绑**，让调用方显式指定。
+  带着 `sessionId` 再绑一次是续用那条会话（隔了很久接着干、换个目录），挂着的任务不丢；换了项目才会摘掉。
 - 认领成功后任务挂到会话上，之后调用自动带 taskId。
 - 工具的 `projectId` 可选（会话绑了就省），但**显式传了就要跟会话比**，不一致直接拒——
   否则拿着 A 项目的会话能改 B 项目。
@@ -691,6 +717,11 @@ MCP 客户端检查工具结果的 `isError`。业务拒绝同时返回 `isError
 `guanfu_get_context` 默认返回前 50 条产物的元数据，`artifactLimit` 可调至 100。按 `artifactTotal` 和 `artifactOffset` 翻页，`excludeContent=false` 可连同正文取回。大产物用 `guanfu_get_artifact(taskId, artifactId)` 读取，按 `nextOffset` 继续。
 
 同一任务里，**文档类的产物**（计划、设计文档、测试报告、文档）重传相同标题和类型会沿用产物 ID，改动递增版本，重复同一内容保留版本。其它类型每一条都是独立的东西：SQL 脚本、脚本、发布记录、截图同标题也会新建一条，不会盖掉前一条 —— 两个同名脚本、两次同名发布各是各的。历史重名时用 `guanfu_update_artifact` 按 ID 选择，改旧的那条也用它。文档、设计、计划、测试报告和部署记录也可在任务「文档」页签点开产出原件。
+
+**登记错了的那条用 `guanfu_deprecate_artifact(taskId, artifactId, reason)` 收起来**（传错了版本、传重了、过期了）——
+不是删除：正文与版本历史都在，列表、搜索、上下文包、评审包、交付候选都不再带它，
+`guanfu_get_artifact` 按 id 照读得到（带着 `isDeprecated: true`）；用 `guanfu_restore_artifact` 放回来。
+已废弃的不算同标题的那一份：再用同一个标题登记是新建一条。放着不管的话，后面的 agent 会把它当成这个活已有的产出。
 
 产出靠**登记**：agent 用 `guanfu_add_artifact` 把脚本 / 报告交上来，人可以改（改完留版本）。
 观复不去 git 里数改了哪些文件 —— 那是它不碰的那一面。

@@ -161,7 +161,15 @@ public sealed record DocumentDto(
     /// <summary>挂在任务上时的任务；挂在迭代版本 / 项目上时为空。三个归属恰好填一个。</summary>
     Guid? TaskId = null,
     Guid? MilestoneId = null,
-    Guid? ProjectId = null);
+    Guid? ProjectId = null,
+    /// <summary>
+    /// 收起来了（传错了、过期了）：不是删除，原件还在，随时能恢复。
+    /// 列表与搜索默认不带已废弃的；按 id 取照旧给，带着这个标记。
+    /// </summary>
+    bool IsDeprecated = false,
+    DateTimeOffset? DeprecatedAt = null,
+    string? DeprecatedBy = null,
+    string? DeprecatedReason = null);
 
 /// <summary>批量上传里的一个文件。</summary>
 public sealed record DocumentUploadInput(string FileName, Stream Content, string? Kind = null);
@@ -186,7 +194,15 @@ public sealed record ArtifactDto(
     DateTimeOffset CreatedAt,
     int Revision = 1,
     DateTimeOffset? UpdatedAt = null,
-    string? EditedBy = null);
+    string? EditedBy = null,
+    /// <summary>
+    /// 收起来了（登记错了、过期了）：不是删除，正文与版本历史都在，随时能恢复。
+    /// 列表与搜索默认不带已废弃的；按 id 取照旧给，带着这个标记。
+    /// </summary>
+    bool IsDeprecated = false,
+    DateTimeOffset? DeprecatedAt = null,
+    string? DeprecatedBy = null,
+    string? DeprecatedReason = null);
 
 public sealed record ArtifactContentPage(ArtifactDto Artifact, int TotalLength, int? NextOffset);
 

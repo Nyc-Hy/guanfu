@@ -48,6 +48,11 @@ public class EndpointClassificationTests
         "POST /api/tasks/{taskId:guid}/plan",
         "POST /api/tasks/{taskId:guid}/artifacts",
         "PUT /api/tasks/{taskId:guid}/artifacts/{artifactId:guid}",
+        // 废弃 / 恢复是「收起来、放回来」，不是删除，随时可逆 —— 与改产物同一档
+        "POST /api/tasks/{taskId:guid}/artifacts/{artifactId:guid}/deprecate",
+        "POST /api/tasks/{taskId:guid}/artifacts/{artifactId:guid}/restore",
+        "POST /api/documents/{documentId:guid}/deprecate",
+        "POST /api/documents/{documentId:guid}/restore",
         "POST /api/tasks/{taskId:guid}/test-result",
         "POST /api/tasks/{taskId:guid}/events",
         "POST /api/tasks/{taskId:guid}/documents",

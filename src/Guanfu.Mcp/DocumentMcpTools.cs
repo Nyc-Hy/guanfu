@@ -59,6 +59,15 @@ public sealed record DocListToolResult(
     string? Error = null);
 
 /// <summary>
+/// 废弃 / 恢复文档的结果。ok=true 时 document 是最新的文档（带着 isDeprecated）；
+/// 失败时 ok=false、error 给出原因，不抛异常（MCP 会把异常吞成一句泛化信息）。
+/// </summary>
+public sealed record DocDeprecateToolResult(
+    bool Ok,
+    DocumentDto? Document,
+    string? Error = null);
+
+/// <summary>
 /// 文档解读 MCP 工具。核心价值是把「删除线」和「修订（补丁）」这类语义还原出来，
 /// 让 agent 知道哪些内容已被废弃、谁在什么时候改了什么。
 /// </summary>
@@ -316,6 +325,7 @@ public sealed class DocumentMcpTools(
         "取任务上下文那条路走不通 —— 先 doc_list 拿到清单，再用 doc_parse / doc_get_text 读。" +
         "keyword 按文件名筛（不分大小写）；limit 是上限（默认 100，最多 500）。" +
         "直接挂在项目上的排最前，其次挂在迭代版本上的，最后任务自己的；同一层里新传的在前。" +
+        "**默认不带已废弃的**（doc_deprecate 收起来的那些）—— 要看它们给 includeDeprecated=true。" +
         "返回 ok=true 与清单；归属给得不对（比如给了两个）或上限越界时 ok=false，error 说明怎么改。" +
         "一篇都没有时清单是空的，不是失败。")]
     public async Task<DocListToolResult> ListAsync(
@@ -324,6 +334,8 @@ public sealed class DocumentMcpTools(
         Guid? projectId = null,
         string? keyword = null,
         int limit = DefaultListCount,
+        [Description("true 时连已废弃（doc_deprecate 收起来的）文档一起列。")]
+        bool includeDeprecated = false,
         CancellationToken cancellationToken = default)
     {
         try
@@ -338,7 +350,8 @@ public sealed class DocumentMcpTools(
                 keyword,
                 limit,
                 allowed,
-                cancellationToken);
+                cancellationToken,
+                includeDeprecated);
 
             return new DocListToolResult(true, documents);
         }
@@ -346,6 +359,53 @@ public sealed class DocumentMcpTools(
         {
             // 不抛异常：MCP 会把异常吞成一句泛化信息，agent 就看不到「归属该怎么给」了
             return new DocListToolResult(false, null, ex.Message);
+        }
+    }
+
+    [McpServerTool(Name = "doc_deprecate")]
+    [Description(
+        "把一篇传错了 / 过期的文档收起来（废弃）。**不是删除**：原件与解析结果都还在，随时用 doc_restore 放回来。" +
+        "废弃后它不再出现在 doc_list、检索、guanfu_get_context、guanfu_get_review_pack、交付候选里；" +
+        "按 documentId 读（doc_parse / doc_get_text）照读得到。挂在任务 / 迭代版本 / 项目上的都能废弃。" +
+        "传错了地方、传重了、需求换了版本都用它 —— 放着不管的话，后面的 agent 会把旧需求当成现在要做的。" +
+        "reason 说明为什么废弃（建议写，人复盘时要看）。已经废弃的再废弃一次不会有变化。" +
+        "返回 ok=true 与最新的文档；失败时 ok=false、error 说明原因。")]
+    public Task<DocDeprecateToolResult> DeprecateAsync(
+        Guid documentId,
+        string? reason = null,
+        CancellationToken cancellationToken = default)
+        => SetDeprecatedAsync(documentId, deprecated: true, reason, cancellationToken);
+
+    [McpServerTool(Name = "doc_restore")]
+    [Description(
+        "把收起来（废弃）的文档放回来。放回来之后它重新出现在 doc_list、guanfu_get_context、" +
+        "guanfu_get_review_pack、交付候选里。废弃不是删除，所以恢复不丢东西：原件还是废弃时的那一份。" +
+        "reason 可以写为什么又算数了（建议写）。没废弃过的再恢复一次不会有变化。" +
+        "返回 ok=true 与最新的文档；失败时 ok=false、error 说明原因。")]
+    public Task<DocDeprecateToolResult> RestoreAsync(
+        Guid documentId,
+        string? reason = null,
+        CancellationToken cancellationToken = default)
+        => SetDeprecatedAsync(documentId, deprecated: false, reason, cancellationToken);
+
+    private async Task<DocDeprecateToolResult> SetDeprecatedAsync(
+        Guid documentId,
+        bool deprecated,
+        string? reason,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var who = await McpActor.ResolveAsync(sessions, null, cancellationToken);
+            var document = await docs.SetDeprecatedAsync(
+                documentId, deprecated, who, reason, cancellationToken, TaskEventSource.Agent);
+
+            return new DocDeprecateToolResult(true, document);
+        }
+        catch (Exception ex)
+        {
+            // 不抛异常：MCP 会把异常吞成一句泛化信息，agent 就看不到原因了
+            return new DocDeprecateToolResult(false, null, ex.Message);
         }
     }
 
@@ -483,6 +543,7 @@ public sealed class DocumentMcpTools(
         "取任务上下文那条路走不通 —— 先 doc_list 拿到清单，再用 doc_parse / doc_get_text 读。" +
         "keyword 按文件名筛（不分大小写）；limit 是上限（默认 100，最多 500）。" +
         "直接挂在项目上的排最前，其次挂在迭代版本上的，最后任务自己的；同一层里新传的在前。" +
+        "**默认不带已废弃的**（doc_deprecate 收起来的那些）—— 要看它们给 includeDeprecated=true。" +
         "返回 ok=true 与清单；归属给得不对（比如给了两个）或上限越界时 ok=false，error 说明怎么改。" +
         "一篇都没有时清单是空的，不是失败。")]
     public async Task<DocListToolResult> ListAliasAsync(
@@ -491,8 +552,38 @@ public sealed class DocumentMcpTools(
         Guid? projectId = null,
         string? keyword = null,
         int limit = DefaultListCount,
+        [Description("true 时连已废弃（doc_deprecate 收起来的）文档一起列。")]
+        bool includeDeprecated = false,
         CancellationToken cancellationToken = default)
-        => await ListAsync(taskId, milestoneId, projectId, keyword, limit, cancellationToken);
+        => await ListAsync(taskId, milestoneId, projectId, keyword, limit, includeDeprecated, cancellationToken);
+
+    [McpServerTool(Name = "guanfu_doc_deprecate")]
+    [Description(
+        "doc_deprecate 的别名（新名字），旧名 doc_deprecate 仍可用，两者完全等价。" +
+        "把一篇传错了 / 过期的文档收起来（废弃）。**不是删除**：原件与解析结果都还在，随时用 doc_restore 放回来。" +
+        "废弃后它不再出现在 doc_list、检索、guanfu_get_context、guanfu_get_review_pack、交付候选里；" +
+        "按 documentId 读（doc_parse / doc_get_text）照读得到。挂在任务 / 迭代版本 / 项目上的都能废弃。" +
+        "传错了地方、传重了、需求换了版本都用它 —— 放着不管的话，后面的 agent 会把旧需求当成现在要做的。" +
+        "reason 说明为什么废弃（建议写，人复盘时要看）。已经废弃的再废弃一次不会有变化。" +
+        "返回 ok=true 与最新的文档；失败时 ok=false、error 说明原因。")]
+    public Task<DocDeprecateToolResult> DeprecateAliasAsync(
+        Guid documentId,
+        string? reason = null,
+        CancellationToken cancellationToken = default)
+        => SetDeprecatedAsync(documentId, deprecated: true, reason, cancellationToken);
+
+    [McpServerTool(Name = "guanfu_doc_restore")]
+    [Description(
+        "doc_restore 的别名（新名字），旧名 doc_restore 仍可用，两者完全等价。" +
+        "把收起来（废弃）的文档放回来。放回来之后它重新出现在 doc_list、guanfu_get_context、" +
+        "guanfu_get_review_pack、交付候选里。废弃不是删除，所以恢复不丢东西：原件还是废弃时的那一份。" +
+        "reason 可以写为什么又算数了（建议写）。没废弃过的再恢复一次不会有变化。" +
+        "返回 ok=true 与最新的文档；失败时 ok=false、error 说明原因。")]
+    public Task<DocDeprecateToolResult> RestoreAliasAsync(
+        Guid documentId,
+        string? reason = null,
+        CancellationToken cancellationToken = default)
+        => SetDeprecatedAsync(documentId, deprecated: false, reason, cancellationToken);
 
     [McpServerTool(Name = "guanfu_doc_list_formats")]
     [Description(

@@ -645,25 +645,35 @@ public class SchemaUpgraderTests : IDisposable
         Assert.Equal(1L, await ScalarAsync(connection,
             $"SELECT COUNT(*) FROM document_parses WHERE DocumentId = '{LegacyDocumentId}';"));
 
+        // 模型里新增的列（老库还没有的）跟着重建一并有了，老行按补列时的默认值填 ——
+        // 不因为「老库缺一个必填列」就把这次放宽推到下一次启动
+        Assert.Equal(1L, await ScalarAsync(connection,
+            "SELECT COUNT(*) FROM pragma_table_info('documents') WHERE name = 'IsDeprecated';"));
+        Assert.Equal(0L, await ScalarAsync(connection,
+            $"SELECT IsDeprecated FROM documents WHERE Id = '{LegacyDocumentId}';"));
+
         // 表上的索引跟着旧表一起没了，又按名字补了回来
         Assert.Equal(1L, await ScalarAsync(connection,
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'IX_documents_TaskId';"));
 
-        // 现在能放一篇没有类别的文档了 —— 这正是放宽的目的
+        // 现在能放一篇没有类别的文档了 —— 这正是放宽的目的。
+        // 重建出来的表就是模型那张建表语句（必填列不带默认值；EF 写行时每列都给值），
+        // 手写 SQL 得把模型里新加的必填列也带上
         await ExecuteAsync(connection,
             $"""
-             INSERT INTO documents (Id, TaskId, FileName, StoredPath, SizeBytes, ContentType, Format, Parsed, UploadedAt)
+             INSERT INTO documents (Id, TaskId, FileName, StoredPath, SizeBytes, ContentType, Format, Parsed, UploadedAt, IsDeprecated)
              VALUES ('66666666-6666-6666-6666-666666666666', '{LegacyTaskId}', '说明.md', 'documents/y/说明.md',
-                     1, 'text/markdown', 'Markdown', 0, '2026-11-02 00:00:00');
+                     1, 'text/markdown', 'Markdown', 0, '2026-11-02 00:00:00', 0);
              """);
 
         // 外键检查是开着的（重建时临时关过）：挂到不存在的任务上会被拒
-        await Assert.ThrowsAsync<SqliteException>(() => ExecuteAsync(connection,
+        var rejected = await Assert.ThrowsAsync<SqliteException>(() => ExecuteAsync(connection,
             $"""
-             INSERT INTO documents (Id, TaskId, FileName, StoredPath, SizeBytes, ContentType, Format, Parsed, UploadedAt)
+             INSERT INTO documents (Id, TaskId, FileName, StoredPath, SizeBytes, ContentType, Format, Parsed, UploadedAt, IsDeprecated)
              VALUES ('77777777-7777-7777-7777-777777777777', '99999999-9999-9999-9999-999999999999', 'x.md', 'documents/z/x.md',
-                     1, 'text/markdown', 'Markdown', 0, '2026-11-02 00:00:00');
+                     1, 'text/markdown', 'Markdown', 0, '2026-11-02 00:00:00', 0);
              """));
+        Assert.Contains("FOREIGN KEY", rejected.Message);
 
         // 新表上的外键还是模型里那一条（级联删除）：任务没了，它的文档跟着没
         await ExecuteAsync(connection, $"DELETE FROM tasks WHERE Id = '{LegacyTaskId}';");
@@ -696,11 +706,61 @@ public class SchemaUpgraderTests : IDisposable
     }
 
     [Fact]
-    public async Task 模型里必填的列老库还没有_不重建只警告()
+    public async Task 模型里必填的列老库还没有_照样重建并按补列的默认值填()
     {
-        // 老库的 documents：类别必填，而且缺「文件名」这一列（模型里必填、没有默认值）——
-        // 搬数据时它没有值，重建会失败。这时不动这张表，把它摆出来。
+        // 老库的 documents：类别必填，而且缺「文件名」这一列（模型里必填）。
+        // 以前这里是「缺必填列就不敢重建、只警告」—— 往一张等着放宽的表上加一个必填列
+        // （给 documents、artifacts 加 IsDeprecated 就是），放宽就得等到下一次启动，
+        // 而那一次启动里新模型已经按「可空」在写了。现在搬数据时按补列的默认值填
+        // （与第 2 步给别的表补列是同一个值），一次启动就放宽到位。
         CreateLegacyDatabaseWithRequiredDocumentKind(withFileName: false);
+
+        SchemaUpgrader.UpgradeReport report;
+        await using (var db = new GuanfuDbContext(Options()))
+        {
+            report = await SchemaUpgrader.UpgradeAsync(db);
+        }
+
+        Assert.Equal(["documents"], report.RebuiltTables);
+        Assert.Empty(report.Warnings);
+
+        // 缺的列有了，老行填的是补列时的默认值（空串）；类别这一列也放宽成可空了
+        Assert.Contains("FileName", await ReadColumnsAsync("documents"));
+        Assert.Equal(1L, await ScalarAsync(
+            $"SELECT COUNT(*) FROM documents WHERE Id = '{LegacyDocumentId}' AND FileName = '' AND Kind = 'prd';"));
+        Assert.Equal(0L, await ScalarAsync(
+            "SELECT [notnull] FROM pragma_table_info('documents') WHERE name = 'Kind';"));
+    }
+
+    [Fact]
+    public async Task 模型的主键列老库里没有_认不出这张表就不动它只警告()
+    {
+        CreateLegacyDatabase();
+
+        // 老库的 documents 主键叫 DocumentId（模型里是 Id）：搬过去主键会撞在一起 —— 认不出就不动
+        using (var connection = new SqliteConnection($"Data Source={_dbPath}"))
+        {
+            connection.Open();
+
+            using var command = connection.CreateCommand();
+            command.CommandText = $"""
+                CREATE TABLE documents (
+                    DocumentId TEXT NOT NULL CONSTRAINT PK_documents PRIMARY KEY,
+                    TaskId TEXT NOT NULL,
+                    FileName TEXT NOT NULL,
+                    StoredPath TEXT NOT NULL,
+                    SizeBytes INTEGER NOT NULL,
+                    ContentType TEXT NOT NULL,
+                    Format TEXT NOT NULL,
+                    Kind TEXT NOT NULL,
+                    Parsed INTEGER NOT NULL,
+                    UploadedAt TEXT NOT NULL
+                );
+                INSERT INTO documents (DocumentId, TaskId, FileName, StoredPath, SizeBytes, ContentType, Format, Kind, Parsed, UploadedAt)
+                VALUES ('{LegacyDocumentId}', '{LegacyTaskId}', '需求.md', 'documents/x/需求.md', 10, 'text/markdown', 'Markdown', 'prd', 1, '2026-11-01 00:00:00');
+                """;
+            command.ExecuteNonQuery();
+        }
 
         SchemaUpgrader.UpgradeReport report;
         await using (var db = new GuanfuDbContext(Options()))
@@ -710,13 +770,11 @@ public class SchemaUpgraderTests : IDisposable
 
         Assert.Empty(report.RebuiltTables);
         var warning = Assert.Single(report.Warnings);
-        Assert.Contains("documents", warning);
-        Assert.Contains("FileName", warning);
+        Assert.Contains("主键", warning);
 
-        // 缺的列照常补上了；类别这一列还是必填（重建没做，约束维持原样）
-        Assert.Contains("FileName", await ReadColumnsAsync("documents"));
+        // 老表原样在
         Assert.Equal(1L, await ScalarAsync(
-            "SELECT [notnull] FROM pragma_table_info('documents') WHERE name = 'Kind';"));
+            $"SELECT COUNT(*) FROM documents WHERE DocumentId = '{LegacyDocumentId}';"));
     }
 
     /// <summary>

@@ -43,13 +43,16 @@ public interface IAgentSessionService
     /// <summary>
     /// 按仓库路径绑定会话。仓库落在某个项目绑定的目录内 → 绑定到该项目。
     /// 同一个 <paramref name="mcpSessionId"/> 复用同一条会话。
+    /// <paramref name="sessionId"/> 指了某一条已有的会话时，续用那一条
+    /// （调用带着它的 sessionId 来重新绑定）—— 排在协议会话 id 前面。
     /// </summary>
     Task<SessionBindResult> BindRepoAsync(
         string repoPath,
         string agentId,
         string? mcpSessionId = null,
         Guid? projectId = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Guid? sessionId = null);
 
     Task<AgentSessionDto?> GetAsync(Guid sessionId, CancellationToken cancellationToken = default);
 
@@ -95,7 +98,8 @@ public sealed class AgentSessionService(IAppDbContext db, IClock clock) : IAgent
         string agentId,
         string? mcpSessionId = null,
         Guid? projectId = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Guid? sessionId = null)
     {
         if (string.IsNullOrWhiteSpace(repoPath))
         {
@@ -165,7 +169,15 @@ public sealed class AgentSessionService(IAppDbContext db, IClock clock) : IAgent
 
         AgentSession? session = null;
 
-        if (!string.IsNullOrWhiteSpace(mcpSessionId))
+        // 调用带着某条会话的 sessionId 来：续用那一条（隔了很久接着干、换个目录重新绑）。
+        // 这条会话是不是这个调用方能用得上的，由调用方那一层核过（凭证范围、agent 身份）。
+        if (sessionId is Guid resumeId)
+        {
+            session = await db.AgentSessions
+                .FirstOrDefaultAsync(s => s.Id == resumeId, cancellationToken);
+        }
+
+        if (session is null && !string.IsNullOrWhiteSpace(mcpSessionId))
         {
             session = await db.AgentSessions
                 .FirstOrDefaultAsync(s => s.McpSessionId == mcpSessionId, cancellationToken);

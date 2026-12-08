@@ -137,6 +137,16 @@ class Mcp:
             }
         return self._rpc("tools/call", params)
 
+    def list_tools(self) -> list:
+        """列工具清单。新协议（无会话）的请求同样要把协议版本放进 _meta。"""
+        params = {}
+        if version := self.headers.get("MCP-Protocol-Version"):
+            params["_meta"] = {
+                "io.modelcontextprotocol/protocolVersion": version,
+                "io.modelcontextprotocol/clientCapabilities": {},
+            }
+        return self._rpc("tools/list", params)["result"]["tools"]
+
 
 def expect(condition: bool, label: str):
     print(f"  {'✓' if condition else '✗'} {label}")
@@ -1108,6 +1118,123 @@ def main() -> int:
     bad_list = mcp.call("doc_list", {"taskId": task_id, "projectId": project_id})
     expect(not bad_list.get("ok") and "恰好" in str(bad_list.get("error")),
            "doc_list 归属给了两个应报错并说明怎么给")
+
+    # ── 产物与文档的废弃：收起来不是删除 ─────────────────────────────────
+    # 传错了的产物、过期的需求文档以前没有下架的通道 —— 不处理的话后面的 agent
+    # 会把它们当成「这个活已有的产出 / 现在要做的需求」。删除又太重，所以是收起来。
+    section("产物与文档的废弃：收起来不是删除")
+
+    deprecate_task = mcp.call("guanfu_create_task", {"projectId": project_id, "title": "e2e 登记错了的活"})
+    deprecate_id = deprecate_task["id"]
+    wrong = mcp.call("guanfu_add_artifact", {
+        "taskId": deprecate_id, "title": "传错版本的计划", "type": "Plan", "content": "# 第一版",
+    })
+    right = mcp.call("guanfu_add_artifact", {
+        "taskId": deprecate_id, "title": "建表.sql", "type": "SqlScript", "content": "CREATE TABLE t(id int);",
+    })
+
+    gone = mcp.call("guanfu_deprecate_artifact", {
+        "taskId": deprecate_id, "artifactId": wrong["id"], "reason": "传错了版本",
+    })
+    expect(gone.get("ok") is True and (gone.get("artifact") or {}).get("isDeprecated") is True,
+           "guanfu_deprecate_artifact 把产物收起来并带回标记")
+    expect((gone.get("artifact") or {}).get("deprecatedReason") == "传错了版本",
+           "废弃的原因跟着产物带回来")
+
+    def context_artifact_ids() -> list:
+        return [a.get("id") for a in mcp.call("guanfu_get_context", {"taskId": deprecate_id}).get("artifacts") or []]
+
+    expect(context_artifact_ids() == [right["id"]], "废弃后：上下文包里不再带那条产物")
+
+    # 不是删除：按 id 照读得到，带着已废弃的标记
+    fetched = mcp.call("guanfu_get_artifact", {"taskId": deprecate_id, "artifactId": wrong["id"]})
+    expect(fetched.get("artifact", {}).get("isDeprecated") is True
+           and "第一版" in fetched.get("artifact", {}).get("content", ""),
+           "不是删除：按 id 照读得到正文，带着已废弃的标记")
+
+    # 废弃了就是「这条不算了」：同标题重传新建一条，不能悄悄改到收起来的那条上
+    again = mcp.call("guanfu_add_artifact", {
+        "taskId": deprecate_id, "title": "传错版本的计划", "type": "Plan", "content": "# 第二版",
+    })
+    expect(again.get("id") != wrong["id"], "同标题重传新建一条，不改到已废弃的那条上")
+    expect("第一版" in mcp.call("guanfu_get_artifact", {"taskId": deprecate_id, "artifactId": wrong["id"]})
+           .get("artifact", {}).get("content", ""),
+           "已废弃的那条原样还在")
+
+    ledger = mcp.call("guanfu_list_events", {"taskId": deprecate_id, "limit": 20})
+    ledger_types = [e.get("eventType") for e in ledger.get("events") or []]
+    expect("artifact.deprecated" in ledger_types, "废弃在任务流水里留一笔（事件类型固定）")
+
+    missing_artifact = mcp.call("guanfu_deprecate_artifact", {
+        "taskId": deprecate_id, "artifactId": "11111111-1111-4111-8111-111111111111",
+    })
+    expect(missing_artifact.get("ok") is False and missing_artifact.get("error"),
+           "废弃一个不存在的产物：ok=false 并说明原因，不抛异常")
+
+    # REST 那条路（界面上点的就是它背后的服务）：正文可以不带
+    rest_json(rest, "POST", f"/api/tasks/{deprecate_id}/artifacts/{right['id']}/deprecate")
+    expect(context_artifact_ids() == [again["id"]], "REST 也能把产物收起来（正文可以不带）")
+    rest_json(rest, "POST", f"/api/tasks/{deprecate_id}/artifacts/{right['id']}/restore", {"reason": "又算数了"})
+    expect(set(context_artifact_ids()) == {right["id"], again["id"]}, "REST 恢复之后上下文包里又带它")
+
+    # 文档：挂在任务上的
+    stale_doc = mcp.call("doc_upload", {"taskId": deprecate_id, "fileName": "旧需求.md", "content": "# 旧需求"})
+    keep_doc = mcp.call("doc_upload", {"taskId": deprecate_id, "fileName": "新需求.md", "content": "# 新需求"})
+    stale_doc_id = stale_doc["document"]["id"]
+    gone_doc = mcp.call("doc_deprecate", {"documentId": stale_doc_id, "reason": "需求换了版本"})
+    expect(gone_doc.get("ok") is True and gone_doc.get("document", {}).get("isDeprecated") is True,
+           "doc_deprecate 把文档收起来并带回标记")
+
+    def doc_names(result: dict) -> set:
+        return {d.get("fileName") for d in result.get("documents") or []}
+
+    expect(doc_names(mcp.call("doc_list", {"taskId": deprecate_id})) == {"新需求.md"},
+           "doc_list 默认不带已废弃的文档")
+    expect(doc_names(mcp.call("guanfu_doc_list", {"taskId": deprecate_id, "includeDeprecated": True}))
+           == {"新需求.md", "旧需求.md"}, "显式要 includeDeprecated 才带，别名工具同一个口径")
+    expect(doc_names(mcp.call("doc_list", {"taskId": deprecate_id, "keyword": "旧需求"})) == set(),
+           "按文件名列也不带已废弃的")
+    expect(not any(d.get("id") == stale_doc_id for d in mcp.call("guanfu_get_context", {"taskId": deprecate_id})
+                   .get("documents") or []),
+           "上下文包不带已废弃的文档")
+    expect("旧需求" in mcp.call("doc_get_text", {"documentId": stale_doc_id}).get("text", ""),
+           "不是删除：已废弃的文档按 id 照读得到")
+    search_hits = rest_json(rest, "GET", f"/api/search?q={urllib.parse.quote('旧需求')}")
+    expect(not any(d.get("fileName") == "旧需求.md" for d in search_hits.get("documents", [])),
+           "全局搜索搜不到已废弃的文档")
+
+    rest_docs = rest_json(rest, "GET", f"/api/tasks/{deprecate_id}/documents")
+    expect({d.get("fileName") for d in rest_docs} == {"新需求.md"}, "REST 列文档默认不带已废弃的")
+    rest_docs = rest_json(rest, "GET", f"/api/tasks/{deprecate_id}/documents?includeDeprecated=true")
+    expect({d.get("fileName") for d in rest_docs} == {"新需求.md", "旧需求.md"},
+           "REST 列文档显式要 includeDeprecated 才带")
+
+    missing_doc = mcp.call("guanfu_doc_restore", {"documentId": "11111111-1111-4111-8111-111111111111"})
+    expect(missing_doc.get("ok") is False and missing_doc.get("error"),
+           "恢复一个不存在的文档：ok=false 并说明原因，不抛异常")
+
+    # 文档：挂在迭代版本上的 —— 不进迭代页的文档列表，也不进交付候选池
+    stale_shared = mcp.call("doc_upload", {
+        "milestoneId": milestone_id, "fileName": "过期接口.md", "content": "# 旧接口",
+    })
+    mcp.call("doc_deprecate", {"documentId": stale_shared["document"]["id"]})
+    iteration_docs = rest_json(rest, "GET", f"/api/milestones/{milestone_id}/documents")
+    expect(all(d.get("fileName") != "过期接口.md" for d in iteration_docs),
+           "迭代版本的文档列表不带已废弃的")
+    pool = rest_json(rest, "GET", f"/api/milestones/{milestone_id}/delivery/candidates")
+    expect(all(c.get("title") != "过期接口.md" for c in pool.get("candidates", [])),
+           "交付候选池不带已废弃的文档")
+
+    back_doc = rest_json(rest, "POST", f"/api/documents/{stale_doc_id}/restore")
+    expect(back_doc.get("isDeprecated") is False and back_doc.get("deprecatedBy") is None,
+           "REST 恢复文档：标记清掉")
+    expect(doc_names(mcp.call("doc_list", {"taskId": deprecate_id})) == {"新需求.md", "旧需求.md"},
+           "恢复之后 doc_list 又带着它")
+    back_artifact = mcp.call("guanfu_restore_artifact", {"taskId": deprecate_id, "artifactId": wrong["id"]})
+    expect(back_artifact.get("ok") is True and back_artifact["artifact"]["isDeprecated"] is False,
+           "guanfu_restore_artifact 把它放回来")
+    expect(set(context_artifact_ids()) == {right["id"], again["id"], wrong["id"]},
+           "恢复之后上下文包里三条都在")
 
     section("跨轮发现项复核")
     recheck = mcp.call("guanfu_create_task", {"projectId": project_id, "title": "跨轮复核验收"})

@@ -320,6 +320,78 @@ def main() -> int:
                 granted_calls = [c for c in (call_rows or []) if c.get("sessionWriteGrantId")]
                 expect(len(granted_calls) == 1, "数据库调用记录里也记着是按哪张授权执行的")
 
+                # ── D17.1 新版协议的客户端：会话靠参数 sessionId 带 ──────────
+                # 2026-07-28 起的协议没有会话头，Claude Code 这类客户端只能把 session.id 当参数带着。
+                # 这条路上审批单得记着会话，人批的时候才勾得了「授权本会话」。
+                print("\n-- D17.1 只带参数 sessionId 的会话，同样用得上会话授权 --")
+
+                def stateless(tool: str) -> Mcp:
+                    return Mcp(args.url, headers={
+                        "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/call", "Mcp-Name": tool,
+                    })
+
+                no_session = stateless("db_execute").call("db_execute", {
+                    "sql": "UPDATE dbo.GrantProbe SET Id = 20", "callerId": "argument-agent",
+                    "projectId": grant_project_id,
+                })
+                expect(no_session.get("approvalStatus") == "Pending" and bool(no_session.get("approvalId")),
+                       "不带会话的写（显式传项目）照样产生待审单")
+                pending_rows = rest_json(
+                    rest, "GET", f"/api/approvals?projectId={grant_project_id}&status=Pending"
+                )
+                bare = next((a for a in pending_rows if a.get("id") == no_session.get("approvalId")), {})
+                expect(bare.get("sessionId") is None and bare.get("canGrantSessionWrites") is False,
+                       "没带会话的审批单给不出会话授权")
+
+                bound_by_argument = stateless("guanfu_bind_session").call(
+                    "guanfu_bind_session", {"repoPath": repo, "agentId": "argument-agent"}
+                )
+                argument_session = (bound_by_argument.get("session") or {}).get("id")
+                expect(bound_by_argument.get("ok") is True and bool(argument_session),
+                       "新版协议的客户端绑定成功，拿到 session.id")
+
+                def write_by_argument(statement: str) -> dict:
+                    # 没有会话头、不传 projectId —— 只带参数 sessionId
+                    return stateless("db_execute").call("db_execute", {
+                        "sql": statement, "callerId": "argument-agent", "sessionId": argument_session,
+                    })
+
+                first_by_argument = write_by_argument("UPDATE dbo.GrantProbe SET Id = 21")
+                expect(first_by_argument.get("approvalStatus") == "Pending"
+                       and bool(first_by_argument.get("approvalId")),
+                       "只带参数 sessionId 的写仍要等人批")
+                pending_rows = rest_json(
+                    rest, "GET", f"/api/approvals?projectId={grant_project_id}&status=Pending"
+                )
+                argument_approval = next(
+                    (a for a in pending_rows if a.get("id") == first_by_argument.get("approvalId")), {}
+                )
+                expect(argument_approval.get("sessionId") == argument_session
+                       and argument_approval.get("canGrantSessionWrites") is True,
+                       "审批单记着这个会话，审批页才给得出「授权本会话」")
+
+                argument_status, argument_body = rest_status(
+                    rest, "POST", f"/api/approvals/{first_by_argument['approvalId']}/decide",
+                    {"approve": True, "decidedBy": "e2e-human", "grantSessionWrites": True},
+                )
+                try:
+                    argument_note = json.loads(argument_body).get("sessionGrantNote") or ""
+                except Exception:
+                    argument_note = ""
+                expect(argument_status == 200 and "已授权" in argument_note,
+                       f"只带参数 sessionId 的会话也能给出会话授权（实际：{argument_note}）")
+
+                second_by_argument = write_by_argument("UPDATE dbo.GrantProbe SET Id = 22")
+                expect(second_by_argument.get("approvalStatus") != "Pending",
+                       "带参数 sessionId 的后续写不再等审批")
+                argument_grants = rest_json(
+                    rest, "GET", f"/api/session-grants?projectId={grant_project_id}&includeInactive=true"
+                )
+                expect(
+                    any(g.get("sessionId") == argument_session and g.get("isActive") for g in argument_grants),
+                    "会话授权挂在带参数的那条会话上",
+                )
+
         # ── D18 规约与验收走人签字的通道：不批就不生效 ──────────────────
         # agent 只能发起；人签字之后带同一个审批号续跑才生效。
         # 跟数据库写入同一个道理：单测测不到「真正的闸门语义」，只能在这儿守。

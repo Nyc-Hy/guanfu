@@ -79,7 +79,7 @@
                                         <button class="wb-btn wb-btn-primary" disabled="@(Busy || string.IsNullOrWhiteSpace(Reason))" @onclick="SaveAsync">保存裁决</button>
                                         <button class="wb-btn" disabled="@Busy" @onclick="Cancel">取消</button>
                                     </div>
-                                    <ErrorNotice Error="Error" />
+                                    <TransientNotice Error="Error" />
                                 </td>
                             </tr>
                         }

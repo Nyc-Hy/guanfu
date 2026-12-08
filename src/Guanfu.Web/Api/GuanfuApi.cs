@@ -402,6 +402,32 @@ public static class GuanfuApi
             Guid taskId, Guid artifactId, IArtifactService artifacts, CancellationToken ct) =>
             Results.Ok(await artifacts.ListRevisionsAsync(taskId, artifactId, ct)));
 
+        // 废弃 / 恢复产物：收起来不是删除（正文与版本历史都在），
+        // 列表、搜索、上下文包、评审包、交付候选默认不再带它。正文可以不带（没有原因也算一次）。
+        api.MapPost("/tasks/{taskId:guid}/artifacts/{artifactId:guid}/deprecate", async (
+            Guid taskId, Guid artifactId, DeprecateRequest? request, IArtifactService artifacts,
+            CancellationToken ct) =>
+            Results.Ok(await artifacts.SetDeprecatedAsync(
+                taskId, artifactId, deprecated: true, request?.Actor, request?.Reason, ct)));
+
+        api.MapPost("/tasks/{taskId:guid}/artifacts/{artifactId:guid}/restore", async (
+            Guid taskId, Guid artifactId, DeprecateRequest? request, IArtifactService artifacts,
+            CancellationToken ct) =>
+            Results.Ok(await artifacts.SetDeprecatedAsync(
+                taskId, artifactId, deprecated: false, request?.Actor, request?.Reason, ct)));
+
+        // 文档的废弃 / 恢复：挂在任务 / 迭代版本 / 项目上的都走这一条（按 documentId 认）。
+        // 可见性在服务层（挂着任务的文档跟着任务走），看不见的当「不存在」。
+        api.MapPost("/documents/{documentId:guid}/deprecate", async (
+            Guid documentId, DeprecateRequest? request, IDocumentService documents, CancellationToken ct) =>
+            Results.Ok(await documents.SetDeprecatedAsync(
+                documentId, deprecated: true, request?.Actor, request?.Reason, ct)));
+
+        api.MapPost("/documents/{documentId:guid}/restore", async (
+            Guid documentId, DeprecateRequest? request, IDocumentService documents, CancellationToken ct) =>
+            Results.Ok(await documents.SetDeprecatedAsync(
+                documentId, deprecated: false, request?.Actor, request?.Reason, ct)));
+
         api.MapPost("/tasks/{taskId:guid}/test-result", async (
             Guid taskId, TestResultRequest request, ITaskService tasks, CancellationToken ct) =>
             Results.Ok(await tasks.ReportTestResultAsync(
@@ -416,17 +442,18 @@ public static class GuanfuApi
         // ---- 文档 ----
         // 文档挂在任务 / 迭代版本 / 项目三者之一上（DocumentOwner）。
         // 三组端点共用同一对处理函数 —— 别把 multipart 的解析抄三遍。
+        // 列表默认不带已废弃的；includeDeprecated=true 才连收起来的一起给。
         api.MapGet("/tasks/{taskId:guid}/documents", async (
-            Guid taskId, IDocumentService documents, CancellationToken ct) =>
-            Results.Ok(await documents.ListAsync(taskId, ct)));
+            Guid taskId, IDocumentService documents, CancellationToken ct, bool? includeDeprecated = null) =>
+            Results.Ok(await documents.ListAsync(taskId, ct, includeDeprecated == true)));
 
         api.MapGet("/milestones/{milestoneId:guid}/documents", async (
-            Guid milestoneId, IDocumentService documents, CancellationToken ct) =>
-            Results.Ok(await documents.ListForMilestoneAsync(milestoneId, ct)));
+            Guid milestoneId, IDocumentService documents, CancellationToken ct, bool? includeDeprecated = null) =>
+            Results.Ok(await documents.ListForMilestoneAsync(milestoneId, ct, includeDeprecated == true)));
 
         api.MapGet("/projects/{projectId:guid}/documents", async (
-            Guid projectId, IDocumentService documents, CancellationToken ct) =>
-            Results.Ok(await documents.ListForProjectAsync(projectId, ct)));
+            Guid projectId, IDocumentService documents, CancellationToken ct, bool? includeDeprecated = null) =>
+            Results.Ok(await documents.ListForProjectAsync(projectId, ct, includeDeprecated == true)));
 
         api.MapPost("/tasks/{taskId:guid}/documents", (
             Guid taskId, HttpRequest request, IDocumentService documents, CancellationToken ct) =>
@@ -1370,6 +1397,9 @@ public sealed record UpdateArtifactRequest(
     string? Content = null,
     string? Editor = null,
     string? Note = null);
+
+/// <summary>把产物或文档收起来（废弃）/ 放回来（恢复）。原因可选，但建议写 —— 复盘时要看得懂为什么。</summary>
+public sealed record DeprecateRequest(string? Reason = null, string? Actor = null);
 
 /// <summary>打一个交付包。ItemIds 是候选池里的条目 id（文档 id 或产物 id）。</summary>
 public sealed record CreateDeliveryPackageRequest(

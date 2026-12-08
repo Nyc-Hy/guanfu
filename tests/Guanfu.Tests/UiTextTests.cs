@@ -136,6 +136,10 @@ public class UiTextTests
     [InlineData("status.changed", "wb-ev-blue")]
     [InlineData("artifact.added", "wb-ev-cyan")]
     [InlineData("artifact.updated", "wb-ev-cyan")]
+    [InlineData("artifact.deprecated", "wb-ev-amber")]
+    [InlineData("artifact.restored", "wb-ev-amber")]
+    [InlineData("document.deprecated", "wb-ev-amber")]
+    [InlineData("document.restored", "wb-ev-amber")]
     [InlineData("task.handoff", "wb-ev-cyan")]
     [InlineData("task.assigned", "wb-ev-amber")]
     [InlineData("task.schedule_pinned", "wb-ev-amber")]
@@ -167,7 +171,9 @@ public class UiTextTests
             TaskEventTypes.ReviewDimensionClaimed, TaskEventTypes.SpecVerdictClaimed,
             TaskEventTypes.AgentLaunched, TaskEventTypes.AgentExited, TaskEventTypes.PluginRun,
             TaskEventTypes.MilestoneAssigned, TaskEventTypes.TypeChanged, TaskEventTypes.BranchBound,
-            TaskEventTypes.DetailsChanged, TaskEventTypes.DeliveryPacked
+            TaskEventTypes.DetailsChanged, TaskEventTypes.DeliveryPacked,
+            TaskEventTypes.ArtifactDeprecated, TaskEventTypes.ArtifactRestored,
+            TaskEventTypes.DocumentDeprecated, TaskEventTypes.DocumentRestored
         ];
         var css = File.ReadAllText(Path.Combine(RepoRoot(), "src", "Guanfu.Web", "wwwroot", "guanfu.css"));
 

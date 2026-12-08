@@ -106,7 +106,7 @@ else
             {
                 <p class="wb-muted">改标准规约需要人工凭证 —— 规矩是人的决定，不能由 agent 改。</p>
             }
-            <ErrorNotice Error="@CreateError" />
+            <TransientNotice Error="@CreateError" />
             <div class="wb-form-row wb-mt-3">
                 <button class="wb-btn wb-btn-primary" disabled="@(SavingSpec || !CanWrite)"
                         @onclick="SaveWorkspaceSpecAsync">保存标准规约</button>

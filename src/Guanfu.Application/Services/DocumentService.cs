@@ -70,13 +70,26 @@ public interface IDocumentService
         IReadOnlyList<DocumentUploadInput> items,
         CancellationToken cancellationToken = default);
 
-    Task<IReadOnlyList<DocumentDto>> ListAsync(Guid taskId, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// 列任务自己挂的文档。默认不带收起来（废弃）的 —— 要看得显式给 includeDeprecated。
+    /// includeDeprecated 放在 cancellationToken 之后，不破坏按位置传参的老调用。
+    /// </summary>
+    Task<IReadOnlyList<DocumentDto>> ListAsync(
+        Guid taskId,
+        CancellationToken cancellationToken = default,
+        bool includeDeprecated = false);
 
-    /// <summary>挂在某个迭代版本上的文档（不挂在某个任务上的那一类）。</summary>
-    Task<IReadOnlyList<DocumentDto>> ListForMilestoneAsync(Guid milestoneId, CancellationToken cancellationToken = default);
+    /// <summary>挂在某个迭代版本上的文档（不挂在某个任务上的那一类）。默认不带废弃的。</summary>
+    Task<IReadOnlyList<DocumentDto>> ListForMilestoneAsync(
+        Guid milestoneId,
+        CancellationToken cancellationToken = default,
+        bool includeDeprecated = false);
 
-    /// <summary>直接挂在某个项目上的文档（不分迭代的那一类）。</summary>
-    Task<IReadOnlyList<DocumentDto>> ListForProjectAsync(Guid projectId, CancellationToken cancellationToken = default);
+    /// <summary>直接挂在某个项目上的文档（不分迭代的那一类）。默认不带废弃的。</summary>
+    Task<IReadOnlyList<DocumentDto>> ListForProjectAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default,
+        bool includeDeprecated = false);
 
     /// <summary>
     /// 给 agent 用的「列文档」：按归属筛（任务 / 迭代版本 / 项目，不给就列全部看得见的），
@@ -89,14 +102,31 @@ public interface IDocumentService
     /// <param name="allowedProjectIds">
     /// 只列这些项目里的文档（凭证的项目范围）；null 或空 = 不限。
     /// </param>
+    /// <param name="includeDeprecated">true 时连收起来（废弃）的一起列。</param>
     Task<IReadOnlyList<DocumentDto>> ListDocumentsAsync(
         DocumentOwner? owner,
         string? keyword,
         int limit,
         IReadOnlyList<Guid>? allowedProjectIds,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        bool includeDeprecated = false);
 
     Task<DocumentDto?> GetAsync(Guid documentId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 把文档收起来（废弃）或者放回来（恢复）。**不是删除**：原件与解析结果都在，
+    /// 只是列表、搜索、上下文包、评审包、打包候选默认不再带它。
+    /// 状态没变就什么都不做；变了的话，挂在任务上的留一条流水，
+    /// 挂在迭代版本 / 项目上的（没有任务可记）由文档自己带着谁、何时、为什么。
+    /// 可见性跟着归属走：挂在任务上的只有看得见这个任务的人能动。
+    /// </summary>
+    Task<DocumentDto> SetDeprecatedAsync(
+        Guid documentId,
+        bool deprecated,
+        string? actor,
+        string? reason,
+        CancellationToken cancellationToken = default,
+        TaskEventSource source = TaskEventSource.Human);
 
     Task<ParsedDocDto> ParseAsync(Guid documentId, bool force = false, CancellationToken cancellationToken = default);
 
@@ -168,7 +198,8 @@ public sealed class DocumentService(
     IDocumentParserRegistry registry,
     IDocumentStore store,
     IClock clock,
-    ICurrentMemberScope? currentMember = null) : IDocumentService
+    ICurrentMemberScope? currentMember = null,
+    IAgentSessionAccessor? agentSessions = null) : IDocumentService
 {
     /// <summary>一次批量上传的文件数上限。</summary>
     private const int MaxBatchFiles = 50;
@@ -421,8 +452,11 @@ public sealed class DocumentService(
         return new DocumentBatchDto(uploaded, failed);
     }
 
-    public async Task<IReadOnlyList<DocumentDto>> ListAsync(Guid taskId, CancellationToken cancellationToken = default)
-        => await ListOwnedByAsync(d => d.TaskId == taskId, cancellationToken);
+    public Task<IReadOnlyList<DocumentDto>> ListAsync(
+        Guid taskId,
+        CancellationToken cancellationToken = default,
+        bool includeDeprecated = false)
+        => ListOwnedByAsync(d => d.TaskId == taskId, cancellationToken, includeDeprecated);
 
     /// <summary>「列文档」一次最多列几篇 —— 列表接口必须有上限（AGENTS.md 规矩 31）。</summary>
     public const int MaxListCount = 500;
@@ -432,7 +466,8 @@ public sealed class DocumentService(
         string? keyword,
         int limit,
         IReadOnlyList<Guid>? allowedProjectIds,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool includeDeprecated = false)
     {
         if (limit is < 1 or > MaxListCount)
         {
@@ -449,6 +484,11 @@ public sealed class DocumentService(
         }
 
         var query = VisibleDocuments().AsNoTracking();
+
+        if (!includeDeprecated)
+        {
+            query = query.NotDeprecated();
+        }
 
         if (target is { } owned)
         {
@@ -487,19 +527,33 @@ public sealed class DocumentService(
         return documents.Select(TaskService.ToDocumentDto).ToList();
     }
 
-    public Task<IReadOnlyList<DocumentDto>> ListForMilestoneAsync(Guid milestoneId, CancellationToken cancellationToken = default)
-        => ListOwnedByAsync(d => d.MilestoneId == milestoneId, cancellationToken);
+    public Task<IReadOnlyList<DocumentDto>> ListForMilestoneAsync(
+        Guid milestoneId,
+        CancellationToken cancellationToken = default,
+        bool includeDeprecated = false)
+        => ListOwnedByAsync(d => d.MilestoneId == milestoneId, cancellationToken, includeDeprecated);
 
-    public Task<IReadOnlyList<DocumentDto>> ListForProjectAsync(Guid projectId, CancellationToken cancellationToken = default)
-        => ListOwnedByAsync(d => d.ProjectId == projectId, cancellationToken);
+    public Task<IReadOnlyList<DocumentDto>> ListForProjectAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default,
+        bool includeDeprecated = false)
+        => ListOwnedByAsync(d => d.ProjectId == projectId, cancellationToken, includeDeprecated);
 
     private async Task<IReadOnlyList<DocumentDto>> ListOwnedByAsync(
         Expression<Func<Document, bool>> ownedBy,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool includeDeprecated = false)
     {
-        var documents = await VisibleDocuments()
+        var rows = VisibleDocuments()
             .AsNoTracking()
-            .Where(ownedBy)
+            .Where(ownedBy);
+
+        if (!includeDeprecated)
+        {
+            rows = rows.NotDeprecated();
+        }
+
+        var documents = await rows
             .OrderBy(d => d.UploadedAt)
             .ToListAsync(cancellationToken);
         return documents.Select(TaskService.ToDocumentDto).ToList();
@@ -512,6 +566,82 @@ public sealed class DocumentService(
             .FirstOrDefaultAsync(d => d.Id == documentId, cancellationToken);
 
         return document is null ? null : TaskService.ToDocumentDto(document);
+    }
+
+    public async Task<DocumentDto> SetDeprecatedAsync(
+        Guid documentId,
+        bool deprecated,
+        string? actor,
+        string? reason,
+        CancellationToken cancellationToken = default,
+        TaskEventSource source = TaskEventSource.Human)
+    {
+        reason = DeprecationRules.NormalizeReason(reason);
+
+        await using var transaction = await db.BeginWriteTransactionAsync(cancellationToken);
+        var current = await VisibleDocuments().AsNoTracking()
+            .FirstOrDefaultAsync(d => d.Id == documentId, cancellationToken)
+            ?? throw new NotFoundException("文档", documentId);
+
+        if (current.IsDeprecated == deprecated)
+        {
+            // 状态没变就别留一笔 —— 账上全是「废弃了一个已经废弃的」没人看得下去
+            return TaskService.ToDocumentDto(current);
+        }
+
+        // 改动写回跟踪的那份之前先从库里重读一遍（与改产物同一个道理，见 ArtifactService.UpdateAsync）：
+        // 电路级 DbContext 里可能还留着一份读过的旧值
+        var document = await db.Documents.SingleAsync(d => d.Id == documentId, cancellationToken);
+        await db.Documents.Entry(document).ReloadAsync(cancellationToken);
+
+        var now = clock.UtcNow;
+        // 人做的记「human」；agent 做的按凭证 → 自报 → 请求头的口径（LedgerActor）
+        var who = source == TaskEventSource.Human
+            ? (string.IsNullOrWhiteSpace(actor) ? "human" : actor.Trim())
+            : LedgerActor.Resolve(agentSessions, actor);
+
+        document.IsDeprecated = deprecated;
+        // 恢复之后这三样清空：标记不在了，「谁废弃的」也就不该再挂在它身上
+        document.DeprecatedAt = deprecated ? now : null;
+        document.DeprecatedBy = deprecated ? who : null;
+        document.DeprecatedReason = deprecated ? reason : null;
+
+        // 挂在任务上的留一条流水；挂在迭代版本 / 项目上的没有任务可记，
+        // 谁、何时、为什么由文档自己带着（上面三列）
+        if (document.TaskId is { } taskId)
+        {
+            var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == taskId, cancellationToken)
+                       ?? throw new NotFoundException("任务", taskId);
+            task.UpdatedAt = now;
+            task.LastActivityAt = now;
+
+            db.StatusEvents.Add(new StatusEvent
+            {
+                TaskId = taskId,
+                FromStatus = null,
+                ToStatus = null,
+                Source = source,
+                Actor = who,
+                Note = deprecated
+                    ? $"废弃了文档「{document.FileName}」" + (reason is null ? string.Empty : $"：{reason}")
+                    : $"恢复了文档「{document.FileName}」",
+                EventType = deprecated ? TaskEventTypes.DocumentDeprecated : TaskEventTypes.DocumentRestored,
+                Payload = GuanfuJson.Serialize(new
+                {
+                    documentId = document.Id,
+                    fileName = document.FileName,
+                    deprecated,
+                    reason,
+                    actor = who
+                }),
+                CreatedAt = now
+            });
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        return TaskService.ToDocumentDto(document);
     }
 
     private IQueryable<Document> VisibleDocuments()
@@ -718,7 +848,8 @@ public sealed class DocumentService(
 
         var keyword = query.Trim();
         var match = keyword.ToLowerInvariant();
-        var visible = VisibleDocuments().AsNoTracking();
+        // 搜的是「还在的东西」：收起来（废弃）的不搜出来 —— 要看它去文档页签开「显示已废弃」
+        var visible = VisibleDocuments().AsNoTracking().NotDeprecated();
 
         // 文件名在内存里比：SQLite 的 lower() 只折叠 ASCII，中文与带重音的字母
         // 大小写就退化了（`Ünïcode.md` 搜 `ünïcode` 搜不到）。文件名短，投影出来比不贵。
@@ -794,6 +925,7 @@ public sealed class DocumentService(
         // 直接挂在项目上的排最前，其次迭代版本的，最后任务自己的 —— 越共用越靠前。
         var documents = await VisibleDocuments()
             .AsNoTracking()
+            .NotDeprecated()
             .Where(d => (d.TaskId == null && scope.IncludeShared)
                         || (d.TaskId != null && scope.TaskIds.Contains(d.TaskId.Value)))
             .OrderBy(d => d.UploadedAt)

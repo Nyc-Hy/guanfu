@@ -23,7 +23,7 @@ else if (Config.IsArchived)
             <a class="wb-btn" href="/projects/archived">看其它已归档的项目</a>
         </div>
     </section>
-    <ErrorNotice Error="ActionError" />
+    <TransientNotice Error="ActionError" />
 }
 else
 {
@@ -159,7 +159,7 @@ else
     <div class="wb-form-row wb-my-3">
         <button class="wb-btn wb-btn-primary" disabled="@Saving" @onclick="SaveAsync">@(Saving ? "保存中…" : "保存")</button>
     </div>
-    <ErrorNotice Error="ActionError" />
+    <TransientNotice Error="ActionError" />
 }
 
 @code {

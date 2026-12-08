@@ -127,8 +127,10 @@ public sealed class DeliveryPackageService(
         // 每个活都该看的，发出去的时候也该跟着版本走。任务还没拆出来的时候，这里就只有它们。
         // 挂在**项目**上的不进池 —— 不分迭代的东西不属于某一个版本的交付包。
         // 同一时刻传上去的（批量上传）按文件名定先后 —— 只按时间排的话，并列的几篇先后是随机的。
+        // 收起来（废弃）的不进候选池 —— 废弃就是「这条不算了」，不能还能被人勾进要发出去的包里。
         var sharedDocs = await db.Documents.AsNoTracking()
             .Where(d => d.MilestoneId != null && milestoneIds.Contains(d.MilestoneId.Value))
+            .NotDeprecated()
             .OrderBy(d => d.UploadedAt)
             .ThenBy(d => d.FileName)
             .ToListAsync(cancellationToken);
@@ -158,6 +160,7 @@ public sealed class DeliveryPackageService(
             // （路径前缀、清单、留痕都挂在任务上）。
             var docs = await db.Documents.AsNoTracking()
                 .Where(d => d.TaskId != null && taskIds.Contains(d.TaskId.Value))
+                .NotDeprecated()
                 .ToListAsync(cancellationToken);
 
             foreach (var doc in docs)
@@ -179,6 +182,7 @@ public sealed class DeliveryPackageService(
 
             var artifacts = await db.Artifacts.AsNoTracking()
                 .Where(a => taskIds.Contains(a.TaskId))
+                .NotDeprecated()
                 .OrderBy(a => a.CreatedAt).ThenBy(a => a.Id)
                 .ToListAsync(cancellationToken);
 
@@ -248,23 +252,27 @@ public sealed class DeliveryPackageService(
 
         var selected = itemIds.Distinct().ToList();
 
-        // 任务自己的文档 + 直接挂在这个迭代版本（含子里程碑）上的文档
+        // 任务自己的文档 + 直接挂在这个迭代版本（含子里程碑）上的文档。
+        // 收起来（废弃）的不算「找到了」：候选池摆出来之后被人废弃的那一条，打包时要拦下，
+        // 不能悄悄装进要发出去的包里。
         var docs = await db.Documents.AsNoTracking()
             .Where(d => selected.Contains(d.Id) &&
                 ((d.TaskId != null && taskIds.Contains(d.TaskId.Value)) ||
                  (d.MilestoneId != null && milestoneIds.Contains(d.MilestoneId.Value))))
+            .NotDeprecated()
             .ToListAsync(cancellationToken);
 
         var artifacts = await db.Artifacts.AsNoTracking()
             .Where(a => taskIds.Contains(a.TaskId) &&
                 (selected.Contains(a.Id) || (release != null && a.Content != null)))
+            .NotDeprecated()
             .ToListAsync(cancellationToken);
 
         var selectedArtifacts = artifacts.Where(a => selected.Contains(a.Id)).ToList();
         if (selected.Count > 0 && docs.Count + selectedArtifacts.Count == 0)
         {
             throw new GuanfuException(
-                "勾选的条目一个也没找到 —— 可能它们不属于这个迭代版本，或者已经被删了。");
+                "勾选的条目一个也没找到 —— 可能它们不属于这个迭代版本，或者已经被废弃了。");
         }
 
         if (release is not null && docs.Count + selectedArtifacts.Count(a => !string.IsNullOrWhiteSpace(a.Content)) != selected.Count)

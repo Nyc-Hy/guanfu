@@ -14,6 +14,7 @@
         </div>
     </div>
     <ErrorNotice Error="@Error" />
+    <TransientNotice Error="@MarkError" />
     @if (Loading && Snapshot is null)
     {
         <p class="wb-muted">正在读取任务变化…</p>
@@ -103,6 +104,9 @@
     private bool Loading { get; set; } = true;
     private PageError? Error { get; set; }
 
+    /// <summary>「标为已查看」没存上 —— 点了按钮之后的结果，飘成 toast。Error 是这一块自己读不出来，留在页内。</summary>
+    private PageError? MarkError { get; set; }
+
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (firstRender)
@@ -177,7 +181,7 @@
         }
         catch (Exception ex)
         {
-            Error = PageError.From(ex, "保存查看位置");
+            MarkError = PageError.From(ex, "保存查看位置");
             Loading = false;
             return;
         }

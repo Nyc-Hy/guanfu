@@ -85,4 +85,16 @@ public static class Visibility
 
         return query.Where(a => a.AssigneeMemberId == memberId);
     }
+
+    /// <summary>
+    /// 默认不带收起来的（废弃的）产物 —— 废弃是收起不是删除，正文与版本历史都还在，
+    /// 但列表、搜索、上下文包、评审包、打包候选这些**默认**的读法都不该再把它端出来。
+    /// 要看的话由入口显式带 includeDeprecated。新加一处「列产物」的查询别漏了这一层。
+    /// </summary>
+    public static IQueryable<Artifact> NotDeprecated(this IQueryable<Artifact> query) =>
+        query.Where(artifact => !artifact.IsDeprecated);
+
+    /// <summary><see cref="NotDeprecated(IQueryable{Artifact})"/> 的文档版。</summary>
+    public static IQueryable<Document> NotDeprecated(this IQueryable<Document> query) =>
+        query.Where(document => !document.IsDeprecated);
 }

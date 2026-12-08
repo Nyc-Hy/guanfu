@@ -20,15 +20,18 @@ public sealed record BindSessionToolResult(
     string? NextCallHint = null);
 
 /// <summary>
-/// 从 HTTP 头里认出「当前这次调用属于哪个会话」。
+/// 从这次调用里认出「它属于哪个会话」。
 ///
-/// 三个来源，优先级从高到低：
+/// 四个来源，优先级从高到低：
+///   0. 参数里的 <c>sessionId</c> —— 调用方显式带的（<see cref="McpCallContext"/>）。
+///      新版 MCP 协议的 HTTP 传输没有会话了，客户端不再回传 <c>Mcp-Session-Id</c>，
+///      这是无状态客户端（Claude Code 等）唯一用得上会话的路；
 ///   1. <c>X-Guanfu-Session</c> —— 明确的会话 id（`guanfu_bind_session` 返回之后由调用方回填）；
-///   2. <c>Mcp-Session-Id</c> —— MCP 协议会话。同一个协议会话复用同一条会话；
+///   2. <c>Mcp-Session-Id</c> —— 老协议的协议会话。同一个协议会话复用同一条会话；
 ///   3. <c>X-Guanfu-Repo</c> —— 调用方在请求头里带的工作目录。第一次看到它就建会话，
 ///      之后靠第 2 条复用。
 ///
-/// 三条都拿不到就当「没绑定」：这时工具仍然可以显式传 projectId，
+/// 都拿不到就当「没绑定」：这时工具仍然可以显式传 projectId，
 /// 老调用不受影响。
 /// </summary>
 public sealed class AgentSessionAccessor(
@@ -132,6 +135,27 @@ public sealed class AgentSessionAccessor(
         }
 
         var request = context.Request;
+
+        // 参数里显式带的会话优先。带了就必须认得出来 —— 认不出来还往下走的话，
+        // agent 拿到的是「没有绑定项目」，看不出是自己把 sessionId 填错了。
+        var (argumentId, argumentError) = McpCallContext.ExplicitSession;
+        if (argumentError is not null)
+        {
+            throw new GuanfuException(argumentError);
+        }
+
+        if (argumentId is Guid explicitKey)
+        {
+            var resumed = await sessions.GetAsync(explicitKey, cancellationToken)
+                ?? throw new GuanfuException(
+                    "sessionId 对应的会话不存在，或当前凭证无权使用它。" +
+                    "请重新调用 guanfu_bind_session，之后照它返回的 session.id 原样填。");
+
+            EnsureSessionAllowed(resumed);
+            await sessions.TouchAsync(resumed, cancellationToken);
+            return resumed;
+        }
+
         var mcpSessionId = request.Headers["Mcp-Session-Id"].ToString();
 
         var explicitId = ReadHeader(request, SessionHeader, LegacySessionHeader);
@@ -206,7 +230,9 @@ public sealed class SessionMcpTools(
     [McpServerTool(Name = "guanfu_bind_session")]
     [Description(
         "把当前这次干活绑定到观复里的项目：传你所在仓库的绝对路径，观复会找到绑定了这个仓库的项目，" +
-        "后续请求沿用同一 Mcp-Session-Id 时自动归属；无状态客户端请传 session.projectId，或在后续请求头 X-Guanfu-Session 填 session.id。" +
+        "并返回 session.id。老协议客户端后续请求沿用同一 Mcp-Session-Id 时自动归属；" +
+        "新版协议 / 无状态客户端（如 Claude Code）没有会话头 —— 后续每次调用都带上参数 sessionId=session.id，" +
+        "就能省略 projectId 并沿用会话级写授权。" +
         "同一个仓库被多个项目绑过时，返回候选项目名 —— 照着挑一个再传 projectId 绑一次。")]
     public async Task<BindSessionToolResult> BindSessionAsync(
         string repoPath,
@@ -215,7 +241,7 @@ public sealed class SessionMcpTools(
         Guid? projectId = null,
         CancellationToken cancellationToken = default)
     {
-        // 协议会话 id 一起记上：Claude Code 这类客户端后续请求只带
+        // 协议会话 id 一起记上：老协议客户端后续请求只带
         // Mcp-Session-Id，不带观复自己的头 —— 不记上，下次调用就认不出这条会话，
         // agent 会收到「当前调用没有绑定项目」，明明刚绑过。
         var mcpSessionId = sessionAccessor?.CurrentMcpSessionId;
@@ -230,10 +256,12 @@ public sealed class SessionMcpTools(
             }
         }
 
+        AgentSessionDto? current = null;
         if (sessionAccessor is not null)
         {
             // 复用前核对旧会话的凭证范围与 agent 身份。
-            await sessionAccessor.CurrentAsync(cancellationToken);
+            // 带着 sessionId 来的：这次是给那条会话续绑（隔了很久接着干、换个目录），不另开一条。
+            current = await sessionAccessor.CurrentAsync(cancellationToken);
         }
 
         if (credential is { Kind: CredentialKind.Agent })
@@ -242,7 +270,7 @@ public sealed class SessionMcpTools(
         }
 
         var bound = await sessions.BindRepoAsync(
-            repoPath, agentId, mcpSessionId, projectId, cancellationToken);
+            repoPath, agentId, mcpSessionId, projectId, cancellationToken, sessionId: current?.Id);
 
         if (!bound.Ok || bound.Session is null)
         {
@@ -250,8 +278,9 @@ public sealed class SessionMcpTools(
         }
 
         var hint = string.IsNullOrWhiteSpace(mcpSessionId)
-            ? $"后续工具请传 projectId={bound.Session.ProjectId}，或随请求发送 X-Guanfu-Session: {bound.Session.Id}。"
-            : "后续请求沿用本次 Mcp-Session-Id 时可省略 projectId。";
+            ? $"后续每次调用带上参数 sessionId={bound.Session.Id}（能设请求头的也可以用 X-Guanfu-Session），即可省略 projectId；" +
+              $"或者每次显式传 projectId={bound.Session.ProjectId}。"
+            : $"后续请求沿用本次 Mcp-Session-Id 可省略 projectId；没有会话头的客户端每次调用带参数 sessionId={bound.Session.Id}。";
 
         // 顺手把任务挂上：agent 说「我在干 REQ-001」，这次会话的归属就定死了。
         if (!string.IsNullOrWhiteSpace(taskKey))
@@ -293,7 +322,8 @@ public sealed class SessionMcpTools(
             return new BindSessionToolResult(
                 false,
                 null,
-                "当前请求没有可识别的会话。项目工具可直接传 projectId；已绑定时请随请求发送返回的 session.id（X-Guanfu-Session）。");
+                "当前请求没有可识别的会话。项目工具可直接传 projectId；已绑定时，后续调用带上参数 sessionId" +
+                "（guanfu_bind_session 返回的 session.id），或随请求发送 X-Guanfu-Session。");
         }
 
         return new BindSessionToolResult(true, current);
