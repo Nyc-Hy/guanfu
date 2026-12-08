@@ -593,6 +593,17 @@ public class Document
     public int? SearchIndexVersion { get; set; }
     public string? SearchText { get; set; }
     public DateTimeOffset UploadedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    /// <summary>
+    /// 收起来了（传错了、过期了）。**不是删除** —— 原件还在，随时能恢复。
+    /// 列表、搜索、上下文包、评审包、打包候选默认都不带它；按 id 取照旧给（带着这个标记）。
+    /// </summary>
+    public bool IsDeprecated { get; set; }
+
+    /// <summary>废弃是哪一刻、谁废弃的、为什么。恢复之后清空（账上的流水另有记录）。</summary>
+    public DateTimeOffset? DeprecatedAt { get; set; }
+    public string? DeprecatedBy { get; set; }
+    public string? DeprecatedReason { get; set; }
 }
 
 /// <summary>解析产物缓存。存结构化 JSON，避免重复解析。</summary>
@@ -669,6 +680,17 @@ public class Artifact
 
     /// <summary>谁改的。</summary>
     public string? EditedBy { get; set; }
+
+    /// <summary>
+    /// 收起来了（登记错了、过期了）。**不是删除** —— 正文与版本历史都在，随时能恢复。
+    /// 列表、搜索、上下文包、评审包、打包候选默认都不带它；按 id 取照旧给（带着这个标记）。
+    /// </summary>
+    public bool IsDeprecated { get; set; }
+
+    /// <summary>废弃是哪一刻、谁废弃的、为什么。恢复之后清空（任务流水里另有记录）。</summary>
+    public DateTimeOffset? DeprecatedAt { get; set; }
+    public string? DeprecatedBy { get; set; }
+    public string? DeprecatedReason { get; set; }
 }
 
 /// <summary>

@@ -768,6 +768,62 @@ public sealed class GuanfuMcpTools(
         return new(artifact with { Content = content?[offset..end] }, length, end < length ? end : null);
     }
 
+    [McpServerTool(Name = "guanfu_deprecate_artifact")]
+    [Description(
+        "把一个登记错了的产物收起来（废弃）。**不是删除**：正文与版本历史都还在，" +
+        "随时用 guanfu_restore_artifact 放回来。" +
+        "废弃后它不再出现在产物列表、搜索、guanfu_get_context、guanfu_get_review_pack、交付候选里；" +
+        "按 artifactId 读（guanfu_get_artifact）照读得到，带着 isDeprecated=true。" +
+        "登记错了、传重了、过期了都用它 —— 放着不管的话，后面的 agent 会把它当成这个活已有的产出。" +
+        "reason 说明为什么废弃（建议写，人复盘时要看）。已经废弃的再废弃一次不会有变化。" +
+        "返回 ok=true 与最新的产物；失败时 ok=false、error 说明原因。")]
+    public Task<ArtifactDeprecateToolResult> DeprecateArtifactAsync(
+        Guid taskId,
+        Guid artifactId,
+        string? reason = null,
+        [Description("谁废弃的。不传就按凭证 / 会话 / 请求头自动记")]
+        string? actor = null,
+        CancellationToken cancellationToken = default)
+        => SetArtifactDeprecatedAsync(taskId, artifactId, deprecated: true, reason, actor, cancellationToken);
+
+    [McpServerTool(Name = "guanfu_restore_artifact")]
+    [Description(
+        "把收起来（废弃）的产物放回来。放回来之后它重新出现在产物列表、guanfu_get_context、" +
+        "guanfu_get_review_pack、交付候选里。废弃不是删除，所以恢复不丢东西：正文还是废弃时的那一版，" +
+        "版本历史都在。reason 可以写为什么又算数了（建议写）。" +
+        "没废弃过的再恢复一次不会有变化。返回 ok=true 与最新的产物；失败时 ok=false、error 说明原因。")]
+    public Task<ArtifactDeprecateToolResult> RestoreArtifactAsync(
+        Guid taskId,
+        Guid artifactId,
+        string? reason = null,
+        [Description("谁恢复的。不传就按凭证 / 会话 / 请求头自动记")]
+        string? actor = null,
+        CancellationToken cancellationToken = default)
+        => SetArtifactDeprecatedAsync(taskId, artifactId, deprecated: false, reason, actor, cancellationToken);
+
+    private async Task<ArtifactDeprecateToolResult> SetArtifactDeprecatedAsync(
+        Guid taskId,
+        Guid artifactId,
+        bool deprecated,
+        string? reason,
+        string? actor,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var who = await ResolveActorAsync(actor, cancellationToken);
+            var artifact = await ArtifactService.SetDeprecatedAsync(
+                taskId, artifactId, deprecated, who, reason, cancellationToken, TaskEventSource.Agent);
+
+            return new ArtifactDeprecateToolResult(true, artifact);
+        }
+        catch (Exception ex)
+        {
+            // 不抛异常：MCP 会把异常吞成一句泛化信息，agent 就看不到原因了
+            return new ArtifactDeprecateToolResult(false, null, ex.Message);
+        }
+    }
+
     private IArtifactService ArtifactService => artifacts ?? throw new InvalidOperationException("产物服务未注册。");
 
     /// <summary>
@@ -1004,35 +1060,12 @@ public sealed class GuanfuMcpTools(
 
     /// <summary>
     /// 这次调用算在谁头上：调用方显式报的 → 会话里绑定的 agent → 请求头里的 agent。
-    ///
-    /// 客户端不一定给工具显式传操作人，也不一定发 X-Guanfu-Agent 头（Claude Code 就是这样），
-    /// 只靠会话才认得出是谁 —— 流水上的「是谁做的」不能指望调用方记得传。
-    /// 带 agent 凭证时凭证说了算：那一层在服务层（TaskService.ResolveActor）统一压过，
+    /// 口径只有 <see cref="McpActor"/> 那一份（文档工具也走它）。
+    /// 带 agent 凭证时凭证说了算：那一层在服务层（LedgerActor）统一压过，
     /// 免得每个工具各记一遍。
     /// </summary>
-    private async Task<string?> ResolveActorAsync(string? reported, CancellationToken cancellationToken)
-    {
-        if (!string.IsNullOrWhiteSpace(reported))
-        {
-            return reported.Trim();
-        }
-
-        if (sessionAccessor is null)
-        {
-            return null;
-        }
-
-        try
-        {
-            var session = await sessionAccessor.CurrentAsync(cancellationToken);
-            return session?.AgentId ?? sessionAccessor.CurrentAgentId;
-        }
-        catch (Exception)
-        {
-            // 查不到会话就退回请求头里的 agent 标识；都没有就留空。
-            return sessionAccessor.CurrentAgentId;
-        }
-    }
+    private Task<string?> ResolveActorAsync(string? reported, CancellationToken cancellationToken)
+        => McpActor.ResolveAsync(sessionAccessor, reported, cancellationToken);
 
     [McpServerTool(Name = "guanfu_assign_task")]
     [Description(
@@ -1143,6 +1176,15 @@ public sealed class GuanfuMcpTools(
         return new ExportToolResult(true, format, text, round);
     }
 }
+
+/// <summary>
+/// 废弃 / 恢复产物的结果。ok=true 时 artifact 是最新的产物（带着 isDeprecated）；
+/// 失败时 ok=false、error 给出原因，不抛异常（MCP 会把异常吞成一句泛化信息）。
+/// </summary>
+public sealed record ArtifactDeprecateToolResult(
+    bool Ok,
+    ArtifactDto? Artifact,
+    string? Error = null);
 
 /// <summary>
 /// 事件流水的分页结果。

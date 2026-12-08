@@ -262,28 +262,9 @@ public sealed class TaskService(
 
     /// <summary>
     /// 这次操作算在谁头上 —— 流水、计划、产物、测试结果上「是谁做的」。
-    ///
-    /// 两条规矩：
-    /// - **凭证说了算**：带了 agent 凭证，身份就是签发时绑定的那个 agent。
-    ///   参数和请求头都是自报的，谁都能填「我是别人」，不能当身份用 ——
-    ///   审计、认领、绑会话都是这个口径，流水不能是例外；
-    /// - **没凭证时**（单人本机用）：调用方报了算谁，没报就按请求头里的 agent 标识记，
-    ///   都没有才留空。
+    /// 口径（凭证说了算 → 自报 → 请求头）只有 <see cref="LedgerActor"/> 那一份。
     /// </summary>
-    private string? ResolveActor(string? reported)
-    {
-        if (agentSessions?.CurrentCredential is { Kind: CredentialKind.Agent } credential)
-        {
-            return credential.Subject;
-        }
-
-        if (!string.IsNullOrWhiteSpace(reported))
-        {
-            return reported;
-        }
-
-        return agentSessions?.CurrentAgentId;
-    }
+    private string? ResolveActor(string? reported) => LedgerActor.Resolve(agentSessions, reported);
 
     /// <summary>补报的时间最多能比记录时间晚多久（留点时钟误差的余量）。</summary>
     private static readonly TimeSpan FutureTolerance = TimeSpan.FromMinutes(5);
@@ -677,6 +658,7 @@ public sealed class TaskService(
     /// 「先有迭代再有任务」之后，需求文档多半挂在迭代上，agent 领了活、评审时都得看得到它。
     /// 每篇带着自己的归属（taskId / milestoneId / projectId），消费方分得清是哪一层的。
     /// 上下文包与评审包共用这一份，别各写一套。
+    /// 收起来（废弃）的不带 —— 传错的需求文档不该再被当成「这个活该照着做的材料」。
     /// </summary>
     internal static IQueryable<Document> RelatedDocumentsQuery(
         IAppDbContext db,
@@ -688,6 +670,7 @@ public sealed class TaskService(
             .Where(d => d.TaskId == taskId
                         || (milestoneId != null && d.MilestoneId == milestoneId)
                         || d.ProjectId == projectId)
+            .NotDeprecated()
             .OrderBy(d => d.TaskId == taskId ? 0 : d.MilestoneId != null ? 1 : 2)
             .ThenBy(d => d.UploadedAt);
 
@@ -1418,11 +1401,14 @@ public sealed class TaskService(
 
         title = string.IsNullOrWhiteSpace(title) ? type.ToString() : title.Trim();
         // 同标题合并只对「一个标题只有一份」的文档类产物成立（口径在 ArtifactRules）——
-        // 脚本、发布记录这些每条都是独立的东西，同标题也照样新建一条
+        // 脚本、发布记录这些每条都是独立的东西，同标题也照样新建一条。
+        // 收起来（废弃）的不算数：废弃了就是「这条不算了」，重传同标题要新建一条，
+        // 不能悄悄改到那条收起来的上面去。
         if (reviseByTitle && ArtifactRules.RevisesByTitle(type))
         {
             var matches = await db.Artifacts.AsNoTracking()
                 .Where(a => a.TaskId == id && a.Title == title)
+                .NotDeprecated()
                 .Select(a => new { a.Id, a.Type }).Take(2).ToListAsync(cancellationToken);
             if (matches.Count > 1)
             {
@@ -1721,7 +1707,8 @@ public sealed class TaskService(
             throw new NotFoundException("任务", id);
         }
 
-        var artifacts = await db.Artifacts.Where(a => a.TaskId == id).GroupBy(a => a.TaskId)
+        // 收起来（废弃）的不计数 —— 页面上写的是「这个活有 N 个产物」
+        var artifacts = await db.Artifacts.Where(a => a.TaskId == id).NotDeprecated().GroupBy(a => a.TaskId)
             .Select(g => new { Total = g.Count(), Documents = g.Count(a => ArtifactService.DocumentTypes.Contains(a.Type)) })
             .SingleOrDefaultAsync(cancellationToken);
         var events = db.StatusEvents.AsNoTracking().Where(evt => evt.TaskId == id);
@@ -1994,7 +1981,9 @@ public sealed class TaskService(
         int? artifactTotal = null;
         if (includeActivityDetails)
         {
-            var query = db.Artifacts.AsNoTracking().Where(a => a.TaskId == id);
+            // 收起来（废弃）的产物不进包：agent 取上下文是来接着干活的，
+            // 登记错了的那条不该再被当成「这个活已有的产出」
+            var query = db.Artifacts.AsNoTracking().Where(a => a.TaskId == id).NotDeprecated();
             IQueryable<Artifact> page = query.OrderBy(a => a.CreatedAt).ThenBy(a => a.Id).Skip(Math.Max(artifactOffset, 0));
             if (artifactLimit.HasValue)
             {
@@ -2457,7 +2446,11 @@ public sealed class TaskService(
         d.StoredPath,
         d.TaskId,
         d.MilestoneId,
-        d.ProjectId);
+        d.ProjectId,
+        d.IsDeprecated,
+        d.DeprecatedAt,
+        d.DeprecatedBy,
+        d.DeprecatedReason);
 
     internal static ArtifactDto ToArtifactDto(Artifact a) => new(
         a.Id,
@@ -2471,7 +2464,11 @@ public sealed class TaskService(
         a.CreatedAt,
         a.Revision,
         a.UpdatedAt,
-        a.EditedBy);
+        a.EditedBy,
+        a.IsDeprecated,
+        a.DeprecatedAt,
+        a.DeprecatedBy,
+        a.DeprecatedReason);
 
     internal static PlanDto ToPlanDto(Plan p) => new(
         p.Id,

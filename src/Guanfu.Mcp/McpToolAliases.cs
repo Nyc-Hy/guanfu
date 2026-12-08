@@ -25,6 +25,8 @@ internal static class McpToolAliases
         ["guanfu_doc_search"] = "doc_search",
         ["guanfu_doc_list"] = "doc_list",
         ["guanfu_doc_list_formats"] = "doc_list_formats",
+        ["guanfu_doc_deprecate"] = "doc_deprecate",
+        ["guanfu_doc_restore"] = "doc_restore",
 
         // 数据库
         ["guanfu_db_query"] = "db_query",

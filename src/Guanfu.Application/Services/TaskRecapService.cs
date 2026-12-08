@@ -74,6 +74,8 @@ public sealed class TaskRecapService(IAppDbContext db, IClock clock, ICurrentMem
         var artifactIds = changes.Select(change => ReadArtifactId(change.Payload)).OfType<Guid>().Distinct().ToArray();
         var artifacts = await db.Artifacts.AsNoTracking()
             .Where(artifact => artifactIds.Contains(artifact.Id) && visible.Any(task => task.Id == artifact.TaskId))
+            // 收起来（废弃）的不算产出：复盘看的是「这个活最后交出来了什么」
+            .NotDeprecated()
             .Select(artifact => new { artifact.TaskId, artifact.Id, artifact.Title, artifact.Revision })
             .ToListAsync();
         var artifactsByTask = artifacts.ToLookup(artifact => artifact.TaskId);

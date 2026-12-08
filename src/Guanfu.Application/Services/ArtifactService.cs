@@ -13,14 +13,36 @@ namespace Guanfu.Application.Services;
 /// </summary>
 public interface IArtifactService
 {
-    /// <summary>列某个任务的产物（新到旧）。</summary>
-    Task<IReadOnlyList<ArtifactDto>> ListAsync(Guid taskId, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// 列某个任务的产物（新到旧）。默认不带收起来（废弃）的 —— 要看得显式给 includeDeprecated。
+    /// includeDeprecated 放在 cancellationToken 之后，不破坏按位置传参的老调用。
+    /// </summary>
+    Task<IReadOnlyList<ArtifactDto>> ListAsync(
+        Guid taskId,
+        CancellationToken cancellationToken = default,
+        bool includeDeprecated = false);
 
+    /// <summary>includeDeprecated 为 false（默认）时不带收起来（废弃）的产物。</summary>
     Task<TaskHistoryPage<ArtifactDto>> ListPageAsync(Guid taskId, int pageIndex, int pageSize,
         ArtifactType? type = null, string? keyword = null, CancellationToken cancellationToken = default, Guid? focus = null,
-        bool documentsOnly = false);
+        bool documentsOnly = false, bool includeDeprecated = false);
 
     Task<ArtifactDto> GetAsync(Guid taskId, Guid artifactId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 把产物收起来（废弃）或者放回来（恢复）。**不是删除**：正文与版本历史都在，
+    /// 只是列表、搜索、上下文包、评审包、打包候选默认不再带它。
+    /// 状态没变就什么都不做（不留一笔「废弃了一个已经废弃的」）；变了留一条流水。
+    /// 可见性跟任务一致：普通成员只能动自己任务下的产物。
+    /// </summary>
+    Task<ArtifactDto> SetDeprecatedAsync(
+        Guid taskId,
+        Guid artifactId,
+        bool deprecated,
+        string? actor,
+        string? reason,
+        CancellationToken cancellationToken = default,
+        TaskEventSource source = TaskEventSource.Human);
 
     /// <summary>
     /// 改产物。title / content 传 null 表示不动那个字段。
@@ -59,23 +81,32 @@ public interface IArtifactService
 public sealed class ArtifactService(
     IAppDbContext db,
     IClock clock,
-    ICurrentMemberScope? currentMember = null) : IArtifactService
+    ICurrentMemberScope? currentMember = null,
+    IAgentSessionAccessor? agentSessions = null) : IArtifactService
 {
     internal static readonly ArtifactType[] DocumentTypes =
         [ArtifactType.Document, ArtifactType.DesignDoc, ArtifactType.Plan, ArtifactType.TestReport, ArtifactType.DeployRecord];
 
     public async Task<IReadOnlyList<ArtifactDto>> ListAsync(
         Guid taskId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool includeDeprecated = false)
     {
-        var rows = await db.Artifacts
+        var rows = db.Artifacts
             .AsNoTracking()
-            .Where(a => a.TaskId == taskId)
+            .Where(a => a.TaskId == taskId);
+
+        if (!includeDeprecated)
+        {
+            rows = rows.NotDeprecated();
+        }
+
+        var listed = await rows
             .OrderByDescending(a => a.CreatedAt)
             .ThenByDescending(a => a.Id)
             .ToListAsync(cancellationToken);
 
-        return rows.Select(ToDto).ToList();
+        return listed.Select(ToDto).ToList();
     }
 
     private IQueryable<Artifact> VisibleArtifacts(Guid taskId)
@@ -86,9 +117,13 @@ public sealed class ArtifactService(
 
     public async Task<TaskHistoryPage<ArtifactDto>> ListPageAsync(Guid taskId, int pageIndex, int pageSize,
         ArtifactType? type = null, string? keyword = null, CancellationToken cancellationToken = default, Guid? focus = null,
-        bool documentsOnly = false)
+        bool documentsOnly = false, bool includeDeprecated = false)
     {
         var query = VisibleArtifacts(taskId);
+        if (!includeDeprecated)
+        {
+            query = query.NotDeprecated();
+        }
         if (documentsOnly)
         {
             query = query.Where(a => DocumentTypes.Contains(a.Type));
@@ -118,12 +153,84 @@ public sealed class ArtifactService(
 
     internal static IQueryable<ArtifactDto> ProjectRows(IQueryable<Artifact> rows, bool includeContent) =>
         rows.Select(a => new ArtifactDto(a.Id, a.Type.ToString(), a.Title, includeContent ? a.Content : null,
-            a.ExternalPath, a.CommitSha, a.Branch, a.Author, a.CreatedAt, a.Revision, a.UpdatedAt, a.EditedBy));
+            a.ExternalPath, a.CommitSha, a.Branch, a.Author, a.CreatedAt, a.Revision, a.UpdatedAt, a.EditedBy,
+            a.IsDeprecated, a.DeprecatedAt, a.DeprecatedBy, a.DeprecatedReason));
 
     public async Task<ArtifactDto> GetAsync(Guid taskId, Guid artifactId, CancellationToken cancellationToken = default)
     {
         var artifact = await VisibleArtifacts(taskId).SingleOrDefaultAsync(a => a.Id == artifactId, cancellationToken)
                        ?? throw new NotFoundException("产物", artifactId);
+        return ToDto(artifact);
+    }
+
+    public async Task<ArtifactDto> SetDeprecatedAsync(
+        Guid taskId,
+        Guid artifactId,
+        bool deprecated,
+        string? actor,
+        string? reason,
+        CancellationToken cancellationToken = default,
+        TaskEventSource source = TaskEventSource.Human)
+    {
+        reason = DeprecationRules.NormalizeReason(reason);
+
+        await using var transaction = await db.BeginWriteTransactionAsync(cancellationToken);
+        var current = await VisibleArtifacts(taskId).SingleOrDefaultAsync(a => a.Id == artifactId, cancellationToken)
+                      ?? throw new NotFoundException("产物", artifactId);
+
+        if (current.IsDeprecated == deprecated)
+        {
+            // 状态没变就别留一笔 —— 账上全是「废弃了一个已经废弃的」没人看得下去
+            return ToDto(current);
+        }
+
+        // 与改产物同一个道理（见 UpdateAsync 上面那段）：电路级 DbContext 里可能还跟踪着一份旧的，
+        // 改动写回跟踪的那份之前先从库里重读一遍
+        var artifact = await db.Artifacts.SingleAsync(a => a.Id == artifactId, cancellationToken);
+        await db.Artifacts.Entry(artifact).ReloadAsync(cancellationToken);
+
+        var now = clock.UtcNow;
+        // 人做的记「human」；agent 做的按凭证 → 自报 → 请求头的口径（LedgerActor）
+        var who = source == TaskEventSource.Human
+            ? (string.IsNullOrWhiteSpace(actor) ? "human" : actor.Trim())
+            : LedgerActor.Resolve(agentSessions, actor);
+
+        artifact.IsDeprecated = deprecated;
+        // 恢复之后这三样清空：标记不在了，「谁废弃的」也就不该再挂在它身上（流水里另有记录）
+        artifact.DeprecatedAt = deprecated ? now : null;
+        artifact.DeprecatedBy = deprecated ? who : null;
+        artifact.DeprecatedReason = deprecated ? reason : null;
+
+        var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == taskId, cancellationToken)
+                   ?? throw new NotFoundException("任务", taskId);
+        task.UpdatedAt = now;
+        task.LastActivityAt = now;
+
+        db.StatusEvents.Add(new StatusEvent
+        {
+            TaskId = taskId,
+            FromStatus = null,
+            ToStatus = null,
+            Source = source,
+            Actor = who,
+            Note = deprecated
+                ? $"废弃了产物「{artifact.Title}」" + (reason is null ? string.Empty : $"：{reason}")
+                : $"恢复了产物「{artifact.Title}」",
+            EventType = deprecated ? TaskEventTypes.ArtifactDeprecated : TaskEventTypes.ArtifactRestored,
+            Payload = GuanfuJson.Serialize(new
+            {
+                artifactId = artifact.Id,
+                title = artifact.Title,
+                deprecated,
+                reason,
+                actor = who
+            }),
+            CreatedAt = now
+        });
+
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
         return ToDto(artifact);
     }
 
@@ -334,6 +441,8 @@ public sealed class ArtifactService(
             .Where(a =>
                 (a.Title != null && a.Title.ToLower().Contains(lowered)) ||
                 (a.Content != null && a.Content.ToLower().Contains(lowered)))
+            // 搜的是「还在的东西」：收起来（废弃）的不搜出来 —— 要看它去列表里开「显示已废弃」
+            .NotDeprecated()
             .Where(a => scope == null || scope.IsAdmin || visibleTaskIds.Contains(a.TaskId))
             .OrderByDescending(a => a.CreatedAt)
             .Take(Math.Clamp(limit, 1, 200))
@@ -418,5 +527,9 @@ public sealed class ArtifactService(
         artifact.CreatedAt,
         artifact.Revision,
         artifact.UpdatedAt,
-        artifact.EditedBy);
+        artifact.EditedBy,
+        artifact.IsDeprecated,
+        artifact.DeprecatedAt,
+        artifact.DeprecatedBy,
+        artifact.DeprecatedReason);
 }

@@ -20,6 +20,10 @@
         }
         <input class="wb-input" type="search" aria-label="搜索产物" placeholder="按标题或路径搜索"
                @bind="Keyword" @bind:after="FiltersChangedAsync" />
+        <label class="wb-check">
+            <input type="checkbox" checked="@ShowDeprecated" @onchange="ToggleDeprecated" />
+            显示已废弃
+        </label>
     </div>
 
     @* 选中项还在（哪怕它不在当页）时表要留着 —— 详情与编辑面板摆在表里，
@@ -43,6 +47,10 @@
                         <tr @key="row.Id">
                             <td class="wb-history-summary">
                                 <strong class="wb-cell-preview" title="@row.Title">@row.Title</strong>
+                                @if (row.IsDeprecated)
+                                {
+                                    <span class="wb-tag wb-tag-warn" title="@DeprecatedNote(row.DeprecatedBy, row.DeprecatedAt, row.DeprecatedReason)">已废弃</span>
+                                }
                                 @if (!string.IsNullOrWhiteSpace(row.CommitSha))
                                 {
                                     <span class="wb-chip wb-chip-muted" title="@row.CommitSha">@row.CommitSha[..Math.Min(8, row.CommitSha.Length)]</span>
@@ -69,6 +77,17 @@
                                     </button>
                                     <button type="button" class="wb-btn wb-btn-link" disabled="@Saving" @onclick='() => OpenAsync(row.Id, "edit")'>编辑</button>
                                     <button type="button" class="wb-btn wb-btn-link" @onclick='() => OpenAsync(row.Id, "history")'>版本历史</button>
+                                }
+                                @* 废弃是「收起来」不是删除：默认不再列出来，勾上「显示已废弃」看得到、也恢复得了 *@
+                                @if (row.IsDeprecated)
+                                {
+                                    <button type="button" class="wb-btn wb-btn-link" disabled="@(Saving || Loading)"
+                                            @onclick='() => DeprecateAsync(row, deprecated: false)'>恢复</button>
+                                }
+                                else
+                                {
+                                    <button type="button" class="wb-btn wb-btn-link" disabled="@(Saving || Loading)"
+                                            @onclick='() => OpenAsync(row.Id, "deprecate")'>废弃</button>
                                 }
                             </td>
                         </tr>
@@ -107,6 +126,9 @@
     private int PageSize { get; set; } = ListPager.DefaultSize;
     private string TypeFilter { get; set; } = "";
     private string Keyword { get; set; } = "";
+    // 默认不带收起来（废弃）的产物；勾上才连它们一起列
+    private bool ShowDeprecated { get; set; }
+    private string DeprecateNote { get; set; } = "";
     private bool Loading { get; set; }
     private bool Saving { get; set; }
     // Error 是点了按钮之后的结果（看详情、编辑），飘成 toast；LoadError 是列表自己加载不出来，留在页内
@@ -190,6 +212,23 @@
                     </table>
                 </div>
             }
+            else if (Mode == "deprecate")
+            {
+                <p>
+                    把「@Selected.Title」收起来：产物列表、搜索、上下文包、评审包、交付候选都不再带它。
+                    <span class="wb-muted">不是删除 —— 正文与版本历史都在，之后可以恢复。</span>
+                </p>
+                <div class="wb-field-row">
+                    <label class="wb-label" for="artifact-deprecate-note">原因（可不写）</label>
+                    <input id="artifact-deprecate-note" class="wb-input" @bind="DeprecateNote"
+                           maxlength="@DeprecationRules.ReasonMaxLength" />
+                </div>
+                <div class="wb-form-row wb-mt-2">
+                    <button type="button" class="wb-btn wb-btn-primary" disabled="@Saving"
+                            @onclick='() => DeprecateAsync(Selected, deprecated: true)'>确认废弃</button>
+                    <button type="button" class="wb-btn" disabled="@Saving" @onclick="CloseDetail">取消</button>
+                </div>
+            }
             else
             {
                 @if (!string.IsNullOrWhiteSpace(Selected.ExternalPath))
@@ -243,6 +282,55 @@
     private static string TypeLabel(string type) => Enum.TryParse<ArtifactType>(type, out var parsed)
         ? UiText.ArtifactTypeLabel(parsed) : "其他";
 
+    /// <summary>「已废弃」标记悬浮时说的：谁、什么时候、为什么。</summary>
+    private static string DeprecatedNote(string? by, DateTimeOffset? at, string? reason)
+    {
+        var note = $"{by ?? "—"} · {(at is { } time ? UiText.AbsoluteTime(time) : "—")}";
+        return string.IsNullOrWhiteSpace(reason) ? note : $"{note} · {reason}";
+    }
+
+    private Task ToggleDeprecated(ChangeEventArgs args)
+    {
+        ShowDeprecated = args.Value is true;
+        return ChangePageAsync(0);
+    }
+
+    private async Task DeprecateAsync(ArtifactDto artifact, bool deprecated)
+    {
+        if (Saving)
+        {
+            return;
+        }
+
+        Saving = true;
+        Error = null;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            await scope.ServiceProvider.GetRequiredService<IArtifactService>()
+                .SetDeprecatedAsync(TaskId, artifact.Id, deprecated, "human", deprecated ? DeprecateNote : null);
+
+            CloseDetail();
+            // 说清楚「东西还在」：收起来之后默认不列了，不解释的话人以为东西被删了
+            Error = PageError.Notice(deprecated
+                ? $"已废弃「{artifact.Title}」。它还在：勾上「显示已废弃」看得到，也能恢复。"
+                : $"已恢复「{artifact.Title}」。");
+            // 先把提示画出来再去通知页面：废弃的是「文档」页签里那类的最后一条时，
+            // 页面会把这一块整个收走，晚一步提示就跟着组件一起没了
+            await InvokeAsync(StateHasChanged);
+            await LoadAsync(Page.PageIndex);
+            await OnChanged.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, deprecated ? "废弃产物" : "恢复产物");
+        }
+        finally
+        {
+            Saving = false;
+        }
+    }
+
     private Task FiltersChangedAsync() => ChangePageAsync(0);
 
     private Task ChangePageSizeAsync(int size)
@@ -269,7 +357,9 @@
             var artifacts = scope.ServiceProvider.GetRequiredService<IArtifactService>();
             var type = Enum.TryParse<ArtifactType>(TypeFilter, out var parsed) ? parsed : (ArtifactType?)null;
             var result = await artifacts.ListPageAsync(TaskId, index, PageSize, type, Keyword, focus: FocusArtifact,
-                documentsOnly: DocumentLinksOnly);
+                documentsOnly: DocumentLinksOnly,
+                // 深链进来的那一条可能已经废弃了：这时候连废弃的一起列，不然焦点条目在表里找不到
+                includeDeprecated: ShowDeprecated || FocusArtifact is not null);
             if (request == _listRequest)
             {
                 Page = result;
@@ -331,6 +421,7 @@
                 EditTitle = artifact.Title;
                 EditContent = artifact.Content ?? "";
                 EditNote = "";
+                DeprecateNote = "";
             }
         }
         catch (Exception ex)

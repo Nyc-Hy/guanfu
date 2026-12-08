@@ -645,25 +645,35 @@ public class SchemaUpgraderTests : IDisposable
         Assert.Equal(1L, await ScalarAsync(connection,
             $"SELECT COUNT(*) FROM document_parses WHERE DocumentId = '{LegacyDocumentId}';"));
 
+        // 模型里新增的列（老库还没有的）跟着重建一并有了，老行按补列时的默认值填 ——
+        // 不因为「老库缺一个必填列」就把这次放宽推到下一次启动
+        Assert.Equal(1L, await ScalarAsync(connection,
+            "SELECT COUNT(*) FROM pragma_table_info('documents') WHERE name = 'IsDeprecated';"));
+        Assert.Equal(0L, await ScalarAsync(connection,
+            $"SELECT IsDeprecated FROM documents WHERE Id = '{LegacyDocumentId}';"));
+
         // 表上的索引跟着旧表一起没了，又按名字补了回来
         Assert.Equal(1L, await ScalarAsync(connection,
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'IX_documents_TaskId';"));
 
-        // 现在能放一篇没有类别的文档了 —— 这正是放宽的目的
+        // 现在能放一篇没有类别的文档了 —— 这正是放宽的目的。
+        // 重建出来的表就是模型那张建表语句（必填列不带默认值；EF 写行时每列都给值），
+        // 手写 SQL 得把模型里新加的必填列也带上
         await ExecuteAsync(connection,
             $"""
-             INSERT INTO documents (Id, TaskId, FileName, StoredPath, SizeBytes, ContentType, Format, Parsed, UploadedAt)
+             INSERT INTO documents (Id, TaskId, FileName, StoredPath, SizeBytes, ContentType, Format, Parsed, UploadedAt, IsDeprecated)
              VALUES ('66666666-6666-6666-6666-666666666666', '{LegacyTaskId}', '说明.md', 'documents/y/说明.md',
-                     1, 'text/markdown', 'Markdown', 0, '2026-11-02 00:00:00');
+                     1, 'text/markdown', 'Markdown', 0, '2026-11-02 00:00:00', 0);
              """);
 
         // 外键检查是开着的（重建时临时关过）：挂到不存在的任务上会被拒
-        await Assert.ThrowsAsync<SqliteException>(() => ExecuteAsync(connection,
+        var rejected = await Assert.ThrowsAsync<SqliteException>(() => ExecuteAsync(connection,
             $"""
-             INSERT INTO documents (Id, TaskId, FileName, StoredPath, SizeBytes, ContentType, Format, Parsed, UploadedAt)
+             INSERT INTO documents (Id, TaskId, FileName, StoredPath, SizeBytes, ContentType, Format, Parsed, UploadedAt, IsDeprecated)
              VALUES ('77777777-7777-7777-7777-777777777777', '99999999-9999-9999-9999-999999999999', 'x.md', 'documents/z/x.md',
-                     1, 'text/markdown', 'Markdown', 0, '2026-11-02 00:00:00');
+                     1, 'text/markdown', 'Markdown', 0, '2026-11-02 00:00:00', 0);
              """));
+        Assert.Contains("FOREIGN KEY", rejected.Message);
 
         // 新表上的外键还是模型里那一条（级联删除）：任务没了，它的文档跟着没
         await ExecuteAsync(connection, $"DELETE FROM tasks WHERE Id = '{LegacyTaskId}';");

@@ -31,13 +31,18 @@ public sealed class EventLedgerContractTests
         await host.Tasks.UpdateDetailsAsync(task.Id, "写登录接口（改）", "描述也改了", "agent-1", TaskEventSource.Agent);
         await host.Tasks.ClaimAsync(task.Id, "agent-1");
         await host.Tasks.SetPlanAsync(task.Id, "背景", "理解", "拆解", "验收", "风险", "agent-1");
-        await host.Tasks.AddArtifactAsync(task.Id, ArtifactType.CodeChange, "补丁", "diff --git");
+        var patch = await host.Tasks.AddArtifactAsync(task.Id, ArtifactType.CodeChange, "补丁", "diff --git");
         await host.Tasks.ReportTestResultAsync(task.Id, 10, 9, "用例A失败", 0.9, "agent-1");
         await host.Tasks.PostEventAsync(task.Id, "补充说明", TaskEventSource.Agent, "agent-1");
         await host.Tasks.ChangeStatusAsync(task.Id, TaskStatus.DocsReady, "PRD 已上传", TaskEventSource.Agent, "agent-1");
         await host.Tasks.SetAssignmentAsync(task.Id, "someone", TaskPriority.High);
         await host.Tasks.SetArchivedAsync(task.Id, true);
         await host.Tasks.ReleaseAsync(task.Id, "agent-1");
+
+        // 收起来 / 放回来也走账本：产物与文档的废弃不是删除，谁、何时、为什么得按字段取得到
+        var artifacts = new ArtifactService(host.Db, host.Clock);
+        await artifacts.SetDeprecatedAsync(task.Id, patch.Id, true, "张三", "传错了", default, TaskEventSource.Agent);
+        await artifacts.SetDeprecatedAsync(task.Id, patch.Id, false, "张三", "又算数了", default, TaskEventSource.Agent);
 
         var round = await host.Reviews.StartAsync(task.Id, "reviewer-1");
         await host.Reviews.SubmitAsync(task.Id, ReviewDimensions.All[0].Key, true, reviewer: "reviewer-1");
@@ -71,6 +76,8 @@ public sealed class EventLedgerContractTests
         Assert.Contains(TaskEventTypes.ReviewRoundOpened, types);
         Assert.Contains(TaskEventTypes.ReviewDimensionResult, types);
         Assert.Contains(TaskEventTypes.DetailsChanged, types);
+        Assert.Contains(TaskEventTypes.ArtifactDeprecated, types);
+        Assert.Contains(TaskEventTypes.ArtifactRestored, types);
     }
 
     [Fact]

@@ -13,6 +13,10 @@
         }
     </select>
     <span class="wb-muted">可一次选多个 · 需求文档 / 测试用例 / 接口文档 / 交付文件</span>
+    <label class="wb-check">
+        <input type="checkbox" checked="@ShowDeprecated" @onchange="ToggleDeprecated" />
+        显示已废弃
+    </label>
 </div>
 
 <TransientNotice Error="Error" />
@@ -57,7 +61,14 @@ else
             @foreach (var doc in Items)
             {
                 <tr>
-                    <td>@doc.FileName</td>
+                    <td>
+                        @doc.FileName
+                        @if (doc.IsDeprecated)
+                        {
+                            <span class="wb-tag wb-tag-warn"
+                                  title="@DeprecatedNote(doc.DeprecatedBy, doc.DeprecatedAt, doc.DeprecatedReason)">已废弃</span>
+                        }
+                    </td>
                     <td><span class="wb-chip">@UiText.DocumentKind(doc.Kind)</span></td>
                     <td>@FileSize(doc.SizeBytes)</td>
                     <td>
@@ -79,8 +90,38 @@ else
                         <button class="wb-btn wb-btn-link" @onclick="() => ToggleAsync(doc.Id)">
                             @(IsExpanded(doc.Id) ? "收起" : "就地查看")
                         </button>
+                        @* 废弃是「收起来」不是删除：默认不再列出来，勾上「显示已废弃」看得到、也恢复得了 *@
+                        @if (doc.IsDeprecated)
+                        {
+                            <button class="wb-btn wb-btn-link" disabled="@Busy" @onclick="() => DeprecateAsync(doc, deprecated: false)">恢复</button>
+                        }
+                        else
+                        {
+                            <button class="wb-btn wb-btn-link" disabled="@Busy" @onclick="() => _deprecating = doc.Id">废弃</button>
+                        }
                     </td>
                 </tr>
+                @if (_deprecating == doc.Id)
+                {
+                    <tr>
+                        <td colspan="5">
+                            <p>
+                                把「@doc.FileName」收起来：文档列表、检索、上下文包、评审包、交付候选都不再带它。
+                                <span class="wb-muted">不是删除 —— 原件还在，之后可以恢复。</span>
+                            </p>
+                            <div class="wb-field-row">
+                                <label class="wb-label" for="document-deprecate-note">原因（可不写）</label>
+                                <input id="document-deprecate-note" class="wb-input" @bind="DeprecateNote"
+                                       maxlength="@DeprecationRules.ReasonMaxLength" />
+                            </div>
+                            <div class="wb-form-row wb-mt-2">
+                                <button type="button" class="wb-btn wb-btn-primary" disabled="@Busy"
+                                        @onclick="() => DeprecateAsync(doc, deprecated: true)">确认废弃</button>
+                                <button type="button" class="wb-btn" disabled="@Busy" @onclick="() => _deprecating = null">取消</button>
+                            </div>
+                        </td>
+                    </tr>
+                }
                 @if (IsExpanded(doc.Id))
                 {
                     <tr>
@@ -146,6 +187,13 @@ else
     /// <summary>上传时选的类别。空 = 让观复按文件名猜。</summary>
     private string UploadKind { get; set; } = string.Empty;
 
+    // 废弃：默认不带收起来（废弃）的文档，勾上才连它们一起列。
+    // 「废弃」点开是一行原因（可不写），确认才收起来。
+    private bool ShowDeprecated { get; set; }
+    private Guid? _deprecating;
+    private string DeprecateNote { get; set; } = "";
+    private bool Busy { get; set; }
+
     // 防重复：同一个文件不重复传
     private readonly SubmitLatch _uploads = new();
 
@@ -182,15 +230,15 @@ else
             // 归属三选一：按实际填着的那个列
             if (Owner.TaskId is { } taskId)
             {
-                Items = await documents.ListAsync(taskId);
+                Items = await documents.ListAsync(taskId, includeDeprecated: ShowDeprecated);
             }
             else if (Owner.MilestoneId is { } milestoneId)
             {
-                Items = await documents.ListForMilestoneAsync(milestoneId);
+                Items = await documents.ListForMilestoneAsync(milestoneId, includeDeprecated: ShowDeprecated);
             }
             else if (Owner.ProjectId is { } projectId)
             {
-                Items = await documents.ListForProjectAsync(projectId);
+                Items = await documents.ListForProjectAsync(projectId, includeDeprecated: ShowDeprecated);
             }
             else
             {
@@ -297,6 +345,57 @@ else
         Error = failed.Count == 0
             ? null
             : PageError.Simple($"{uploaded} 个传上去，{failed.Count} 个没传上去。");
+
+        await ReloadAsync();
+
+        if (Changed.HasDelegate)
+        {
+            await Changed.InvokeAsync();
+        }
+    }
+
+    private async Task ToggleDeprecated(ChangeEventArgs args)
+    {
+        ShowDeprecated = args.Value is true;
+        await ReloadAsync();
+    }
+
+    /// <summary>「已废弃」标记悬浮时说的：谁、什么时候、为什么。</summary>
+    private static string DeprecatedNote(string? by, DateTimeOffset? at, string? reason)
+    {
+        var note = $"{by ?? "—"} · {(at is { } time ? UiText.AbsoluteTime(time) : "—")}";
+        return string.IsNullOrWhiteSpace(reason) ? note : $"{note} · {reason}";
+    }
+
+    private async Task DeprecateAsync(DocumentDto document, bool deprecated)
+    {
+        if (Busy)
+        {
+            return;
+        }
+
+        Busy = true;
+        _deprecating = null;
+        Error = null;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            await scope.ServiceProvider.GetRequiredService<IDocumentService>()
+                .SetDeprecatedAsync(document.Id, deprecated, "human", deprecated ? DeprecateNote : null);
+
+            // 说清楚「东西还在」：收起来之后默认不列了，不解释的话人以为东西被删了
+            Error = PageError.Notice(deprecated
+                ? $"已废弃「{document.FileName}」。它还在：勾上「显示已废弃」看得到，也能恢复。"
+                : $"已恢复「{document.FileName}」。");
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, deprecated ? "废弃文档" : "恢复文档");
+        }
+        finally
+        {
+            Busy = false;
+        }
 
         await ReloadAsync();
 

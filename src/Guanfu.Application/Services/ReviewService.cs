@@ -551,9 +551,11 @@ public sealed partial class ReviewService(
             .OrderByDescending(p => p.Version)
             .FirstOrDefaultAsync(cancellationToken);
 
+        // 收起来（废弃）的产物不进评审包：评审看的是「这个活交出来的东西」，登记错了的不在其中
         var artifacts = await db.Artifacts
             .AsNoTracking()
             .Where(a => a.TaskId == taskId)
+            .NotDeprecated()
             .OrderBy(a => a.CreatedAt)
             .ToListAsync(cancellationToken);
 

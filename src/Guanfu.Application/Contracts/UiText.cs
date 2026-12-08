@@ -154,6 +154,10 @@ public static class UiText
         "plan.saved" => "回写计划",
         "artifact.added" => "登记产物",
         "artifact.updated" => "修改产物",
+        "artifact.deprecated" => "废弃产物",
+        "artifact.restored" => "恢复产物",
+        "document.deprecated" => "废弃文档",
+        "document.restored" => "恢复文档",
         "test.reported" => "回写测试",
         "dependency.added" => "加依赖",
         "dependency.removed" => "去依赖",
@@ -204,7 +208,9 @@ public static class UiText
         "artifact.added" or "artifact.updated" => "wb-ev-cyan",
         "test.reported" => "wb-ev-green",
         "task.assigned" or "milestone.assigned" or "task.type_changed" or "task.details_changed"
-            or "task.schedule_pinned" or "task.key_alias_registered" or "task.key_alias_removed" => "wb-ev-amber",
+            or "task.schedule_pinned" or "task.key_alias_registered" or "task.key_alias_removed"
+            or "artifact.deprecated" or "artifact.restored"
+            or "document.deprecated" or "document.restored" => "wb-ev-amber",
         "review.round_opened" or "review.dimension_result" or "review.round_closed" or "review.round_reopened"
             or "review.findings_imported" or "review.finding_decided" or "review.spec_verdict"
             or "review.history_findings_imported" or "review.history_finding_decided"
@@ -259,6 +265,8 @@ public static class UiText
         "doc_search" => "检索文档",
         "doc_list" => "列出文档",
         "doc_list_formats" => "查看文档格式",
+        "doc_deprecate" => "废弃文档",
+        "doc_restore" => "恢复文档",
         // 同一批工具的 guanfu_ 前缀别名（新名字，旧名照旧可用）
         "guanfu_doc_parse" => "解析文档",
         "guanfu_doc_upload" => "上传文档",
@@ -269,6 +277,8 @@ public static class UiText
         "guanfu_doc_search" => "检索文档",
         "guanfu_doc_list" => "列出文档",
         "guanfu_doc_list_formats" => "查看文档格式",
+        "guanfu_doc_deprecate" => "废弃文档",
+        "guanfu_doc_restore" => "恢复文档",
 
         // 观复
         "guanfu_list_projects" => "查看项目列表",
@@ -289,6 +299,8 @@ public static class UiText
         "guanfu_add_artifact" => "登记产物",
         "guanfu_update_artifact" => "更新产物",
         "guanfu_get_artifact" => "读取产物",
+        "guanfu_deprecate_artifact" => "废弃产物",
+        "guanfu_restore_artifact" => "恢复产物",
         "guanfu_report_test_result" => "回写测试结果",
         "guanfu_post_event" => "写一条动态",
         "guanfu_list_events" => "查看事件流水",

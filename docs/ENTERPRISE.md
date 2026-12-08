@@ -257,6 +257,12 @@ Secret）、跨库（`OtherDb.dbo.T`）、`INSERT … EXEC` 一律判「认不�
 任务详情的「产出」页签记录已上传的报告、文档或脚本。开发端可用 `guanfu_add_artifact`
 上报内容；与观复在同一台机器上时直接给本地路径 `localPath`（文档走 `doc_upload` 的 `localPaths`），不必把整篇内容塞进参数。项管可在迭代版本中勾选并生成交付包。端到端链路 H 验证上传、验收、打包和恢复后下载。
 
+登记错了的产物、过期的文档可以**收起来（废弃）**：`guanfu_deprecate_artifact` / `doc_deprecate`，或界面上那一行的「废弃」。
+不是删除 —— 正文、原件与版本历史都在，随时恢复；列表、搜索、上下文包、评审包、交付候选默认不再带它，
+按 id 读照读得到（结果带着 `isDeprecated`）。**不做硬删除**（真删除牵连交付包、评审证据与账本）。
+**落地**：`ArtifactService.SetDeprecatedAsync`、`DocumentService.SetDeprecatedAsync`（AGENTS.md 规矩 82）
+**自动化证据**：端到端 **A**（登记 → 废弃 → 默认读法都不带 → 恢复；REST 正文可不带）；单测 `DeprecationTests`（13）
+
 ### 3. 数据库调用怎么查
 
 | 问题 | 查法 |
