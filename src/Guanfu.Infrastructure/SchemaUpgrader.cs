@@ -322,7 +322,7 @@ public static class SchemaUpgrader
     ///
     /// 仍然从模型推：逐表逐列比对，不维护手写清单。新表的建表语句就是 EF 生成的那一份
     /// （只换表名），所以主键、外键、唯一约束一个不差；老行按两边都有的列搬过去，
-    /// 模型里新增的可空列自然是 NULL。
+    /// 模型里新增的列：可空的给 NULL，必填的按补列时的默认值填（与第 2 步给别的表补列是同一个值）。
     ///
     /// 这一步要**临时关掉外键检查**：老表正被别的表引用着，开着外键 DROP 不掉；
     /// 而 <c>PRAGMA foreign_keys</c> 在事务里不生效 —— 所以它单独成一段，不并进升级事务：
@@ -361,18 +361,17 @@ public static class SchemaUpgrader
                 continue;
             }
 
-            // 模型里必填、老库里却没有的列：搬数据时它没有值，新表上又没有默认值 —— 重建会失败。
-            // 这种情况不动这张表，把问题摆出来（第 2 步仍会按默认值把它补上，约束维持原样）。
-            var missingRequired = table.Columns
-                .Where(column => !IsNullable(column.AlterDefinition) && !existing.ContainsKey(column.Name))
+            // 模型的主键列老库里没有：认不出这张表（搬过去主键会撞在一起），不动它、摆出来。
+            var missingKeys = table.Columns
+                .Where(column => column.PrimaryKey && !existing.ContainsKey(column.Name))
                 .Select(column => column.Name)
                 .ToList();
 
-            if (missingRequired.Count > 0)
+            if (missingKeys.Count > 0)
             {
                 warnings.Add(
                     $"表 {table.Name} 有列要从必填放宽成可空（{string.Join("、", relaxed)}），" +
-                    $"但模型里必填的列 {string.Join("、", missingRequired)} 老库里还没有，重建不了 —— 保持原样。");
+                    $"但主键列 {string.Join("、", missingKeys)} 老库里没有，重建不了 —— 保持原样。");
                 continue;
             }
 
@@ -382,11 +381,20 @@ public static class SchemaUpgrader
                 ? $"CREATE TABLE \"{tempName}\" " + table.CreateSql[createPrefix.Length..]
                 : throw new InvalidOperationException($"认不出模型的建表语句：{table.CreateSql}");
 
-            var commonColumns = table.Columns
-                .Where(column => existing.ContainsKey(column.Name))
-                .Select(column => $"\"{column.Name}\"")
+            // 老行按两边都有的列搬过去；模型里有、老库里还没有的列：可空的给 NULL，
+            // 必填的按**补列时那个默认值**填（必填列的定义里一定带着，见 BuildAlterDefinition）——
+            // 与第 2 步给别的表补列是同一个值，老行拿到的结果一样。
+            //
+            // 以前这里是「老库缺必填列就不敢重建、只警告」。问题是往一张等着放宽的表上加一个必填列
+            // （给 documents、artifacts 加 IsDeprecated 就是），放宽就得等到下一次启动才做得到 ——
+            // 而那一次启动里新模型已经按「可空」在写了，会撞上老约束。
+            var selectList = table.Columns
+                .Select(column => existing.ContainsKey(column.Name)
+                    ? $"\"{column.Name}\""
+                    : IsNullable(column.AlterDefinition) ? "NULL" : SchemaModel.ExtractDefault(column.AlterDefinition))
                 .ToList();
-            var columnList = string.Join(", ", commonColumns);
+            var columnList = string.Join(", ", table.Columns.Select(column => $"\"{column.Name}\""));
+            var selectColumns = string.Join(", ", selectList);
 
             await ExecuteAsync(sqlite, "PRAGMA foreign_keys=OFF;", cancellationToken);
 
@@ -400,7 +408,7 @@ public static class SchemaUpgrader
                     await ExecuteAsync(sqlite, createTemp, cancellationToken);
                     await ExecuteAsync(
                         sqlite,
-                        $"INSERT INTO \"{tempName}\" ({columnList}) SELECT {columnList} FROM \"{table.Name}\";",
+                        $"INSERT INTO \"{tempName}\" ({columnList}) SELECT {selectColumns} FROM \"{table.Name}\";",
                         cancellationToken);
                     await ExecuteAsync(sqlite, $"DROP TABLE \"{table.Name}\";", cancellationToken);
                     await ExecuteAsync(
@@ -482,7 +490,7 @@ public static class SchemaUpgrader
     // ---- 模型解析 ------------------------------------------------------------
 
     /// <summary>从 EF 生成的建表脚本里解析出表、列与索引。</summary>
-    internal sealed record ColumnInfo(string Name, string AlterDefinition);
+    internal sealed record ColumnInfo(string Name, string AlterDefinition, bool PrimaryKey = false);
 
     internal sealed record TableInfo(string Name, string CreateSql, IReadOnlyList<ColumnInfo> Columns);
 
@@ -508,16 +516,17 @@ public static class SchemaUpgrader
             var tables = new List<TableInfo>();
             var indexes = new List<IndexInfo>();
             var properties = model is null ? null : BuildPropertyLookup(model);
-
+            var primaryKeys = model is null ? null : BuildPrimaryKeyLookup(model);
+    
             foreach (Match match in TableRegex.Matches(script))
             {
                 var name = match.Groups["name"].Value;
                 var body = match.Groups["body"].Value;
-
+    
                 tables.Add(new TableInfo(
                     name,
                     $"CREATE TABLE \"{name}\" ({body});",
-                    ParseColumns(name, body, properties)));
+                    ParseColumns(name, body, properties, primaryKeys)));
             }
 
             foreach (Match match in IndexRegex.Matches(script))
@@ -562,8 +571,38 @@ public static class SchemaUpgrader
             return lookup;
         }
 
+        /// <summary>
+        /// 哪些列是主键（表名.列名）。重建表之前要拿它对一下：模型的主键列老库里没有，
+        /// 就认不出这张表了（见 <see cref="RebuildRelaxedTablesAsync"/>）。
+        /// </summary>
+        private static HashSet<string> BuildPrimaryKeyLookup(IModel model)
+        {
+            var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var entityType in model.GetEntityTypes())
+            {
+                var tableName = entityType.GetTableName();
+                if (tableName is null || entityType.FindPrimaryKey() is not { } key)
+                {
+                    continue;
+                }
+
+                var storeObject = StoreObjectIdentifier.Table(tableName, entityType.GetSchema());
+
+                foreach (var property in key.Properties)
+                {
+                    if (property.GetColumnName(storeObject) is { } columnName)
+                    {
+                        keys.Add($"{tableName}.{columnName}");
+                    }
+                }
+            }
+
+            return keys;
+        }
+
         private static IReadOnlyList<ColumnInfo> ParseColumns(
-            string tableName, string body, Dictionary<string, IProperty>? properties)
+            string tableName, string body, Dictionary<string, IProperty>? properties, HashSet<string>? primaryKeys)
         {
             var columns = new List<ColumnInfo>();
 
@@ -589,7 +628,10 @@ public static class SchemaUpgrader
                 IProperty? property = null;
                 properties?.TryGetValue($"{tableName}.{name}", out property);
 
-                columns.Add(new ColumnInfo(name, BuildAlterDefinition(name, rest, property)));
+                columns.Add(new ColumnInfo(
+                    name,
+                    BuildAlterDefinition(name, rest, property),
+                    primaryKeys?.Contains($"{tableName}.{name}") == true));
             }
 
             return columns;

@@ -696,11 +696,61 @@ public class SchemaUpgraderTests : IDisposable
     }
 
     [Fact]
-    public async Task 模型里必填的列老库还没有_不重建只警告()
+    public async Task 模型里必填的列老库还没有_照样重建并按补列的默认值填()
     {
-        // 老库的 documents：类别必填，而且缺「文件名」这一列（模型里必填、没有默认值）——
-        // 搬数据时它没有值，重建会失败。这时不动这张表，把它摆出来。
+        // 老库的 documents：类别必填，而且缺「文件名」这一列（模型里必填）。
+        // 以前这里是「缺必填列就不敢重建、只警告」—— 往一张等着放宽的表上加一个必填列
+        // （给 documents、artifacts 加 IsDeprecated 就是），放宽就得等到下一次启动，
+        // 而那一次启动里新模型已经按「可空」在写了。现在搬数据时按补列的默认值填
+        // （与第 2 步给别的表补列是同一个值），一次启动就放宽到位。
         CreateLegacyDatabaseWithRequiredDocumentKind(withFileName: false);
+
+        SchemaUpgrader.UpgradeReport report;
+        await using (var db = new GuanfuDbContext(Options()))
+        {
+            report = await SchemaUpgrader.UpgradeAsync(db);
+        }
+
+        Assert.Equal(["documents"], report.RebuiltTables);
+        Assert.Empty(report.Warnings);
+
+        // 缺的列有了，老行填的是补列时的默认值（空串）；类别这一列也放宽成可空了
+        Assert.Contains("FileName", await ReadColumnsAsync("documents"));
+        Assert.Equal(1L, await ScalarAsync(
+            $"SELECT COUNT(*) FROM documents WHERE Id = '{LegacyDocumentId}' AND FileName = '' AND Kind = 'prd';"));
+        Assert.Equal(0L, await ScalarAsync(
+            "SELECT [notnull] FROM pragma_table_info('documents') WHERE name = 'Kind';"));
+    }
+
+    [Fact]
+    public async Task 模型的主键列老库里没有_认不出这张表就不动它只警告()
+    {
+        CreateLegacyDatabase();
+
+        // 老库的 documents 主键叫 DocumentId（模型里是 Id）：搬过去主键会撞在一起 —— 认不出就不动
+        using (var connection = new SqliteConnection($"Data Source={_dbPath}"))
+        {
+            connection.Open();
+
+            using var command = connection.CreateCommand();
+            command.CommandText = $"""
+                CREATE TABLE documents (
+                    DocumentId TEXT NOT NULL CONSTRAINT PK_documents PRIMARY KEY,
+                    TaskId TEXT NOT NULL,
+                    FileName TEXT NOT NULL,
+                    StoredPath TEXT NOT NULL,
+                    SizeBytes INTEGER NOT NULL,
+                    ContentType TEXT NOT NULL,
+                    Format TEXT NOT NULL,
+                    Kind TEXT NOT NULL,
+                    Parsed INTEGER NOT NULL,
+                    UploadedAt TEXT NOT NULL
+                );
+                INSERT INTO documents (DocumentId, TaskId, FileName, StoredPath, SizeBytes, ContentType, Format, Kind, Parsed, UploadedAt)
+                VALUES ('{LegacyDocumentId}', '{LegacyTaskId}', '需求.md', 'documents/x/需求.md', 10, 'text/markdown', 'Markdown', 'prd', 1, '2026-11-01 00:00:00');
+                """;
+            command.ExecuteNonQuery();
+        }
 
         SchemaUpgrader.UpgradeReport report;
         await using (var db = new GuanfuDbContext(Options()))
@@ -710,13 +760,11 @@ public class SchemaUpgraderTests : IDisposable
 
         Assert.Empty(report.RebuiltTables);
         var warning = Assert.Single(report.Warnings);
-        Assert.Contains("documents", warning);
-        Assert.Contains("FileName", warning);
+        Assert.Contains("主键", warning);
 
-        // 缺的列照常补上了；类别这一列还是必填（重建没做，约束维持原样）
-        Assert.Contains("FileName", await ReadColumnsAsync("documents"));
+        // 老表原样在
         Assert.Equal(1L, await ScalarAsync(
-            "SELECT [notnull] FROM pragma_table_info('documents') WHERE name = 'Kind';"));
+            $"SELECT COUNT(*) FROM documents WHERE DocumentId = '{LegacyDocumentId}';"));
     }
 
     /// <summary>
