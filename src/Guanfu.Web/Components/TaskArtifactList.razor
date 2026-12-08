@@ -126,6 +126,13 @@
     private Guid? _lastFocus;
 
     /// <summary>
+    /// 「产出」与「文档」页签摆的是同一个组件、用同一个 key —— 页签一切，实例被接着用。
+    /// 所以除了刷新版本与焦点，还得记着「列的是不是只有文档类」：变了就得重拉，
+    /// 不然「登记在产出里的文档」里留着上一页签的整份产物，连 SQL 脚本都在。
+    /// </summary>
+    private bool _lastLinksOnly;
+
+    /// <summary>
     /// 详情 / 编辑 / 版本历史面板。选中项在当页就摆在它那一行下面，
     /// 不在当页就摆在表尾（见 markup）—— 面板跟着选中项走，不跟着行走。
     /// </summary>
@@ -212,19 +219,21 @@
     protected override async Task OnParametersSetAsync()
     {
         var focusChanged = FocusArtifact != _lastFocus;
-        if (_refreshVersion == RefreshVersion && !focusChanged)
+        var scopeChanged = DocumentLinksOnly != _lastLinksOnly;
+        if (_refreshVersion == RefreshVersion && !focusChanged && !scopeChanged)
         {
             return;
         }
 
         _refreshVersion = RefreshVersion;
         _lastFocus = FocusArtifact;
+        _lastLinksOnly = DocumentLinksOnly;
         if (focusChanged)
         {
             TypeFilter = "";
             Keyword = "";
         }
-        await LoadAsync(focusChanged ? 0 : Page.PageIndex);
+        await LoadAsync(focusChanged || scopeChanged ? 0 : Page.PageIndex);
         if (focusChanged && FocusArtifact is { } focus)
         {
             await OpenAsync(focus, "detail");
