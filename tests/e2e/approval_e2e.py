@@ -175,6 +175,35 @@ def main() -> int:
         revoked = request_write(sql, approvalId=approval_id)
         expect(not revoked.get("ok") and revoked.get("approvalStatus") == "Rejected", "已撤销的审批不能执行")
 
+        sit = rest_json(rest, "POST", f"/api/projects/{project_id}/db-connections", {
+            "name": "第二库", "server": server, "database": "sit",
+            "userId": "test-user", "password": "test-password", "isDefault": False,
+        })
+        rows = rest_json(rest, "GET", f"/api/projects/{project_id}/db-connections")
+        expect(next(r for r in rows if r["id"] == sit["id"])["isDefault"] is False,
+               "第二个库登记上了，而且不是默认")
+
+        # ── 换默认连接要人工在场 ────────────────────────────────────────
+        print("\n-- 换默认数据库连接：没凭证 401，有凭证才换得了 --")
+        switch_path = f"/api/projects/{project_id}/db-connections/{sit['id']}/default"
+        status, _ = rest_status(rest, "POST", switch_path, {}, with_token=False)
+        expect(status == 401, "换默认数据库连接没凭证是 401")
+        rows = rest_json(rest, "GET", f"/api/projects/{project_id}/db-connections")
+        expect(next(r for r in rows if r["id"] == sit["id"])["isDefault"] is False,
+               "没凭证时默认连接没被换掉")
+        status, _ = rest_status(rest, "POST", switch_path, {})
+        expect(status == 200, "有凭证可以把第二个库设为默认")
+        rows = rest_json(rest, "GET", f"/api/projects/{project_id}/db-connections")
+        expect([r["id"] for r in rows if r["isDefault"]] == [sit["id"]], "换完之后只有一个默认，就是它")
+        after = request_write(sql)
+        after_detail = mcp.call("guanfu_get_approval", {"approvalId": after["approvalId"]})
+        expect(sit["id"] in (after_detail.get("payload") or ""), "不指明连接的写跟着新的默认库走")
+        rest_json(rest, "POST", f"/api/approvals/{after['approvalId']}/revoke", {"reason": "选库测试收尾"})
+        # 换回去：后面的链路还按原来的默认连接走
+        rest_json(rest, "POST", f"/api/projects/{project_id}/db-connections/{connection['id']}/default")
+        rows = rest_json(rest, "GET", f"/api/projects/{project_id}/db-connections")
+        expect([r["id"] for r in rows if r["isDefault"]] == [connection["id"]], "默认连接换得回去")
+
         # ── D17 会话级写授权 ───────────────────────────────────────────
         # 人批一次的时候勾「授权本会话」，同一个 agent 会话里的同类写
         # 就不用再来回等人点头了。换个会话照样要批。

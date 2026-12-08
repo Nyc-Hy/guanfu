@@ -572,20 +572,23 @@ public static class GuanfuApi
             Results.Ok(await documents.ListStruckAsync(documentId, ct)));
 
         // ---- 数据库连接 ----
+        // 三个端点给的是同一个形状：列表、新建、设为默认。
+        static object ConnectionResponse(DbConnectionConfig c) => new
+        {
+            c.Id,
+            c.Name,
+            c.Server,
+            c.Database,
+            c.UserId,
+            c.IsDefault,
+            HasPassword = !string.IsNullOrEmpty(c.EncryptedPassword)
+        };
+
         api.MapGet("/projects/{projectId:guid}/db-connections", async (
             Guid projectId, IDbConnectionService connections, CancellationToken ct) =>
         {
             var list = await connections.ListAsync(projectId, ct);
-            return Results.Ok(list.Select(c => new
-            {
-                c.Id,
-                c.Name,
-                c.Server,
-                c.Database,
-                c.UserId,
-                c.IsDefault,
-                HasPassword = !string.IsNullOrEmpty(c.EncryptedPassword)
-            }));
+            return Results.Ok(list.Select(ConnectionResponse));
         });
 
         api.MapPost("/projects/{projectId:guid}/db-connections", async (
@@ -595,17 +598,14 @@ public static class GuanfuApi
                 projectId, request.Name, request.Server, request.Database,
                 request.UserId, request.Password, request.IsDefault, ct);
 
-            return Results.Created($"/api/projects/{projectId}/db-connections", new
-            {
-                created.Id,
-                created.Name,
-                created.Server,
-                created.Database,
-                created.UserId,
-                created.IsDefault,
-                HasPassword = !string.IsNullOrEmpty(created.EncryptedPassword)
-            });
+            return Results.Created($"/api/projects/{projectId}/db-connections", ConnectionResponse(created));
         });
+
+        // 设为默认：agent 不指定连接时读写都走它。换默认库就是换「agent 默认往哪个库写」——
+        // 与新建连接同权，要人工在场（HumanTokenPolicy 里归在敏感端点）。
+        api.MapPost("/projects/{projectId:guid}/db-connections/{connectionId:guid}/default", async (
+            Guid projectId, Guid connectionId, IDbConnectionService connections, CancellationToken ct) =>
+            Results.Ok(ConnectionResponse(await connections.SetDefaultAsync(projectId, connectionId, ct))));
 
         // ---- 审批 ----
         api.MapGet("/approvals", async (

@@ -118,6 +118,15 @@ else
                         }
                     </div>
                     <div class="wb-form-row">
+                        @* 「设为默认」与新建连接同权（要人工凭证）：换默认库就是换「agent 默认往哪个库写」 *@
+                        @if (!conn.IsDefault)
+                        {
+                            <button class="wb-btn" disabled="@(!CanWrite)"
+                                    title="@(Authorized ? "agent 不指定连接时，读写都走默认连接" : "需要先在上方验证人工凭证")"
+                                    @onclick="() => SetDefaultAsync(conn)">
+                                @(SettingDefaultId == conn.Id ? "设置中…" : "设为默认")
+                            </button>
+                        }
                         <button class="wb-btn" disabled="@TestingIds.Contains(conn.Id)"
                                 @onclick="() => TestAsync(conn.Id)">
                             @(TestingIds.Contains(conn.Id) ? "测试中…" : "测试连接")
@@ -294,7 +303,11 @@ else
     private bool Loading { get; set; }
     private bool Creating { get; set; }
     private bool RuleBusy { get; set; }
-    private bool CanWrite => Authorized && !Creating && !RuleBusy;
+
+    /// <summary>正在被设为默认的那个连接（同一时刻只会有一个）。</summary>
+    private Guid? SettingDefaultId { get; set; }
+
+    private bool CanWrite => Authorized && !Creating && !RuleBusy && SettingDefaultId is null;
 
     private PageError? LoadError { get; set; }
     private PageError? ActionError { get; set; }
@@ -428,6 +441,48 @@ else
         finally
         {
             Creating = false;
+        }
+    }
+
+    /// <summary>
+    /// 设为默认。要人工凭证（与新建连接同权）：换默认库就是换「agent 默认往哪个库写」。
+    /// 各开各的 scope 去写（规矩 21）：这一页的写操作不止这一处，别都挤在电路级那一个 DbContext 上。
+    /// </summary>
+    private async Task SetDefaultAsync(DbConnectionConfig conn)
+    {
+        if (!CanWrite || !Guid.TryParse(SelectedProjectId, out var projectId))
+        {
+            return;
+        }
+
+        SettingDefaultId = conn.Id;
+        ActionError = null;
+        Notice = null;
+        StateHasChanged();
+
+        try
+        {
+            DbConnectionConfig updated;
+            using (var scope = ScopeFactory.CreateScope())
+            {
+                updated = await scope.ServiceProvider.GetRequiredService<IDbConnectionService>()
+                    .SetDefaultAsync(projectId, conn.Id);
+            }
+
+            Notice = PageError.Notice($"已把「{updated.Name}」设为默认连接。agent 不指定连接时，读写都走它。");
+            await ReloadConnectionsAsync();
+        }
+        catch (GuanfuException ex)
+        {
+            ActionError = PageError.Simple(ex.Message);
+        }
+        catch (Exception ex)
+        {
+            ActionError = PageError.From(ex, "设为默认连接");
+        }
+        finally
+        {
+            SettingDefaultId = null;
         }
     }
 

@@ -284,11 +284,14 @@
     并且要**解析符号链接后再判一遍**（根目录自身也要解，否则 macOS 上 `/tmp → /private/tmp`
     会误判）。自己写 `StartsWith` 判路径就是在挖洞。
 17. **REST 敏感端点要人工凭证**：裁决审批（含批量）、改项目配置、存数据库密码、
-    启动 agent、工作区搬迁、**新建项目** —— 这些没 token 直接 401（`HumanTokenMiddleware`）。
+    换默认数据库连接、启动 agent、工作区搬迁、**新建项目** —— 这些没 token 直接 401（`HumanTokenMiddleware`）。
     token 落在数据目录的 `.human-token`（0600），启动横幅打印。
     **新增敏感端点时记得在 `HumanTokenPolicy.IsSensitiveEndpoint` 里补规则**，
     漏一条就等于开了一扇门。
     新建项目可以同时传仓库路径，和改项目配置一样需要凭证。
+    换默认数据库连接（`POST /projects/{id}/db-connections/{connectionId}/default`）与新建连接同权：
+    agent 不指定连接时读写都走默认库，换默认库就是换「agent 默认往哪个库写」。
+    **MCP 刻意没有这个工具** —— 哪个库是默认的是人的决定，agent 要动别的库就在调用里指明连接（规矩 4）。
     **「给项目绑仓库路径」这件事只能人做**（REST 建项目 / 改配置 / 界面）——
     绑路径 = 授出一个文件系统根。MCP 的 `guanfu_create_project` 刻意**不接
     repoPath**：agent 可以开新项目，但没有仓库根就没有文件面。

@@ -107,6 +107,8 @@ public class EndpointClassificationTests
         "PUT /api/milestones/{milestoneId:guid}/spec",
         "POST /api/milestones/{milestoneId:guid}/unaccept",
         "POST /api/projects/{projectId:guid}/db-connections",
+        // 换默认数据库连接 = 换「agent 默认往哪个库写」，与新建连接同权
+        "POST /api/projects/{projectId:guid}/db-connections/{connectionId:guid}/default",
         "POST /api/tasks/{taskId:guid}/launch-agent",
         "POST /api/db-connections/{connectionId:guid}/rules",
         "DELETE /api/db-connections/{connectionId:guid}/rules/{ruleId:guid}",
