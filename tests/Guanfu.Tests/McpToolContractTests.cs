@@ -177,4 +177,55 @@ public sealed class McpToolContractTests
             failures.Count == 0,
             "这些工具生成不了 Schema —— 服务启动时就会炸：\n" + string.Join("\n", failures));
     }
+
+    /// <summary>
+    /// 对外列出的每个工具都要声明公共参数 sessionId。
+    ///
+    /// 新版 MCP 协议没有会话头，无状态客户端（Claude Code 等）只能把绑定返回的会话 id 当参数带着 ——
+    /// 清单里不声明，客户端与 agent 就不知道有这个参数可传，会话对它们整个落空。
+    /// 参数不进工具方法（中央过滤器读走），所以这里钉的是「清单里看得见、别的参数没被碰」。
+    /// </summary>
+    [Fact]
+    public void 每个工具的清单都声明公共参数sessionId()
+    {
+        var failures = new List<string>();
+
+        foreach (var (name, method) in Tools())
+        {
+            var declaringType = method.DeclaringType!;
+            var tool = McpServerTool.Create(
+                method,
+                target: () => System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(declaringType),
+                options: null);
+
+            var original = tool.ProtocolTool.InputSchema.GetProperty("properties");
+            if (original.TryGetProperty("sessionId", out _))
+            {
+                continue;
+            }
+
+            var declaredTool = SessionAwareTool.Declare(tool.ProtocolTool);
+            var declared = declaredTool.InputSchema.GetProperty("properties");
+
+            if (!declared.TryGetProperty("sessionId", out var parameter) ||
+                parameter.GetProperty("type").GetString() != "string")
+            {
+                failures.Add($"{name}: 清单里没有 sessionId");
+            }
+
+            // 只多这一个：原来的参数一个不少
+            foreach (var property in original.EnumerateObject())
+            {
+                if (!declared.TryGetProperty(property.Name, out _))
+                {
+                    failures.Add($"{name}: 声明 sessionId 时把原参数 {property.Name} 弄丢了");
+                }
+            }
+
+            // 同一份声明只改写一次
+            Assert.Same(declaredTool, SessionAwareTool.Declare(tool.ProtocolTool));
+        }
+
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
 }

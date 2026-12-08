@@ -669,10 +669,16 @@ Claude Code 加 `--header "X-Guanfu-Token: <凭证>"`；Codex 加一行 `bearer_
 
 会话与归属：
 
+- **新版协议（2026-07-28 起）的 HTTP 传输没有会话**：客户端不回传 `Mcp-Session-Id`，Claude Code 这类客户端
+  只能把 `guanfu_bind_session` 返回的 `session.id` 当参数带着 —— 之后每次调用都传 `sessionId: <session.id>`。
+  所有工具都认这个公共参数，它等同于会话头：可以省略 `projectId`、认领后自动带 taskId、用得上会话级写授权、
+  审计按会话归属。填错了（不是 UUID、对应的会话不存在）会明说，不当成「没绑定」。
 - 老协议客户端在 `initialize` 时拿到 `Mcp-Session-Id`，之后每次请求带着它——观复靠它认出「还是那次干活」。
-  无状态客户端在后续调用传绑定结果中的 `session.projectId`，或随请求发送 `X-Guanfu-Session: <session.id>`。
+  能设请求头的客户端也可以随请求发送 `X-Guanfu-Session: <session.id>`；参数 `sessionId` 排在这些头前面。
+- 都不带也能干活：每次调用显式传 `projectId`（绑定结果里就有），只是用不上会话带来的那几样。
 - `guanfu_bind_session` 按**仓库目录**认项目：agent 工作目录落在哪个项目绑定范围内就绑哪个
   （包含关系，子目录也算）；多个命中取**最具体**的；一样长（分不出来）**就不绑**，让调用方显式指定。
+  带着 `sessionId` 再绑一次是续用那条会话（隔了很久接着干、换个目录），挂着的任务不丢；换了项目才会摘掉。
 - 认领成功后任务挂到会话上，之后调用自动带 taskId。
 - 工具的 `projectId` 可选（会话绑了就省），但**显式传了就要跟会话比**，不一致直接拒——
   否则拿着 A 项目的会话能改 B 项目。

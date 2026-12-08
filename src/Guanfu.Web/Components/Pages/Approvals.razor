@@ -441,6 +441,15 @@ else
                                                 批准后授权本会话对同一数据库的写操作免逐条审批（60 分钟，可在「写授权」页签撤销）
                                             </label>
                                         }
+                                        else if (pending && detail.ToolName == "db_execute")
+                                        {
+                                            @* 这次调用没带会话，授权没地方挂。说清楚怎么办，人才知道该让 agent 改什么 ——
+                                               新版协议的客户端没有会话头，得把绑定返回的会话 id 当参数带着。 *@
+                                            <p class="wb-hint wb-mt-2">
+                                                这次调用没有带会话，给不了「本会话免逐条审批」。想让 agent 用上的话：
+                                                让它先调用「@UiText.Tool("guanfu_bind_session")」，之后每次调用都带上返回的会话 id。
+                                            </p>
+                                        }
                                         <div class="wb-form-row wb-mt-2">
                                             @if (pending && _confirmApproveId == detail.Id)
                                             {

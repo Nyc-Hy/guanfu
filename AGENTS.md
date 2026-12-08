@@ -335,6 +335,14 @@
     就要跟会话比**：不一致直接拒。否则 agent 拿着 A 项目的会话能改 B 项目，
     审计里的归属就成了 agent 自己说了算。
     认领（`claim`）成功后把任务挂到会话上，之后的调用自动带 taskId。
+    **新版协议（2026-07-28 起）没有会话头**：HTTP 传输不再有 `Mcp-Session-Id`，
+    靠请求头认会话对 Claude Code 这类客户端整个落空。所以每个工具都认一个公共参数 `sessionId`
+    （`guanfu_bind_session` 返回的 `session.id`）：中央过滤器读出来放进 `McpCallContext`
+    （环境值，不是服务实例上的字段），`AgentSessionAccessor` **先认它、再认请求头**。
+    参数不进工具签名 —— 清单由 `SessionAwareTool` 统一补声明，别给每个工具手加。
+    带了 `sessionId` 就必须认得出来：不存在 / 格式不对要**明说**，不能落到「没有绑定项目」上
+    （那样 agent 看不出是自己填错了）；凭证范围与 agent 身份照样要过。
+    加新的会话来源时认这个顺序，别绕过 `IAgentSessionAccessor` 自己去读请求。
 
 27. ~~**代码变更自动采集**~~ —— **v0.25 已作废**（见规矩 61）。
     用 `guanfu_add_artifact` 登记交付产物（本机文件给 `localPath`，规矩 74），

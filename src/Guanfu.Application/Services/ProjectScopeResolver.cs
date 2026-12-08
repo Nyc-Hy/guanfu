@@ -88,7 +88,8 @@ public sealed class ProjectScopeResolver(
         if (scope is null)
         {
             throw new GuanfuException(
-                "当前调用没有绑定项目。请显式传 projectId；若已调用 guanfu_bind_session，可用返回的 session.projectId，或在后续请求头 X-Guanfu-Session 填 session.id。");
+                "当前调用没有绑定项目。请显式传 projectId；若已调用 guanfu_bind_session，可用返回的 session.projectId，" +
+                "或在后续每次调用带上参数 sessionId=session.id（能设请求头的也可用 X-Guanfu-Session）。");
         }
 
         return scope;

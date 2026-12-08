@@ -137,6 +137,16 @@ class Mcp:
             }
         return self._rpc("tools/call", params)
 
+    def list_tools(self) -> list:
+        """列工具清单。新协议（无会话）的请求同样要把协议版本放进 _meta。"""
+        params = {}
+        if version := self.headers.get("MCP-Protocol-Version"):
+            params["_meta"] = {
+                "io.modelcontextprotocol/protocolVersion": version,
+                "io.modelcontextprotocol/clientCapabilities": {},
+            }
+        return self._rpc("tools/list", params)["result"]["tools"]
+
 
 def expect(condition: bool, label: str):
     print(f"  {'✓' if condition else '✗'} {label}")

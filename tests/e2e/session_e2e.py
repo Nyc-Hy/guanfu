@@ -121,6 +121,86 @@ def main() -> int:
     expect((found.get("tasks") or [{}])[0].get("id") == task_id,
            "无状态客户端带 X-Guanfu-Session 可按绑定项目查任务")
 
+    # ── F2.1 新版协议的客户端：会话只能当参数带 ──────────────────────
+    # 2026-07-28 起的协议没有会话头，客户端也不再回传 Mcp-Session-Id；
+    # 会话 id 是绑定之后才有的，动态请求头设不进客户端配置 ——
+    # Claude Code 这类客户端唯一的路是把 session.id 当参数带着。
+    print("\n-- F2.1 新版协议的客户端只带参数 sessionId --")
+    new_protocol = {"MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/list"}
+    listed = Mcp(args.url, headers=new_protocol).list_tools()
+    expect(
+        bool(listed) and all(
+            "sessionId" in (tool.get("inputSchema") or {}).get("properties", {}) for tool in listed
+        ),
+        f"工具清单里每个工具都声明公共参数 sessionId（实际列了 {len(listed)} 个）",
+    )
+
+    by_argument = Mcp(args.url, headers=dict(new_protocol, **{"Mcp-Method": "tools/call",
+                                                              "Mcp-Name": "guanfu_bind_session"}))
+    bound_by_argument = by_argument.call(
+        "guanfu_bind_session", {"repoPath": repo, "agentId": "argument-agent"}
+    )
+    argument_session = (bound_by_argument.get("session") or {}).get("id")
+    expect(
+        bound_by_argument.get("ok") is True
+        and f"sessionId={argument_session}" in (bound_by_argument.get("nextCallHint") or ""),
+        "无状态绑定在提示里直接给出之后要带的 sessionId",
+    )
+
+    def call_by_argument(tool: str, arguments: dict) -> dict:
+        by_argument.headers["Mcp-Name"] = tool
+        return by_argument.call(tool, arguments)
+
+    # 没有任何请求头、不传 projectId —— 只带参数 sessionId
+    found = call_by_argument("guanfu_get_task_by_key", {"key": task_key, "sessionId": argument_session})
+    expect((found.get("tasks") or [{}])[0].get("id") == task_id,
+           "只带参数 sessionId 就能按绑定项目查任务")
+    expect(call_by_argument("guanfu_get_project_spec", {"sessionId": argument_session}).get("projectId") == project_id,
+           "只带参数 sessionId 读取项目规约可省 projectId")
+    expect(call_by_argument("db_list_connections", {"sessionId": argument_session}) == [],
+           "只带参数 sessionId 列数据库连接可省 projectId")
+
+    # 填错了要明说：落到「没有绑定项目」上的话，agent 看不出是自己把 sessionId 填错了
+    wrong = call_by_argument("guanfu_get_task_by_key", {"key": task_key, "sessionId": "not-a-guid"})
+    expect(wrong.get("ok") is False and "sessionId" in (wrong.get("error") or ""),
+           "sessionId 不是 UUID 时明说")
+    missing = call_by_argument("guanfu_get_task_by_key", {
+        "key": task_key, "sessionId": "11111111-1111-4111-8111-111111111111",
+    })
+    expect(missing.get("ok") is False and "sessionId" in (missing.get("error") or ""),
+           "sessionId 对应的会话不存在时明说")
+    crossed_by_argument = call_by_argument("guanfu_get_project", {
+        "projectId": other_id, "sessionId": argument_session,
+    })
+    expect(crossed_by_argument.get("ok") is not True and "不一致" in (crossed_by_argument.get("error") or ""),
+           "带着参数 sessionId 时，显式传别的项目同样要被拒")
+
+    # 认领 → 任务挂到这条会话上，之后按编号取上下文不用带 taskId
+    third_task = call_by_argument("guanfu_create_task", {
+        "title": f"只带参数的活 {suffix}", "type": "requirement", "sessionId": argument_session,
+    })
+    claimed_by_argument = call_by_argument("guanfu_claim_task", {
+        "taskKey": third_task.get("key"), "agentId": "argument-agent", "sessionId": argument_session,
+    })
+    expect(claimed_by_argument.get("ok") is True,
+           f"只带参数 sessionId 认领应成功（实际：{claimed_by_argument.get('error')}）")
+    context_by_argument = call_by_argument("guanfu_get_context", {
+        "taskKey": third_task.get("key"), "sessionId": argument_session,
+    })
+    expect((context_by_argument.get("task") or {}).get("id") == third_task.get("id"),
+           "只带参数 sessionId 认领后，按编号取上下文不用带 taskId")
+    argument_rows = rest_json(rest, "GET", f"/api/tasks/{third_task['id']}/sessions")
+    expect(
+        len(argument_rows) >= 1 and argument_rows[0].get("taskId") == third_task["id"],
+        f"只带参数的会话也挂到任务上（实际：{len(argument_rows)} 条）",
+    )
+    rebound = call_by_argument("guanfu_bind_session", {
+        "repoPath": repo, "agentId": "argument-agent", "sessionId": argument_session,
+    })
+    expect((rebound.get("session") or {}).get("id") == argument_session
+           and (rebound.get("session") or {}).get("taskKey") == third_task.get("key"),
+           "带着 sessionId 再绑一次是续用原来那条会话，挂着的任务不丢")
+
     claimed = bound.call("guanfu_claim_task", {"taskKey": task_key, "agentId": "e2e-agent"})
     expect(claimed.get("ok") is True, f"按编号认领应成功（实际：{claimed.get('error')}）")
     expect(

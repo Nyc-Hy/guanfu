@@ -42,6 +42,8 @@ public static class McpServiceCollectionExtensions
                     "观复是给 agent 用的项目管理工具：任务、里程碑、依赖、状态机在这里，" +
                     "观复记录状态与产出。用开发机上的工具读取仓库、修改代码、运行测试和 Git。" +
                     "远程接入时用 projectId 选择项目，或使用单项目凭证；拿到任务 ID 后可直接用 taskId。" +
+                    "会话：guanfu_bind_session 返回 session.id，之后每次调用都带上参数 sessionId=session.id" +
+                    "（你的客户端不回传会话头，不带的话观复认不出这是同一次干活），就能省略 projectId、沿用会话级写授权。" +
                     "典型流程：guanfu_get_task_by_key 按编号找任务 → guanfu_claim_task 领任务（带租约）→ " +
                     "guanfu_get_context 取任务上下文（文档、计划、产出、事件、当前允许的状态迁移）→ " +
                     "guanfu_set_plan 回写需求理解与开发计划 → 开发 → " +
@@ -68,14 +70,42 @@ public static class McpServiceCollectionExtensions
                         return result;
                     }
 
-                    var visible = result.Tools.Where(t => state.IsEnabled(t.Name)).ToList();
-
-                    if (visible.Count != result.Tools.Count)
-                    {
-                        result.Tools = visible;
-                    }
+                    // 清单里的每个工具都声明公共参数 sessionId（见 SessionAwareTool）；
+                    // 关掉的工具不出现在 tools/list —— agent 就看不到它，不会去调
+                    result.Tools = result.Tools
+                        .Where(t => state.IsEnabled(t.Name))
+                        .Select(SessionAwareTool.Declare)
+                        .ToList();
 
                     return result;
+                });
+
+                // 最最外层：把调用显式带来的会话（参数 sessionId）先放进这次调用的环境里。
+                //
+                // 新版 MCP 协议的 HTTP 传输没有会话，客户端不回传 Mcp-Session-Id ——
+                // 无状态客户端（Claude Code 等）只能把 guanfu_bind_session 返回的 session.id 当参数带着，
+                // 这是它们用得上会话的唯一一条路（见 McpCallContext）。
+                // 必须在最外面：里面每一层（审计、用量闸门、凭证范围）问「现在是哪条会话」时都要看得到。
+                // 填得不对也不在这儿拦 —— 记下原因，由会话解析那一步报出来，这样审计照样留痕。
+                options.Filters.Request.CallToolFilters.Add(next => async (context, cancellationToken) =>
+                {
+                    var arguments = context.Params.Arguments;
+                    if (arguments is not null && arguments.TryGetValue("sessionId", out var raw) &&
+                        raw.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
+                    {
+                        if (raw.ValueKind == JsonValueKind.String && Guid.TryParse(raw.GetString(), out var sessionId))
+                        {
+                            McpCallContext.SetExplicitSession(sessionId, null);
+                        }
+                        else
+                        {
+                            McpCallContext.SetExplicitSession(null,
+                                "sessionId 要是 guanfu_bind_session 返回的 session.id（UUID）。" +
+                                "这次传的不是，请照绑定结果里的 session.id 原样填。");
+                        }
+                    }
+
+                    return await next(context, cancellationToken);
                 });
 
                 // 最外层：所有工具调用都留痕。
@@ -324,10 +354,9 @@ public static class McpServiceCollectionExtensions
                 });
             })
             .WithToolsFromAssembly(typeof(GuanfuMcpTools).Assembly, GuanfuJson.Options)
-            // 有状态会话：Claude Code / Codex 这类老协议客户端在 initialize 时
-            // 会拿到 Mcp-Session-Id，之后每次请求都带着它 —— 观复靠它认出
-            // 「还是那次干活」，agent 才不用每次都自己传 projectId。
-            // 新协议（2026-07-28 及以后）的客户端仍然按请求无状态服务。
+            // 会话：老协议客户端在 initialize 时拿到 Mcp-Session-Id，之后每次请求都带着它 ——
+            // 观复靠它认出「还是那次干活」。新版协议（2026-07-28 及以后）的客户端没有会话，
+            // 按请求无状态服务；它们靠在每次调用里带参数 sessionId 接上会话（见 McpCallContext）。
             .WithHttpTransport(options =>
                 options.SessionMode = HttpServerSessionMode.StatefulForInitializeClients);
 

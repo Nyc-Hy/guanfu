@@ -219,6 +219,48 @@ public sealed class SessionBindingTests : IDisposable
         Assert.Equal(bound.Session.Id, listed[0].Id);
     }
 
+    [Fact]
+    public async Task 带着sessionId重新绑定就续用那条会话()
+    {
+        using var host = new GuanfuTestHost();
+        var repo = NewTempDir();
+        await host.Projects.CreateAsync("甲项目", repoPath: repo);
+        var sessions = new AgentSessionService(host.Db, host.Clock);
+        var first = await sessions.BindRepoAsync(repo, "agent-x");
+        Assert.True(first.Ok, first.Error);
+        var task = await host.Tasks.CreateAsync(first.Session!.ProjectId, "要做的活");
+        await sessions.AttachTaskAsync(first.Session.Id, task.Id);
+
+        // 隔了很久再绑：没带 sessionId 的话（过了同仓库的复用窗口）会另开一条；带着就是续用原来那条
+        var resumed = await sessions.BindRepoAsync(repo, "agent-x", sessionId: first.Session.Id);
+
+        Assert.True(resumed.Ok, resumed.Error);
+        Assert.Equal(first.Session.Id, resumed.Session!.Id);
+        Assert.Equal(task.Id, resumed.Session.TaskId);
+    }
+
+    [Fact]
+    public async Task 续用的会话换到别的项目时把原来的任务摘掉()
+    {
+        using var host = new GuanfuTestHost();
+        var repo = NewTempDir();
+        var otherRepo = NewTempDir();
+        var first = await host.Projects.CreateAsync("甲项目", repoPath: repo);
+        var second = await host.Projects.CreateAsync("乙项目", repoPath: otherRepo);
+        var sessions = new AgentSessionService(host.Db, host.Clock);
+        var bound = await sessions.BindRepoAsync(repo, "agent-x");
+        var task = await host.Tasks.CreateAsync(first.Id, "甲项目的活");
+        await sessions.AttachTaskAsync(bound.Session!.Id, task.Id);
+
+        // 同一条会话转去给另一个项目干活：项目换了，原来挂着的任务不能再跟着
+        var moved = await sessions.BindRepoAsync(otherRepo, "agent-x", sessionId: bound.Session.Id);
+
+        Assert.True(moved.Ok, moved.Error);
+        Assert.Equal(bound.Session.Id, moved.Session!.Id);
+        Assert.Equal(second.Id, moved.Session.ProjectId);
+        Assert.Null(moved.Session.TaskId);
+    }
+
     private string NewTempDir()
     {
         var path = TestDirectory.Create("wb-session-");
