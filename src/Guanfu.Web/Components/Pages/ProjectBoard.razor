@@ -106,7 +106,7 @@ else
     }
 
     <ErrorNotice Error="LoadError" />
-    <ErrorNotice Error="Error" />
+    <TransientNotice Error="Error" />
 
     @* 门禁面板只在真要用到它的时候才出现（规矩 67）：改规约、改项目设置、改迭代的完成定义、验收，要人工凭证 *@
     @if (ShowGate)

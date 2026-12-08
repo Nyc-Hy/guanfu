@@ -172,6 +172,11 @@ else
                     {
                         <div class="wb-loading">规则加载中…</div>
                     }
+                    else if (RulesErrors.TryGetValue(conn.Id, out var rulesError))
+                    {
+                        @* 加载不出来就说加载不出来 —— 别落到下面那句「还没有表级规则」上 *@
+                        <ErrorNotice Error="rulesError" />
+                    }
                     else if (rules.Count == 0)
                     {
                         <p class="wb-muted">还没有表级规则。</p>
@@ -309,6 +314,7 @@ else
     private readonly HashSet<Guid> ExpandedRules = [];
     private readonly HashSet<Guid> RulesLoading = [];
     private readonly Dictionary<Guid, IReadOnlyList<DbTableRuleDto>> Rules = [];
+    private readonly Dictionary<Guid, PageError> RulesErrors = [];
     private readonly Dictionary<Guid, RuleForm> RuleForms = [];
 
     private RuleForm RuleFormFor(Guid connectionId)
@@ -472,10 +478,12 @@ else
         try
         {
             Rules[connectionId] = await Connections.ListRulesAsync(connectionId);
+            RulesErrors.Remove(connectionId);
         }
         catch (Exception ex)
         {
-            ActionError = PageError.From(ex, "加载表级规则");
+            // 规则读不出来是这个连接那一块自己的事，留在那一块里；飘走之后只剩「还没有表级规则」，是在骗人
+            RulesErrors[connectionId] = PageError.From(ex, "加载表级规则");
         }
         finally
         {

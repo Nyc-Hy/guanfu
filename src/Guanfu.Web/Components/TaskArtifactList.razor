@@ -5,6 +5,7 @@
         <h3>@(DocumentLinksOnly ? "登记在产出里的文档" : "登记的产物")</h3>
         <button type="button" class="wb-btn" disabled="@Loading" @onclick="() => LoadAsync(Page.PageIndex)">刷新</button>
     </div>
+    <ErrorNotice Error="LoadError" />
     <TransientNotice Error="Error" />
     <div class="wb-filter-bar">
         @if (!DocumentLinksOnly)
@@ -108,7 +109,9 @@
     private string Keyword { get; set; } = "";
     private bool Loading { get; set; }
     private bool Saving { get; set; }
+    // Error 是点了按钮之后的结果（看详情、编辑），飘成 toast；LoadError 是列表自己加载不出来，留在页内
     private PageError? Error { get; set; }
+    private PageError? LoadError { get; set; }
     private int _refreshVersion = -1;
     private int _listRequest;
     private int _detailRequest;
@@ -250,6 +253,7 @@
     {
         var request = ++_listRequest;
         Loading = true;
+        LoadError = null;
         try
         {
             using var scope = ScopeFactory.CreateScope();
@@ -266,7 +270,7 @@
         {
             if (request == _listRequest)
             {
-                Error = PageError.From(ex, "加载产物");
+                LoadError = PageError.From(ex, "加载产物");
             }
         }
         finally

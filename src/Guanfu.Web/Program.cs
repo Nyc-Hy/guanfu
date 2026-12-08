@@ -125,6 +125,9 @@ builder.Services.AddSingleton<ICurrentMemberScope>(sp => sp.GetRequiredService<C
 builder.Services.AddScoped<MemberIdentityResolver>();
 // 页面改了侧栏上的东西（比如刚建了项目）时喊一声，侧栏立刻刷新 —— 不等它的 30 秒定时器
 builder.Services.AddSingleton<SidebarRefresh>();
+// 「飘一下就走」的提示（点了按钮之后的结果）：全站同一时刻只出一条，画在布局里。
+// 电路级 —— 提示只该出现在点按钮的那个浏览器标签页里
+builder.Services.AddScoped<ToastService>();
 // 按本地路径收文件（doc_upload 的 localPaths / guanfu_add_artifact 的 localPath）：
 // 只认从本机直接发出来的调用。
 builder.Services.AddSingleton<ILocalFileAccess, LocalFileAccess>();

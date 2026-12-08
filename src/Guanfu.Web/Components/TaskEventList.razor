@@ -5,7 +5,8 @@
         <h3>任务流水</h3>
         <button type="button" class="wb-btn" disabled="@Loading" @onclick="() => LoadAsync(Page.PageIndex)">刷新</button>
     </div>
-    <TransientNotice Error="Error" />
+    @* 这一块的失败都是「流水自己加载不出来」：留在页内，不飘 *@
+    <ErrorNotice Error="Error" />
     <div class="wb-filter-bar">
         <select class="wb-input" aria-label="事件类型" @bind="TypeFilter" @bind:after="() => ChangePageAsync(0)">
             <option value="">全部事件</option>

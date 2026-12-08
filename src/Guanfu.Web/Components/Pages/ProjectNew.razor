@@ -36,7 +36,7 @@
         填了之后，agent 在这个目录里干活会自动归到本项目，不用每次自己说明是哪个项目。
         观复只拿它认项目，不看你的代码改动。
     </p>
-    <ErrorNotice Error="Error" />
+    <TransientNotice Error="Error" />
     <div class="wb-form-row wb-mt-3">
         <button class="wb-btn wb-btn-primary" disabled="@(string.IsNullOrWhiteSpace(Name) || Creating)"
                 @onclick="CreateAsync">@(Creating ? "创建中…" : "创建")</button>

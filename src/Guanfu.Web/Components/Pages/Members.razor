@@ -67,7 +67,8 @@
 }
 else
 {
-    <ErrorNotice Error="Error" />
+    <ErrorNotice Error="LoadError" />
+    <TransientNotice Error="Error" />
 
     <section class="wb-panel">
         <div class="wb-card-head">
@@ -197,7 +198,9 @@ else
     private IReadOnlyList<MemberDto> MemberItems { get; set; } = [];
     private bool CanManage { get; set; }
     private bool Busy { get; set; }
+    // Error 是点了按钮之后的结果（建成员、改角色……），飘成 toast；LoadError 是名单自己加载不出来，留在页内
     private PageError? Error { get; set; }
+    private PageError? LoadError { get; set; }
 
     private bool _tokenAuthorized;
 
@@ -289,10 +292,11 @@ else
             using var scope = ScopeFactory.CreateScope();
             var members = scope.ServiceProvider.GetRequiredService<IMemberService>();
             MemberItems = await members.ListAsync();
+            LoadError = null;
         }
         catch (Exception ex)
         {
-            Error = PageError.From(ex, "读成员名单");
+            LoadError = PageError.From(ex, "读成员名单");
         }
     }
 

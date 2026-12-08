@@ -1,20 +1,14 @@
-@implements IDisposable
-
-@if (Visible is not null)
-{
-    <div class="wb-toast @(_fading ? "wb-toast-fading" : "")" role="@(Visible.IsError ? "alert" : "status")">
-        <ErrorNotice Error="Visible" />
-        <button type="button" class="wb-btn wb-btn-sm" @onclick="Dismiss">关闭提示</button>
-    </div>
-}
+@* 「这条提示飘一下就走」：页面把自己那条 PageError 交给这里，画出来的是布局里的 ToastHost
+   （全站同一时刻只出一条，几秒后自己淡出）。
+   页面照旧只改自己的字段；这里发现换成了一条新的就送进 ToastService，页面把它清空了就跟着收走。
+   只交「点了按钮之后的结果」；页面 / 区块自己加载失败的那种留在页内（ErrorNotice）。 *@
+@inject ToastService Toast
 
 @code {
     [Parameter] public PageError? Error { get; set; }
 
     private PageError? _previous;
-    private PageError? Visible { get; set; }
-    private CancellationTokenSource? _timer;
-    private bool _fading;
+    private PageError? _shown;
 
     protected override void OnParametersSet()
     {
@@ -24,52 +18,16 @@
         }
 
         _previous = Error;
-        Dismiss();
-        Visible = Error;
-        _fading = false;
-        if (Visible is not null)
+        if (Error is not null)
         {
-            _timer = new CancellationTokenSource();
-            _ = FadeAsync(_timer.Token);
+            _shown = Error;
+            Toast.Show(Error);
+        }
+        else if (ReferenceEquals(Toast.Current, _shown))
+        {
+            // 页面把这条撤了（开始新的动作、换了选中的项）：还摆着的是它就一起收走
+            _shown = null;
+            Toast.Dismiss();
         }
     }
-
-    private async Task FadeAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            await Task.Delay(TimeSpan.FromSeconds(7), cancellationToken);
-            await InvokeAsync(() =>
-            {
-                if (!cancellationToken.IsCancellationRequested)
-                {
-                    _fading = true;
-                    StateHasChanged();
-                }
-            });
-            await Task.Delay(300, cancellationToken);
-            await InvokeAsync(() =>
-            {
-                if (!cancellationToken.IsCancellationRequested)
-                {
-                    Dismiss();
-                    StateHasChanged();
-                }
-            });
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            // 提示已关闭，或页面已离开。
-        }
-    }
-
-    private void Dismiss()
-    {
-        _timer?.Cancel();
-        _timer?.Dispose();
-        _timer = null;
-        Visible = null;
-    }
-
-    public void Dispose() => Dismiss();
 }

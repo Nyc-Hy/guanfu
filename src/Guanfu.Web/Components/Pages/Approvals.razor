@@ -38,7 +38,9 @@
     </button>
 </div>
 
-<TransientNotice Error="@(ActionError ?? LoadError)" />
+@* 加载失败留在页内（提示就是这一页的内容）；点了按钮之后的结果才飘走 *@
+<ErrorNotice Error="LoadError" />
+<TransientNotice Error="ActionError" />
 
 @if (!Gate.Authorized && !IsLoggedIn)
 {

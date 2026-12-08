@@ -1528,7 +1528,33 @@ a.wb-chip:hover { text-decoration: none; border-color: var(--wb-accent-line); ba
     box-shadow: var(--wb-shadow-2);
     font-size: var(--wb-fs);
 }
-.wb-toast { animation: wb-toast-enter .2s ease-out; transition: opacity .3s ease; }
+/* toast（TransientNotice 送来的那一条）：宽度跟内容走，「已保存。」不该占满 36rem。
+   居中用「左右各钉 1rem + 外边距自动分」，不用上面的 left:50% + translateX ——
+   那样固定定位元素的「可用宽度」只剩半屏，窄屏上一条长提示会被挤成竖条。 */
+.wb-toast {
+    left: 1rem;
+    right: 1rem;
+    transform: none;
+    margin-inline: auto;
+    width: max-content;
+    max-width: min(36rem, calc(100vw - 2rem));
+    display: flex;
+    align-items: flex-start;
+    gap: var(--wb-gap-2);
+    animation: wb-toast-enter .2s ease-out;
+    transition: opacity .3s ease;
+}
+.wb-toast-body { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.wb-toast-body > :first-child { margin-top: 0; }
+/* 「不是错误、只是说一声」的那种在页内是灰色小字；飘在顶上要人一眼看到，按正常字号给 */
+.wb-toast-body > .wb-hint { font-size: var(--wb-fs); color: var(--wb-text-2); }
+/* 右上角一个 ×：负外边距把它顶到角落里，不占正文的位置 */
+.wb-toast-close {
+    flex: 0 0 auto;
+    margin: calc(-1 * var(--wb-gap-1)) calc(-1 * var(--wb-gap-2)) 0 0;
+    font-size: var(--wb-fs-lg);
+    line-height: 1;
+}
 .wb-toast-fading { opacity: 0; pointer-events: none; }
 .wb-toast pre { max-height: 12rem; overflow: auto; }
 #blazor-error-ui { display: none; animation: wb-circuit-notice 12s both; }
