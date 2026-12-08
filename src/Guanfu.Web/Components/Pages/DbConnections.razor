@@ -19,8 +19,9 @@
 <PageTokenGate @bind-Authorized="Authorized" />
 
 <ErrorNotice Error="LoadError" />
-<ErrorNotice Error="ActionError" />
-<ErrorNotice Error="Notice" />
+@* 点了按钮之后的结果飘 toast；这一页自己加载不出来（项目列表、连接列表）才留在页内 *@
+<TransientNotice Error="ActionError" />
+<TransientNotice Error="Notice" />
 
 <div class="wb-filter-bar">
     <label class="wb-label">项目</label>
