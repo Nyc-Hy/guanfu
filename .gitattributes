@@ -2,5 +2,6 @@
 # 仓库开着 core.autocrlf，Windows 上检出来默认会变成 CRLF —— 这里把它钉回来。
 *.sh text eol=lf
 # 批处理按 Windows 的习惯用 CRLF：LF 行尾的批处理在 cmd 里偶发出问题（找不到标签、括号块报错），
-# 发布包不管在哪台机器上打的都该是 CRLF。
+# 发布包不管在哪台机器上打的都该是 CRLF。.bat 与 .cmd 是同一种东西，一样钉住。
 *.cmd text eol=crlf
+*.bat text eol=crlf

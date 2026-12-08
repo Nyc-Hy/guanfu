@@ -366,6 +366,10 @@ Secret）、跨库（`OtherDb.dbo.T`）、`INSERT … EXEC` 一律判「认不�
    `/api` 有每分钟 300 次（按 IP）的限流，够挡「脚本无限打审批裁决接口」这种噪声；
    MCP 端点刻意不限（agent 高频调用是正常用法，只有「每任务工具调用上限」这个节流阀）。
    企业内网部署要自己给 `/mcp` 加反向代理限流。
+10. **批处理脚本（`deploy\start.cmd` / `stop.cmd`）这一轮的改动没有在 Windows 上实跑。**
+   2026-12-08 按外部实测的同类问题把两个脚本改稳了（切代码页提到最前、注释里去掉会被 cmd 当成重定向的字符），
+   依据的是 cmd 的解析规则，不是实测：CI 的 Windows 那条走的是 Git Bash，不跑批处理；
+   仓库里只有 `BatchScriptConventionTests` 守写法。要在中文 Windows 上双击确认一次才算数。
 
 ---
 

@@ -1,4 +1,8 @@
 @echo off
+chcp 65001 >nul 2>&1
+rem 本文件是 UTF-8，上面先把控制台代码页切到 65001：cmd 是按「当时」的代码页一行一行读批处理的，
+rem 不先切的话，中文 Windows 会把前面的中文按 GBK 解析 —— 轻则乱码，重则注释碎片被当成命令。
+rem 所以中文一律写在这几行之后；注释（rem）里也别写大于号、小于号、竖线、与号 —— cmd 执行前就处理重定向与连接符，rem 挡不住。
 rem 停掉观复：按监听端口找到进程，确认是观复之后，连整棵进程树一起收掉。
 rem
 rem   deploy\stop.cmd          停默认端口 5177
@@ -16,8 +20,6 @@ rem 等于脚本没了「腾出端口」这个用途。
 rem 退出码：0 = 观复已经不在这个端口上监听了（端口上还留着别的程序时会在结尾说明）；
 rem         1 = 没停成：端口上没有观复只有别的程序（多半是端口给错了）；看不清是谁的进程还在；强杀之后观复还在。
 rem
-rem 本文件是 UTF-8：先切控制台代码页，否则中文在 cmd 里是乱码。
-chcp 65001 >nul 2>&1
 setlocal enabledelayedexpansion
 
 set "PORT=%~1"
@@ -44,7 +46,7 @@ if not defined PIDS (
 )
 
 rem 直接强杀整棵进程树。Windows 上没有可靠的「先礼后兵」：taskkill 不带 /F 只是给窗口发
-rem 关闭消息，控制台程序（观复就是）不理会 —— 那一次尝试必然失败，错误还被 >nul 吞掉，白等 3 秒。
+rem 关闭消息，控制台程序（观复就是）不理会 —— 那一次尝试必然失败，错误还丢进了空设备里，白等 3 秒。
 rem SQLite 靠 WAL / 日志扛得住强杀，不会因为没走优雅退出就丢库。
 for %%p in (%PIDS%) do (
   echo ==^> 停止进程 %%p（监听 !PORT!）：强杀整棵进程树。
@@ -139,3 +141,4 @@ for /f "tokens=5" %%p in ('netstat -ano ^| findstr /C:"LISTENING" ^| findstr /C:
   for %%q in (!PIDS!) do if "%%p"=="%%q" set "STILL=1"
 )
 goto :eof
+
