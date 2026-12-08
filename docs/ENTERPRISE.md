@@ -272,6 +272,14 @@ Secret）、跨库（`OtherDb.dbo.T`）、`INSERT … EXEC` 一律判「认不�
 **落地**：`ArtifactService.SetDeprecatedAsync`、`DocumentService.SetDeprecatedAsync`（AGENTS.md 规矩 82）
 **自动化证据**：端到端 **A**（登记 → 废弃 → 默认读法都不带 → 恢复；REST 正文可不带）；单测 `DeprecationTests`（13）
 
+产物能**下载成文件**（2026-12-08）：产物详情里的「下载」把正文落成文件，文件名与交付包是同一份口径
+（标题 + 扩展名，没有扩展名的按类型补：SQL 脚本 `.sql`、文档类 `.md`）。只登记了外部路径的产物，
+原件不在观复里 —— 只在**单人形态**下按路径取（本机直连且没建过成员）：远程 agent 能把任意路径登记成产物，
+照着路径读服务器上的文件就是一扇任意文件读取的门，所以建过成员之后这条路关上。
+**落地**：`GET /tasks/{taskId}/artifacts/{artifactId}/download`、`ArtifactFileNames`（AGENTS.md 规矩 83）
+**自动化证据**：端到端 **A**（正文下载逐字节一致、文件名、按路径取原件、原件不在了说清原因、收起来的照样能下）；
+链路 **D**（别人的任务下不了；建过成员之后不按外部路径取）；单测 `ArtifactFileNamesTests`（16）
+
 ### 3. 数据库调用怎么查
 
 | 问题 | 查法 |

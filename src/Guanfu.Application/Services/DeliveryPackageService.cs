@@ -100,7 +100,7 @@ public sealed class DeliveryPackageService(
     private readonly record struct DeliverySource(TaskItem? Task, string? MilestoneName)
     {
         /// <summary>包内路径的前缀：任务的编号，或者迭代版本的名称。</summary>
-        public string PathPrefix => Task is { } task ? Prefix(task) : Sanitize(MilestoneName ?? "迭代版本");
+        public string PathPrefix => Task is { } task ? Prefix(task) : ArtifactFileNames.Sanitize(MilestoneName ?? "迭代版本");
     }
 
     /// <summary>一个迭代版本的打包范围：它自己 + 子里程碑（编号 → 名称），以及这些里程碑下看得见的任务。</summary>
@@ -200,7 +200,7 @@ public sealed class DeliveryPackageService(
                     artifact.Id,
                     "artifact",
                     artifact.Title,
-                    GuessFileName(artifact),
+                    ArtifactFileNames.Of(artifact.Title, artifact.ExternalPath),
                     UiText.ArtifactTypeLabel(artifact.Type),
                     Encoding.UTF8.GetByteCount(artifact.Content ?? string.Empty),
                     task.Key ?? task.Title,
@@ -309,7 +309,7 @@ public sealed class DeliveryPackageService(
             }
 
             var artifactSource = new DeliverySource(taskById[artifact.TaskId], null);
-            var entryName = EntryPath(artifact.Id, artifactSource, GuessFileName(artifact), "产物");
+            var entryName = EntryPath(artifact.Id, artifactSource, ArtifactFileNames.Of(artifact.Title, artifact.ExternalPath), "产物");
             var bytes = Encoding.UTF8.GetBytes(artifact.Content!);
             AddEntry(UiText.ArtifactTypeLabel(artifact.Type), artifact.Title, entryName, bytes, artifactSource,
                 artifact.Revision, sqlPlan.GetValueOrDefault(artifact.Id).Step?.Category, artifact.Id);
@@ -488,7 +488,7 @@ public sealed class DeliveryPackageService(
 
         string EntryPath(Guid sourceId, DeliverySource source, string fileName, string directory)
         {
-            var name = $"{source.PathPrefix}-{Sanitize(fileName)}";
+            var name = $"{source.PathPrefix}-{ArtifactFileNames.Sanitize(fileName)}";
             if (!sqlPlan.TryGetValue(sourceId, out var script))
             {
                 return UniqueName(used, $"{directory}/{name}");
@@ -775,7 +775,7 @@ public sealed class DeliveryPackageService(
     private static bool IsSqlFile(string name) => name.EndsWith(".sql", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsSqlArtifact(Artifact artifact) =>
-        artifact.Type == ArtifactType.SqlScript || IsSqlFile(GuessFileName(artifact));
+        artifact.Type == ArtifactType.SqlScript || IsSqlFile(ArtifactFileNames.Of(artifact.Title, artifact.ExternalPath));
 
     private static Dictionary<Guid, (ReleaseSqlStep Step, int Order)> BuildSqlPlan(
         ReleasePackageOptions? release, IReadOnlyList<Document> documents, IReadOnlyList<Artifact> artifacts,
@@ -943,49 +943,14 @@ public sealed class DeliveryPackageService(
 
     private static string BuildFileName(string milestoneName, DateTimeOffset now)
     {
-        var safe = Sanitize(milestoneName);
+        var safe = ArtifactFileNames.Sanitize(milestoneName);
         return $"{safe}-{now:yyyyMMdd-HHmm}.zip";
     }
 
     private static string Prefix(TaskItem task)
     {
         var key = string.IsNullOrWhiteSpace(task.Key) ? "任务" : task.Key;
-        return Sanitize(key);
-    }
-
-    /// <summary>产物在包里的文件名：标题 + 原来的扩展名（脚本类要保留 .sql 才好认）。</summary>
-    private static string GuessFileName(Artifact artifact)
-    {
-        var title = string.IsNullOrWhiteSpace(artifact.Title) ? "产物" : artifact.Title.Trim();
-
-        if (!string.IsNullOrWhiteSpace(artifact.ExternalPath))
-        {
-            var external = Path.GetFileName(artifact.ExternalPath);
-            if (!string.IsNullOrWhiteSpace(external))
-            {
-                var extension = Path.GetExtension(external);
-                if (!string.IsNullOrEmpty(extension) && !title.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
-                {
-                    return title + extension;
-                }
-            }
-        }
-
-        return title;
-    }
-
-    private static string Sanitize(string name)
-    {
-        var invalid = Path.GetInvalidFileNameChars();
-        var builder = new StringBuilder(name.Length);
-
-        foreach (var ch in name)
-        {
-            builder.Append(invalid.Contains(ch) || char.IsControl(ch) || "<>:\"/\\|?*".Contains(ch) ? '_' : ch);
-        }
-
-        var cleaned = builder.ToString().Trim().TrimEnd('.');
-        return cleaned.Length == 0 ? "未命名" : cleaned;
+        return ArtifactFileNames.Sanitize(key);
     }
 
     private static string UniqueName(HashSet<string> used, string name)

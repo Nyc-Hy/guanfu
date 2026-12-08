@@ -2,6 +2,7 @@ using Microsoft.Extensions.Options;
 using Guanfu.Application.Contracts;
 using Guanfu.Application.Services;
 using Guanfu.Domain;
+using Guanfu.Mcp;
 using TaskStatus = Guanfu.Domain.TaskStatus;
 using Guanfu.Infrastructure;
 
@@ -401,6 +402,52 @@ public static class GuanfuApi
         api.MapGet("/tasks/{taskId:guid}/artifacts/{artifactId:guid}/revisions", async (
             Guid taskId, Guid artifactId, IArtifactService artifacts, CancellationToken ct) =>
             Results.Ok(await artifacts.ListRevisionsAsync(taskId, artifactId, ct)));
+
+        // 产物的「下载」：发版时要把归档脚本导成文件交给 DBA —— 以前只能点开详情复制正文，
+        // 或者让 agent 分段拉全文自己拼文件。
+        //  - 正文在观复这边的（登记时给了 content / 本机路径）：正文落成文件，名字与交付包里是同一份口径；
+        //  - 只登记了外部路径的：原件不在观复里。单人形态下服务端和人同在一台机器，可以就地取，
+        //    但只认「本机直连 + 没建过成员」—— 远程 agent 能把任意路径登记成产物，
+        //    照着路径读文件就是一扇任意文件读取的门（与按本地路径收文件同一条规矩）。
+        // 收起来的（废弃的）照旧能下：收起来不是删。可见性跟着任务走（路由里带 taskId）。
+        api.MapGet("/tasks/{taskId:guid}/artifacts/{artifactId:guid}/download", async (
+            Guid taskId, Guid artifactId, IArtifactService artifacts, HttpContext http,
+            IServiceScopeFactory scopes, CancellationToken ct) =>
+        {
+            var artifact = await artifacts.GetAsync(taskId, artifactId, ct);
+            UiText.TryParseArtifactType(artifact.Type, out var type);
+            var fileName = ArtifactFileNames.ForDownload(artifact.Title, artifact.ExternalPath, type);
+
+            if (!string.IsNullOrWhiteSpace(artifact.Content))
+            {
+                // 与交付包里同一个写法：UTF-8、不带 BOM —— 字节与包里那一份、清单里的 SHA-256 对得上。
+                return Results.File(
+                    System.Text.Encoding.UTF8.GetBytes(artifact.Content), "text/plain; charset=utf-8", fileName);
+            }
+
+            // 按本地路径取文件是宿主的能力（Guanfu.Web 注册，别的宿主可能没有）：
+            // 用的时候再问容器要，没有就当取不到 —— 别让这一条读端点在只搭了应用服务的宿主里连路由都建不出来。
+            var localFiles = http.RequestServices.GetService<ILocalFileAccess>();
+            var external = artifact.ExternalPath;
+            if (!string.IsNullOrWhiteSpace(external) && localFiles is { IsLocalCaller: true }
+                && !await TeamMode.HasMembersAsync(scopes))
+            {
+                // 流交给 Results.Stream 去关：结果是在这个方法返回之后才执行的，在这儿关就晚了
+                var read = await localFiles.OpenAsync(external, ct);
+                if (read.Stream is null)
+                {
+                    return Results.NotFound(new { error = read.Error });
+                }
+
+                return Results.Stream(read.Stream, DownloadContentType(fileName), fileName);
+            }
+
+            return Results.NotFound(new
+            {
+                error = "这件产物只登记了外部路径，正文与原件都不在观复里，下载不了。" +
+                        "要能下载，登记时把文件内容交给观复（正文，或本机的文件路径）。"
+            });
+        });
 
         // 废弃 / 恢复产物：收起来不是删除（正文与版本历史都在），
         // 列表、搜索、上下文包、评审包、交付候选默认不再带它。正文可以不带（没有原因也算一次）。
@@ -1320,6 +1367,23 @@ public static class GuanfuApi
         string.IsNullOrWhiteSpace(text)
             ? []
             : text.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
+
+    /// <summary>
+    /// 按外部路径取原件时的 Content-Type。只认常见的几种，认不出的当二进制流 ——
+    /// 那是别人机器上的文件，别让浏览器猜着当成页面去渲染（html / svg 一律按二进制给）。
+    /// </summary>
+    private static string DownloadContentType(string fileName) =>
+        Path.GetExtension(fileName).ToLowerInvariant() switch
+        {
+            ".txt" or ".md" or ".sql" or ".json" or ".csv" or ".log" => "text/plain; charset=utf-8",
+            ".pdf" => "application/pdf",
+            ".png" => "image/png",
+            ".jpg" or ".jpeg" => "image/jpeg",
+            ".zip" => "application/zip",
+            ".xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ".docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            _ => "application/octet-stream"
+        };
 
     private static string? CredentialFingerprint(HttpContext http)
     {

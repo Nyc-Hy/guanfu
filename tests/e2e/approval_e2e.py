@@ -8,8 +8,10 @@ import json
 import os
 import re
 import select
+import shutil
 import socket
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -928,6 +930,35 @@ def main() -> int:
                 rest, "GET", f"/api/documents/{document['id']}/outline", iso_cookie
             )
             expect(status == 404, "成员直接按文档编号读别人的文档应返回 404")
+
+            private_artifact = mcp.call("guanfu_add_artifact", {
+                "taskId": other_task["id"], "title": "别人的脚本", "type": "SqlScript", "content": "SELECT 1;",
+            })
+            status, _ = rest_with_cookie(
+                rest, "GET",
+                f"/api/tasks/{other_task['id']}/artifacts/{private_artifact['id']}/download", iso_cookie,
+            )
+            expect(status == 404, "成员不该能按编号下载别人任务的产物")
+
+            # 团队形态下，只登记了外部路径的产物不按路径取原件：远程 agent 能把任意路径登记成产物，
+            # 照着路径读服务器上的文件就是一扇任意文件读取的门。哪怕请求是从本机发出来的。
+            probe_dir = tempfile.mkdtemp(prefix="wb-e2e-path-")
+            probe = os.path.join(probe_dir, "probe.txt")
+            with open(probe, "w", encoding="utf-8") as handle:
+                handle.write("server-local")
+            by_path = mcp.call("guanfu_add_artifact", {
+                "taskId": task_id, "title": "只留路径", "type": "Document", "externalPath": probe,
+            })
+            status, body = rest_status(
+                rest, "GET", f"/api/tasks/{task_id}/artifacts/{by_path['id']}/download"
+            )
+            try:
+                refused = json.loads(body).get("error", "")
+            except Exception:
+                refused = ""
+            shutil.rmtree(probe_dir, ignore_errors=True)
+            expect(status == 404 and "只登记了外部路径" in refused,
+                   "建过成员之后，按外部路径取原件这条路关上（哪怕请求来自本机）")
 
             print("\n-- D16 交付包遵守成员的任务可见性 --")
             iso_member_id = json.loads(iso_body)["id"]
