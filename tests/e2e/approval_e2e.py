@@ -8,8 +8,10 @@ import json
 import os
 import re
 import select
+import shutil
 import socket
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -174,6 +176,66 @@ def main() -> int:
         expect(status == 200, "人工可以撤销未执行的数据库写入审批")
         revoked = request_write(sql, approvalId=approval_id)
         expect(not revoked.get("ok") and revoked.get("approvalStatus") == "Rejected", "已撤销的审批不能执行")
+
+        # ── D9.1 写操作可以选库 ──────────────────────────────────────────
+        # 2026-12-08 外部实测：db_query 能选库，db_execute 却锁死在默认连接上 ——
+        # 双库的活（SIT / UAT）第二个库完全写不了，会话级授权也只对默认库生效。
+        print("\n-- D9.1 写操作可以选库，审批单绑的是所选的连接 --")
+        sit = rest_json(rest, "POST", f"/api/projects/{project_id}/db-connections", {
+            "name": "第二库", "server": server, "database": "sit",
+            "userId": "test-user", "password": "test-password", "isDefault": False,
+        })
+        rows = rest_json(rest, "GET", f"/api/projects/{project_id}/db-connections")
+        expect(next(r for r in rows if r["id"] == sit["id"])["isDefault"] is False,
+               "第二个库登记上了，而且不是默认")
+
+        by_name = request_write(sql, connectionName="第二库")
+        expect(bool(by_name.get("approvalId")) and by_name.get("approvalStatus") == "Pending",
+               "指明连接名也能发起写操作审批")
+        detail = mcp.call("guanfu_get_approval", {"approvalId": by_name["approvalId"]})
+        expect(sit["id"] in (detail.get("payload") or "")
+               and f"/sit 执行写操作" in (detail.get("summary") or ""),
+               "审批单绑的是所选的连接（摘要上写的是第二个库）")
+
+        status, _ = rest_status(rest, "POST", f"/api/approvals/{by_name['approvalId']}/decide",
+                                {"approve": True, "decidedBy": "e2e-human"})
+        expect(status == 200, "可以批准指定了连接的写操作")
+        wrong_target = request_write(sql, approvalId=by_name["approvalId"])
+        expect(not wrong_target.get("ok") and "不是审批时绑定的连接" in (wrong_target.get("error") or ""),
+               "不带连接续跑取的是默认库：与审批时绑的不是同一个，拒")
+        retained = mcp.call("guanfu_get_approval", {"approvalId": by_name["approvalId"]})
+        expect(retained.get("status") == "Approved", "换连接续跑不消费审批")
+        status, _ = rest_status(rest, "POST", f"/api/approvals/{by_name['approvalId']}/revoke",
+                                {"reason": "选库测试收尾"})
+        expect(status == 200, "撤销得了指定了连接的审批")
+
+        missing_target = request_write(sql, connectionName="没有这个库")
+        expect(not missing_target.get("ok") and "找不到连接" in (missing_target.get("error") or ""),
+               "选不到的连接明说，不落到默认库上")
+        name_as_caller = request_write(sql, callerId="第二库")
+        expect(not name_as_caller.get("ok") and "connectionName" in (name_as_caller.get("error") or ""),
+               "把连接名误填进 callerId：拒，不悄悄写到默认库")
+
+        # ── 换默认连接要人工在场 ────────────────────────────────────────
+        print("\n-- 换默认数据库连接：没凭证 401，有凭证才换得了 --")
+        switch_path = f"/api/projects/{project_id}/db-connections/{sit['id']}/default"
+        status, _ = rest_status(rest, "POST", switch_path, {}, with_token=False)
+        expect(status == 401, "换默认数据库连接没凭证是 401")
+        rows = rest_json(rest, "GET", f"/api/projects/{project_id}/db-connections")
+        expect(next(r for r in rows if r["id"] == sit["id"])["isDefault"] is False,
+               "没凭证时默认连接没被换掉")
+        status, _ = rest_status(rest, "POST", switch_path, {})
+        expect(status == 200, "有凭证可以把第二个库设为默认")
+        rows = rest_json(rest, "GET", f"/api/projects/{project_id}/db-connections")
+        expect([r["id"] for r in rows if r["isDefault"]] == [sit["id"]], "换完之后只有一个默认，就是它")
+        after = request_write(sql)
+        after_detail = mcp.call("guanfu_get_approval", {"approvalId": after["approvalId"]})
+        expect(sit["id"] in (after_detail.get("payload") or ""), "不指明连接的写跟着新的默认库走")
+        rest_json(rest, "POST", f"/api/approvals/{after['approvalId']}/revoke", {"reason": "选库测试收尾"})
+        # 换回去：后面的链路还按原来的默认连接走
+        rest_json(rest, "POST", f"/api/projects/{project_id}/db-connections/{connection['id']}/default")
+        rows = rest_json(rest, "GET", f"/api/projects/{project_id}/db-connections")
+        expect([r["id"] for r in rows if r["isDefault"]] == [connection["id"]], "默认连接换得回去")
 
         # ── D17 会话级写授权 ───────────────────────────────────────────
         # 人批一次的时候勾「授权本会话」，同一个 agent 会话里的同类写
@@ -868,6 +930,35 @@ def main() -> int:
                 rest, "GET", f"/api/documents/{document['id']}/outline", iso_cookie
             )
             expect(status == 404, "成员直接按文档编号读别人的文档应返回 404")
+
+            private_artifact = mcp.call("guanfu_add_artifact", {
+                "taskId": other_task["id"], "title": "别人的脚本", "type": "SqlScript", "content": "SELECT 1;",
+            })
+            status, _ = rest_with_cookie(
+                rest, "GET",
+                f"/api/tasks/{other_task['id']}/artifacts/{private_artifact['id']}/download", iso_cookie,
+            )
+            expect(status == 404, "成员不该能按编号下载别人任务的产物")
+
+            # 团队形态下，只登记了外部路径的产物不按路径取原件：远程 agent 能把任意路径登记成产物，
+            # 照着路径读服务器上的文件就是一扇任意文件读取的门。哪怕请求是从本机发出来的。
+            probe_dir = tempfile.mkdtemp(prefix="wb-e2e-path-")
+            probe = os.path.join(probe_dir, "probe.txt")
+            with open(probe, "w", encoding="utf-8") as handle:
+                handle.write("server-local")
+            by_path = mcp.call("guanfu_add_artifact", {
+                "taskId": task_id, "title": "只留路径", "type": "Document", "externalPath": probe,
+            })
+            status, body = rest_status(
+                rest, "GET", f"/api/tasks/{task_id}/artifacts/{by_path['id']}/download"
+            )
+            try:
+                refused = json.loads(body).get("error", "")
+            except Exception:
+                refused = ""
+            shutil.rmtree(probe_dir, ignore_errors=True)
+            expect(status == 404 and "只登记了外部路径" in refused,
+                   "建过成员之后，按外部路径取原件这条路关上（哪怕请求来自本机）")
 
             print("\n-- D16 交付包遵守成员的任务可见性 --")
             iso_member_id = json.loads(iso_body)["id"]

@@ -372,6 +372,57 @@ def main() -> int:
     with urllib.request.urlopen(f"{rest}/tasks/{local_task}?tab=deliver&artifact={artifact['id']}", timeout=10) as response:
         opened = html.unescape(response.read().decode())
     expect("复验😀报告正文" in opened, "打开文档页链接时直接展开对应产物正文")
+
+    def download(path: str) -> tuple[int, str, bytes]:
+        """取产物下载端点的状态码、Content-Disposition 与正文（界面上「下载」背后就是它）。"""
+        try:
+            with urllib.request.urlopen(f"{rest}{path}", timeout=10) as response:
+                return response.status, response.headers.get("Content-Disposition") or "", response.read()
+        except urllib.error.HTTPError as error:
+            return error.code, "", error.read()
+
+    # ── 产物的下载：发版时要把归档脚本导成文件交给 DBA ──────────────────
+    # 以前只能点开详情复制正文，或者让 agent 分段拉全文自己拼文件。
+    print("\n-- 产物能下载成文件：正文落盘，单人形态下按路径取原件 --")
+    original = os.path.join(local_dir, "原件.sql")
+    with open(original, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write("SELECT '原件';")
+    linked = rest_json(rest, "POST", f"/api/projects/{local_project}/tasks", {"title": "只留路径的产物"})["id"]
+    path_only = bare.call("guanfu_add_artifact", {
+        "taskId": linked, "title": "原件", "type": "SqlScript", "externalPath": original,
+    })
+    lost = bare.call("guanfu_add_artifact", {
+        "taskId": linked, "title": "丢了的原件", "type": "SqlScript",
+        "externalPath": os.path.join(local_dir, "不存在.sql"),
+    })
+
+    status, disposition, body = download(f"/api/tasks/{script_task}/artifacts/{first_script['id']}/download")
+    expect(status == 200 and body == "SELECT 1;".encode("utf-8"),
+           f"正文在观复这边的产物能下载，内容原样（HTTP {status}）")
+    expect("filename*=UTF-8''" in disposition and urllib.parse.quote("发布脚本.sql") in disposition,
+           f"下载的文件名 = 标题 + 按类型补的扩展名（{disposition}）")
+
+    status, disposition, body = download(f"/api/tasks/{local_task}/artifacts/{artifact['id']}/download")
+    expect(status == 200 and urllib.parse.quote("已更新的测试报告.md") in disposition
+           and body == revised_args["content"].encode("utf-8"),
+           "文档类产物下载成 .md，内容是当前这一版")
+
+    status, disposition, body = download(f"/api/tasks/{linked}/artifacts/{path_only['id']}/download")
+    expect(status == 200 and urllib.parse.quote("原件.sql") in disposition
+           and body == "SELECT '原件';".encode("utf-8"),
+           f"只登记了外部路径的：单人形态下按路径取到原件（HTTP {status}）")
+
+    status, _, body = download(f"/api/tasks/{linked}/artifacts/{lost['id']}/download")
+    try:
+        lost_reason = json.loads(body.decode("utf-8")).get("error", "")
+    except Exception:
+        lost_reason = ""
+    expect(status == 404 and "不存在" in lost_reason,
+           f"原件已经不在了：说清原因，不给人一个坏文件（HTTP {status}）")
+
+    status, _, body = download(f"/api/tasks/{script_task}/artifacts/11111111-1111-4111-8111-111111111111/download")
+    expect(status == 404, "下载不存在的产物是 404")
+
     shutil.rmtree(local_dir, ignore_errors=True)
 
     def move_to_review(task_id: str):
@@ -1151,6 +1202,10 @@ def main() -> int:
     expect(fetched.get("artifact", {}).get("isDeprecated") is True
            and "第一版" in fetched.get("artifact", {}).get("content", ""),
            "不是删除：按 id 照读得到正文，带着已废弃的标记")
+    gone_status, gone_name, gone_body = download(f"/api/tasks/{deprecate_id}/artifacts/{wrong['id']}/download")
+    expect(gone_status == 200 and urllib.parse.quote("传错版本的计划.md") in gone_name
+           and gone_body == "# 第一版".encode("utf-8"),
+           "收起来的产物照样能下载（收起来不是删）")
 
     # 废弃了就是「这条不算了」：同标题重传新建一条，不能悄悄改到收起来的那条上
     again = mcp.call("guanfu_add_artifact", {

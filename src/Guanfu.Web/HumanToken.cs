@@ -296,6 +296,17 @@ public static class HumanTokenPolicy
             return IsPost(method);
         }
 
+        // POST /api/projects/{id}/db-connections/{connectionId}/default —— 换默认数据库连接。
+        // agent 不指定连接时读写都走默认库：换默认库就是换「agent 默认往哪个库写」，
+        // 与新建连接同权。
+        if (segments.Length == 6
+            && segments[1].Equals("projects", StringComparison.OrdinalIgnoreCase)
+            && segments[3].Equals("db-connections", StringComparison.OrdinalIgnoreCase)
+            && segments[5].Equals("default", StringComparison.OrdinalIgnoreCase))
+        {
+            return IsPost(method);
+        }
+
         // /api/tasks/{id}/launch-agent —— 执行外部命令
         if (segments.Length == 4
             && segments[1].Equals("tasks", StringComparison.OrdinalIgnoreCase)

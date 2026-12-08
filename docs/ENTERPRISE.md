@@ -46,10 +46,19 @@
 `db_execute` 通过 `ApprovalGate` 请求并消费审批。链路 D 验证未经批准、被撤销或改换目标的请求无法到达数据库；
 `GateHardeningTests` 使用测试执行器验证批准后的实际调用次数、结果摘要和取消时的审批收尾。
 
+**写操作能选库**（2026-12-08）：`db_execute` 与 `db_query` 认同一套 `connectionId` / `connectionName`，省略则用默认连接；
+审批单、表级规则、会话级授权都绑在所选的连接上 —— 在 UAT 上批出的会话授权不跨到 SIT。
+默认连接在连接管理页换（「设为默认」），与新建连接同权，REST 要人工凭证，MCP 没有这个工具。
+**落地**：`DatabaseMcpTools.ResolveConnectionAsync`、`DbConnectionService.SetDefaultAsync`（AGENTS.md 规矩 4、17、80）
+**自动化证据**：端到端 **D9.1**（审批单绑所选连接、换连接续跑不消费审批、选不到的连接明说、连接名误填进 callerId 被拒）、
+链路 D 的「换默认连接」（没凭证 401、有凭证换得了、不指明连接的写跟着新默认走）；单测 `DbConnectionSelectionTests`（12）
+
 ### B. 审批绑定执行对象
 
 审批绑定工具、指纹和项目。数据库写入指纹包括连接 ID、目标服务器、数据库和 SQL。
 `ApprovalGateTests` 验证换 SQL、换项目、旧工具审批、重复消费和并发消费。
+续跑时连接对不上（选了别的连接、默认连接被换掉）在**消费审批之前**就拒，审批还在；
+等人批的这段时间里默认连接被换，执行前再拦一次（`DbConnectionSelectionTests`）。
 
 ### D. 数据保护：只读通道不许写
 
@@ -263,6 +272,14 @@ Secret）、跨库（`OtherDb.dbo.T`）、`INSERT … EXEC` 一律判「认不�
 **落地**：`ArtifactService.SetDeprecatedAsync`、`DocumentService.SetDeprecatedAsync`（AGENTS.md 规矩 82）
 **自动化证据**：端到端 **A**（登记 → 废弃 → 默认读法都不带 → 恢复；REST 正文可不带）；单测 `DeprecationTests`（13）
 
+产物能**下载成文件**（2026-12-08）：产物详情里的「下载」把正文落成文件，文件名与交付包是同一份口径
+（标题 + 扩展名，没有扩展名的按类型补：SQL 脚本 `.sql`、文档类 `.md`）。只登记了外部路径的产物，
+原件不在观复里 —— 只在**单人形态**下按路径取（本机直连且没建过成员）：远程 agent 能把任意路径登记成产物，
+照着路径读服务器上的文件就是一扇任意文件读取的门，所以建过成员之后这条路关上。
+**落地**：`GET /tasks/{taskId}/artifacts/{artifactId}/download`、`ArtifactFileNames`（AGENTS.md 规矩 83）
+**自动化证据**：端到端 **A**（正文下载逐字节一致、文件名、按路径取原件、原件不在了说清原因、收起来的照样能下）；
+链路 **D**（别人的任务下不了；建过成员之后不按外部路径取）；单测 `ArtifactFileNamesTests`（16）
+
 ### 3. 数据库调用怎么查
 
 | 问题 | 查法 |
@@ -349,6 +366,10 @@ Secret）、跨库（`OtherDb.dbo.T`）、`INSERT … EXEC` 一律判「认不�
    `/api` 有每分钟 300 次（按 IP）的限流，够挡「脚本无限打审批裁决接口」这种噪声；
    MCP 端点刻意不限（agent 高频调用是正常用法，只有「每任务工具调用上限」这个节流阀）。
    企业内网部署要自己给 `/mcp` 加反向代理限流。
+10. **批处理脚本（`deploy\start.cmd` / `stop.cmd`）这一轮的改动没有在 Windows 上实跑。**
+   2026-12-08 按外部实测的同类问题把两个脚本改稳了（切代码页提到最前、注释里去掉会被 cmd 当成重定向的字符），
+   依据的是 cmd 的解析规则，不是实测：CI 的 Windows 那条走的是 Git Bash，不跑批处理；
+   仓库里只有 `BatchScriptConventionTests` 守写法。要在中文 Windows 上双击确认一次才算数。
 
 ---
 

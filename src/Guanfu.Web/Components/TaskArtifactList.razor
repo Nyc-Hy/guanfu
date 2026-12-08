@@ -1,4 +1,5 @@
 @inject IServiceScopeFactory ScopeFactory
+@inject IJSRuntime JS
 
 <section class="wb-panel">
     <div class="wb-card-head">
@@ -144,6 +145,20 @@
     private string EditTitle { get; set; } = "";
     private string EditContent { get; set; } = "";
     private string EditNote { get; set; } = "";
+    private bool Downloading { get; set; }
+
+    /// <summary>
+    /// 单人形态（没建过成员）：服务端和人同在一台机器，只登记了外部路径的产物可以按路径取原件。
+    /// 问不出来就按「不是」处理 —— 下载不了只是少个方便，不该因为这一步把页面带崩。
+    /// </summary>
+    private bool SoloMode { get; set; }
+
+    /// <summary>只登记了外部路径的产物，原件能不能按路径取（见 <see cref="SoloMode"/>）。</summary>
+    private bool CanDownloadOriginal => SoloMode && Selected is not null
+        && !string.IsNullOrWhiteSpace(Selected.ExternalPath);
+
+    private bool CanDownload => Selected is not null
+        && (!string.IsNullOrWhiteSpace(Selected.Content) || CanDownloadOriginal);
 
     private Guid? _lastFocus;
 
@@ -231,6 +246,18 @@
             }
             else
             {
+                @* 下载：发版时要把归档脚本导成文件交给 DBA —— 以前只能在这儿选中复制，
+                   或者让 agent 分段拉全文自己拼文件。
+                   正文在观复这边的都能下。只登记了外部路径的，原件不在观复里：
+                   单人形态下服务端和人同在一台机器，才按路径就地取（服务端同样只认这一种情况）。 *@
+                @if (CanDownload)
+                {
+                    <div class="wb-form-row wb-mb-3">
+                        <button type="button" class="wb-btn wb-btn-sm" disabled="@(Downloading || Saving)" @onclick="DownloadAsync">
+                            @(Downloading ? "下载中…" : (string.IsNullOrWhiteSpace(Selected.Content) ? "下载原件" : "下载"))
+                        </button>
+                    </div>
+                }
                 @if (!string.IsNullOrWhiteSpace(Selected.ExternalPath))
                 {
                     <p>路径 <code>@Selected.ExternalPath</code></p>
@@ -241,7 +268,13 @@
                 }
                 @if (string.IsNullOrWhiteSpace(Selected.Content))
                 {
-                    <p class="wb-muted">此产物没有登记正文。</p>
+                    <p class="wb-muted">
+                        此产物没有登记正文。
+                        @if (!CanDownloadOriginal)
+                        {
+                            <span>它只登记了外部路径，原件不在观复里，下载不了。</span>
+                        }
+                    </p>
                 }
                 else if (MarkdownRenderer.LooksLikeMarkdown(Selected.Content))
                 {
@@ -254,6 +287,53 @@
             }
         </section>
     };
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            SoloMode = !await TeamMode.HasMembersAsync(ScopeFactory);
+        }
+        catch (Exception)
+        {
+            SoloMode = false;
+        }
+    }
+
+    /// <summary>
+    /// 下载当前这一条：正文落成文件（名字与交付包里同一份口径），或按外部路径取原件。
+    /// 先取回来看成没成，成了再交给浏览器存 —— 直接跳过去的话，原件不在了人看到的是一页报错，
+    /// 观复的页面也跟着没了。文件名以服务端给的为准，页面上这个只是解不出来时的备用。
+    /// </summary>
+    private async Task DownloadAsync()
+    {
+        if (!CanDownload || Downloading)
+        {
+            return;
+        }
+
+        Downloading = true;
+        try
+        {
+            var type = Enum.TryParse<ArtifactType>(Selected!.Type, out var parsed) ? parsed : ArtifactType.Other;
+            var fallback = ArtifactFileNames.ForDownload(Selected.Title, Selected.ExternalPath, type);
+            var error = await JS.InvokeAsync<string?>(
+                "guanfuDownload", $"/api/tasks/{TaskId}/artifacts/{Selected.Id}/download", fallback);
+
+            if (!string.IsNullOrWhiteSpace(error))
+            {
+                Error = PageError.Simple(error);
+            }
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, "下载产物");
+        }
+        finally
+        {
+            Downloading = false;
+        }
+    }
 
     protected override async Task OnParametersSetAsync()
     {

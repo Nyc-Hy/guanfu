@@ -21,6 +21,16 @@ public interface IDbConnectionService
 
     Task<DbConnectionConfig?> GetAsync(Guid projectId, Guid? connectionId = null, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// 把一个连接设成项目的默认连接 —— agent 不指定连接时，读写都走它。
+    /// 一个项目同一时刻只有一个默认：原来那个自动让位。
+    /// 连接得是这个项目自己的：别拿别的项目的连接来当默认。
+    /// </summary>
+    Task<DbConnectionConfig> SetDefaultAsync(
+        Guid projectId,
+        Guid connectionId,
+        CancellationToken cancellationToken = default);
+
     /// <summary>登记一个数据库连接。密码会被加密存储，不回显。</summary>
     Task<DbConnectionConfig> CreateAsync(
         Guid projectId,
@@ -194,6 +204,40 @@ public sealed class DbConnectionService(
             : query.Where(c => c.IsDefault);
 
         return await query.FirstOrDefaultAsync(cancellationToken);
+    }
+
+    public async Task<DbConnectionConfig> SetDefaultAsync(
+        Guid projectId,
+        Guid connectionId,
+        CancellationToken cancellationToken = default)
+    {
+        var config = await db.DbConnections
+            .AsNoTracking()
+            .FirstOrDefaultAsync(c => c.Id == connectionId && c.ProjectId == projectId, cancellationToken)
+            ?? throw new NotFoundException("数据库连接", connectionId);
+
+        // 已经是默认就什么都不动。
+        if (config.IsDefault)
+        {
+            return config;
+        }
+
+        // 让位与上位放在同一个写事务里：不会出现「两个都是默认」或「一个都不是」的中间态。
+        // 按集合更新而不靠变更跟踪：同一个 context 里已经跟踪着的旧值影响不到它。
+        await using var transaction = await db.BeginWriteTransactionAsync(cancellationToken);
+
+        await db.DbConnections
+            .Where(c => c.ProjectId == projectId && c.IsDefault)
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.IsDefault, false), cancellationToken);
+
+        await db.DbConnections
+            .Where(c => c.Id == connectionId)
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.IsDefault, true), cancellationToken);
+
+        await transaction.CommitAsync(cancellationToken);
+
+        config.IsDefault = true;
+        return config;
     }
 
     public async Task<bool> RequiresApprovalAsync(

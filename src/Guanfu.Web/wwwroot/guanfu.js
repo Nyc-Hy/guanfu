@@ -116,3 +116,49 @@ window.guanfuRecap = {
         }
     }
 };
+
+// 下载一个文件（产物、原件）。
+//
+// 不直接把页面带去那个地址：原件不在了、没权限的时候，服务端给的是 4xx —— 跳过去人看到的就是
+// 一页报错，观复的页面也跟着没了。所以先取回来看成没成，成了再交给浏览器存。
+// 成功返回 null；失败返回原因（页面拿去飘提示）。
+window.guanfuDownload = async function (url, fallbackName) {
+    let response;
+    try {
+        response = await fetch(url, { credentials: 'same-origin' });
+    } catch {
+        return '下载没成功：连不上观复。';
+    }
+
+    if (!response.ok) {
+        let message = '';
+        try {
+            message = (await response.json()).error || '';
+        } catch {
+            // 正文不是 JSON：只有状态码可说
+        }
+        return message || '下载没成功（' + response.status + '）。';
+    }
+
+    const blob = await response.blob();
+
+    // 文件名以服务端给的为准（中文、空格都在 filename* 里）；解不出来才用页面上那个。
+    const disposition = response.headers.get('Content-Disposition') || '';
+    const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+    const plain = /filename="?([^";]+)"?/i.exec(disposition);
+    let name = fallbackName;
+    try {
+        name = encoded ? decodeURIComponent(encoded[1]) : (plain ? plain[1] : fallbackName);
+    } catch {
+        name = fallbackName;
+    }
+
+    const anchor = document.createElement('a');
+    anchor.href = URL.createObjectURL(blob);
+    anchor.download = name;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(function () { URL.revokeObjectURL(anchor.href); }, 10000);
+    return null;
+};
