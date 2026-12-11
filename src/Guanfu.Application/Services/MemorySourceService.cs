@@ -1162,8 +1162,8 @@ public sealed class MemorySourceService(
     /// <summary>字面上的包含关系（不碰文件系统）：归属证据可能是早就不在的旧路径，解析软链会失败。</summary>
     private static bool LiterallyInside(string root, string candidate)
     {
-        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        return string.Equals(root, candidate, comparison)
-               || candidate.StartsWith(root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar, comparison);
+        return PathBoundary.IsInside(
+            root.Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar),
+            candidate.Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar));
     }
 }

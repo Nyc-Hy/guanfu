@@ -347,6 +347,19 @@ public class MemorySourceAdaptersTests
     }
 
     [Theory]
+    [InlineData("/tmp/wb-e2e-repo-abc")]
+    [InlineData("/repo")]
+    [InlineData("/work tree/仓库")]
+    [InlineData(@"C:\work tree\仓库")]
+    public void Codex显式项目标题保留完整仓库路径(string repo)
+    {
+        var summary = new MemorySourceText("memory_summary.md",
+            $"## What's in Memory\n\n### {repo} — 甲\n\n#### 2026-12-07\n\n- 发布前先验收。", null);
+        var fragment = Assert.Single(CodexMemoryParser.Parse([summary], []));
+        Assert.Equal(repo, Assert.Single(fragment.EvidencePaths));
+    }
+
+    [Theory]
     [InlineData("调 /api/audit 要带凭证")]
     [InlineData("见 https://example.com/repo/alpha 的说明")]
     [InlineData("看 docs/api.md")]

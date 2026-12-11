@@ -12,6 +12,8 @@ namespace Guanfu.Tests;
 /// </summary>
 public sealed class MemoryMcpToolsTests
 {
+    private static readonly string SourceRoot = Path.Combine(Path.GetTempPath(), "wb-memory-mcp-source");
+
     [Fact]
     public async Task 同步来源_只能本机发起_只认人确认过的来源_结果只带计数()
     {
@@ -21,8 +23,8 @@ public sealed class MemoryMcpToolsTests
         files.Texts["note.md"] = "验收前先备份。\n";
         var sources = new MemorySourceService(host.Db, host.Clock, files, new MemorySourceAuthorization("token"));
         var project = await host.Projects.CreateAsync("观复");
-        var preview = await sources.PreviewAsync(project.Id, MemorySourceTool.Claude, "/mem", MemorySourceScope.None);
-        var source = (await sources.ImportAsync(project.Id, MemorySourceTool.Claude, "/mem", MemorySourceScope.None, preview.Fingerprint,
+        var preview = await sources.PreviewAsync(project.Id, MemorySourceTool.Claude, SourceRoot, MemorySourceScope.None);
+        var source = (await sources.ImportAsync(project.Id, MemorySourceTool.Claude, SourceRoot, MemorySourceScope.None, preview.Fingerprint,
             [preview.Fragments[0].Key], "lanxin")).Source;
         var tools = new MemoryMcpTools(new MemoryService(host.Db, host.Clock), sources: sources, localFiles: new LocalCall(true));
 
@@ -107,8 +109,8 @@ public sealed class MemoryMcpToolsTests
         files.Texts["note.md"] = "验收前先备份。\n";
         var sources = new MemorySourceService(host.Db, host.Clock, files, new MemorySourceAuthorization("token"));
         var project = await host.Projects.CreateAsync("观复");
-        var preview = await sources.PreviewAsync(project.Id, MemorySourceTool.Claude, "/mem", MemorySourceScope.None);
-        await sources.ImportAsync(project.Id, MemorySourceTool.Claude, "/mem", MemorySourceScope.None, preview.Fingerprint,
+        var preview = await sources.PreviewAsync(project.Id, MemorySourceTool.Claude, SourceRoot, MemorySourceScope.None);
+        await sources.ImportAsync(project.Id, MemorySourceTool.Claude, SourceRoot, MemorySourceScope.None, preview.Fingerprint,
             [preview.Fragments[0].Key], "lanxin");
         var entry = await host.Db.MemoryEntries.AsNoTracking().SingleAsync(item => item.ProjectId == project.Id);
         var memory = new MemoryService(host.Db, host.Clock);
@@ -123,7 +125,7 @@ public sealed class MemoryMcpToolsTests
         Assert.Equal("note.md", source.File);
         Assert.False(string.IsNullOrWhiteSpace(result.Page.SourceExcerpt));
         // 来源根目录（本机绝对路径）不随工具出去
-        Assert.DoesNotContain("/mem", JsonSerializer.Serialize(result.Page));
+        Assert.DoesNotContain(Path.GetFileName(SourceRoot), JsonSerializer.Serialize(result.Page));
 
         // Codex 的节标题可能包含工作目录。迁移后的逻辑出处保留文件和节名，目录不会跟着带走。
         await host.Db.MemorySourceLinks.Where(link => link.EntryId == entry.Id)

@@ -531,6 +531,18 @@ public static class MemorySourceReader
     /// <summary>标题里像本机目录的（`/Users/… — Guanfu`）：摘要按项目分节时，节标题就是归属证据。</summary>
     internal static string? PathInHeading(string title)
     {
+        // “目录 — 项目名”明确标出了目录边界，可以包含空格，也可以是 /repo 这样的浅目录。
+        var separator = title.IndexOf(" — ", StringComparison.Ordinal);
+        if (separator > 0)
+        {
+            var path = title[..separator].Trim();
+            if ((path.StartsWith('/') && !path.StartsWith("//", StringComparison.Ordinal))
+                || LooksLikeDirectory(path))
+            {
+                return path;
+            }
+        }
+
         var head = title.Split(' ')[0];
         return LooksLikeDirectory(head) ? head : null;
     }

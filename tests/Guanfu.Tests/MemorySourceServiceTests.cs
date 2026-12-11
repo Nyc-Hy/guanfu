@@ -17,9 +17,12 @@ namespace Guanfu.Tests;
 /// </summary>
 public class MemorySourceServiceTests
 {
-    private const string Alpha = "/Users/dev/repo/alpha";
-    private const string Beta = "/Users/dev/repo/beta";
-    private const string Store = "/codex/memories";
+    // 只交给内存文件适配器，使用当前平台的盘符与分隔符。
+    private static readonly string FixtureRoot = Path.Combine(Path.GetPathRoot(AppContext.BaseDirectory)!, "guanfu-memory-tests");
+    private static readonly string Alpha = Path.Combine(FixtureRoot, "repos", "alpha");
+    private static readonly string Beta = Path.Combine(FixtureRoot, "repos", "beta");
+    private static readonly string Store = Path.Combine(FixtureRoot, "codex", "memories");
+    private static readonly string ClaudeRoot = Path.Combine(FixtureRoot, "claude", "memory");
 
     private static MemorySourceService Service(GuanfuTestHost host, FakeFiles files, string token = "local-token", ICurrentMemberScope? member = null) =>
         new(host.Db, host.Clock, files, new MemorySourceAuthorization(token), member);
@@ -109,10 +112,11 @@ public class MemorySourceServiceTests
         using var host = new GuanfuTestHost();
         var (alpha, _) = await BindProjectsAsync(host);
         var files = new FakeFiles();
+        var alias = Path.Combine(FixtureRoot, "link-to-alpha", "work");
         files.Files["memory_summary.md"] =
-            $"## What's in Memory\n\n### /tmp/link-to-alpha/work — 甲\n\n- 在软链那条路上得出的做法。\n";
+            $"## What's in Memory\n\n### {alias} — 甲\n\n- 在软链那条路上得出的做法。\n";
         // 绑定键是解析之后的；agent 记下的目录是人进去时走的那条软链
-        files.Aliases["/tmp/link-to-alpha/work"] = $"{Alpha}/work";
+        files.Aliases[alias] = Path.Combine(Alpha, "work");
         var service = Service(host, files);
 
         var preview = await service.PreviewAsync(alpha.Id, MemorySourceTool.Codex, Store, MemorySourceScope.None);
@@ -239,7 +243,7 @@ public class MemorySourceServiceTests
         var source = await ImportTickedAsync(service, alpha.Id);
 
         // 桌面端迁移期双写：新目录里同一段话（同样的写法）又出现一遍
-        const string v2 = "/codex/memories_v2";
+        var v2 = Path.Combine(FixtureRoot, "codex", "memories_v2");
         files.Files["summary.md"] = "Alpha 的登录改版：token 续期。\n";
 
         var preview = await service.PreviewAsync(alpha.Id, MemorySourceTool.Codex, v2, MemorySourceScope.OtherNotes);
@@ -316,7 +320,7 @@ public class MemorySourceServiceTests
         Assert.Equal("Ready", (await service.SyncAsync(source.Id)).Source.State);
 
         // 根目录被软链重新指向（解析出来的真实路径变了）：要重新确认，不读文件
-        files.Redirect = "/elsewhere/memories";
+        files.Redirect = Path.Combine(FixtureRoot, "elsewhere", "memories");
         files.Reads = 0;
         var moved = await service.SyncAsync(source.Id);
         Assert.Equal("NeedsReauth", moved.Source.State);
@@ -386,7 +390,7 @@ public class MemorySourceServiceTests
         Assert.Equal((0, 0, 4), (synced.Sync!.Added, synced.Sync.Changed, synced.Sync.Unchanged));
 
         // 目录换了位置（软链重新指向）：确认之后出处跟着搬过去，同步还认得收过的那几段，不当成新的
-        files.Redirect = "/elsewhere/memories";
+        files.Redirect = Path.Combine(FixtureRoot, "elsewhere", "memories");
         Assert.Equal("NeedsReauth", (await otherMachine.SyncAsync(source.Id)).Source.State);
         var moved = await otherMachine.PreviewAsync(alpha.Id, MemorySourceTool.Codex, Store, MemorySourceScope.None);
         Assert.Equal("Ready", (await otherMachine.ReconfirmAsync(source.Id, Store, moved.Fingerprint, "lanxin")).State);
@@ -480,12 +484,12 @@ public class MemorySourceServiceTests
         files.Files["prefs.md"] = "---\nname: prefs\ntype: user\n---\n喜欢深色主题。\n";
         var service = Service(host, files);
 
-        var preview = await service.PreviewAsync(alpha.Id, MemorySourceTool.Claude, "/claude/memory", MemorySourceScope.None);
+        var preview = await service.PreviewAsync(alpha.Id, MemorySourceTool.Claude, ClaudeRoot, MemorySourceScope.None);
         Assert.Equal("Index, Topics", preview.Scope);
         Assert.Equal(3, preview.Total);
         Assert.Equal(2, preview.Ticked);
         Assert.False(Assert.Single(preview.Fragments, fragment => fragment.File == "prefs.md").Ticked);
-        var source = await ImportTickedAsync(service, alpha.Id, MemorySourceTool.Claude, "/claude/memory");
+        var source = await ImportTickedAsync(service, alpha.Id, MemorySourceTool.Claude, ClaudeRoot);
 
         var entries = await host.Db.MemoryEntries.AsNoTracking().ToListAsync();
         Assert.Equal(2, entries.Count);
@@ -514,10 +518,10 @@ public class MemorySourceServiceTests
         var files = ClaudeStore();
         var service = Service(host, files);
 
-        var preview = await service.PreviewAsync(alpha.Id, MemorySourceTool.Claude, "/claude/memory", MemorySourceScope.None);
+        var preview = await service.PreviewAsync(alpha.Id, MemorySourceTool.Claude, ClaudeRoot, MemorySourceScope.None);
         Assert.Equal(3, preview.Ticked);
         var commit = preview.Fragments.Single(fragment => fragment.File == "commit.md");
-        var result = await service.ImportAsync(alpha.Id, MemorySourceTool.Claude, "/claude/memory", MemorySourceScope.None,
+        var result = await service.ImportAsync(alpha.Id, MemorySourceTool.Claude, ClaudeRoot, MemorySourceScope.None,
             preview.Fingerprint, [commit.Key], "lanxin");
 
         Assert.Equal(1, result.Sync!.Added);
@@ -546,11 +550,11 @@ public class MemorySourceServiceTests
         Assert.Equal(1, await host.Db.MemoryEntries.CountAsync());
 
         // 预览里看得出是人排除的，默认不勾；人重新勾上才收进来
-        var again = await service.PreviewAsync(alpha.Id, MemorySourceTool.Claude, "/claude/memory", MemorySourceScope.None);
+        var again = await service.PreviewAsync(alpha.Id, MemorySourceTool.Claude, ClaudeRoot, MemorySourceScope.None);
         var deploy = again.Fragments.Single(fragment => fragment.File == "deploy.md");
         Assert.False(deploy.Ticked);
         Assert.Contains("收录时你没有选它", deploy.Note);
-        await service.ImportAsync(alpha.Id, MemorySourceTool.Claude, "/claude/memory", MemorySourceScope.None,
+        await service.ImportAsync(alpha.Id, MemorySourceTool.Claude, ClaudeRoot, MemorySourceScope.None,
             again.Fingerprint, [deploy.Key], "lanxin");
         var entries = await host.Db.MemoryEntries.AsNoTracking().ToListAsync();
         Assert.Equal(2, entries.Count);
@@ -568,8 +572,8 @@ public class MemorySourceServiceTests
         var (alpha, _) = await BindProjectsAsync(host);
         var files = ClaudeStore();
         var service = Service(host, files);
-        var first = await service.PreviewAsync(alpha.Id, MemorySourceTool.Claude, "/claude/memory", MemorySourceScope.None);
-        var source = (await service.ImportAsync(alpha.Id, MemorySourceTool.Claude, "/claude/memory", MemorySourceScope.None,
+        var first = await service.PreviewAsync(alpha.Id, MemorySourceTool.Claude, ClaudeRoot, MemorySourceScope.None);
+        var source = (await service.ImportAsync(alpha.Id, MemorySourceTool.Claude, ClaudeRoot, MemorySourceScope.None,
             first.Fingerprint, [first.Fragments.Single(fragment => fragment.File == "commit.md").Key], "lanxin")).Source;
 
         // 移除来源只撤授权：收录过的条目留着，人排除过的那两段也还记得
@@ -584,8 +588,8 @@ public class MemorySourceServiceTests
 
         // 重新加回来：新出现的段照常默认勾上，人排除过的还是不勾、并说明；同步也还是不收它们
         files.Files["review.md"] = "评审前先自测一遍。\n";
-        var back = await ImportTickedAsync(service, alpha.Id, MemorySourceTool.Claude, "/claude/memory");
-        var repick = await service.PreviewAsync(alpha.Id, MemorySourceTool.Claude, "/claude/memory", MemorySourceScope.None);
+        var back = await ImportTickedAsync(service, alpha.Id, MemorySourceTool.Claude, ClaudeRoot);
+        var repick = await service.PreviewAsync(alpha.Id, MemorySourceTool.Claude, ClaudeRoot, MemorySourceScope.None);
         var note = repick.Fragments.Single(fragment => fragment.File == "MEMORY.md");
         Assert.False(note.Ticked);
         Assert.Contains("收录时你没有选它", note.Note);
@@ -602,7 +606,7 @@ public class MemorySourceServiceTests
         var (alpha, beta) = await BindProjectsAsync(host);
         var files = ClaudeStore();
         var service = Service(host, files);
-        var alphaSource = await ImportTickedAsync(service, alpha.Id, MemorySourceTool.Claude, "/claude/memory");
+        var alphaSource = await ImportTickedAsync(service, alpha.Id, MemorySourceTool.Claude, ClaudeRoot);
 
         // 只有一个项目在用这个目录：新出现的段照常随同步进来
         files.Files["review.md"] = "评审前先自测一遍。\n";
@@ -610,9 +614,9 @@ public class MemorySourceServiceTests
 
         // 另一个项目也登记了这个目录（前后端同仓各绑一个项目就是这样）
         files.Files["api.md"] = "接口变更先改契约，再改实现。\n";
-        var betaPreview = await service.PreviewAsync(beta.Id, MemorySourceTool.Claude, "/claude/memory", MemorySourceScope.None);
+        var betaPreview = await service.PreviewAsync(beta.Id, MemorySourceTool.Claude, ClaudeRoot, MemorySourceScope.None);
         Assert.All(betaPreview.Fragments, fragment => Assert.False(fragment.Ticked));
-        var betaSource = (await service.ImportAsync(beta.Id, MemorySourceTool.Claude, "/claude/memory", MemorySourceScope.None,
+        var betaSource = (await service.ImportAsync(beta.Id, MemorySourceTool.Claude, ClaudeRoot, MemorySourceScope.None,
             betaPreview.Fingerprint, [betaPreview.Fragments.Single(fragment => fragment.File == "api.md").Key], "lanxin")).Source;
         Assert.Equal(1, await host.Db.MemoryEntries.CountAsync(entry => entry.ProjectId == beta.Id));
 
@@ -630,10 +634,10 @@ public class MemorySourceServiceTests
         Assert.Equal(1, (await service.SyncAsync(alphaSource.Id, "lanxin")).Sync!.Changed);
 
         // 新的那段留给人在预览里选
-        var pick = await service.PreviewAsync(beta.Id, MemorySourceTool.Claude, "/claude/memory", MemorySourceScope.None);
+        var pick = await service.PreviewAsync(beta.Id, MemorySourceTool.Claude, ClaudeRoot, MemorySourceScope.None);
         var release = pick.Fragments.Single(fragment => fragment.File == "release.md");
         Assert.False(release.Ticked);
-        var chosen = await service.ImportAsync(beta.Id, MemorySourceTool.Claude, "/claude/memory", MemorySourceScope.None,
+        var chosen = await service.ImportAsync(beta.Id, MemorySourceTool.Claude, ClaudeRoot, MemorySourceScope.None,
             pick.Fingerprint, [release.Key], "lanxin");
         Assert.Equal(1, chosen.Sync!.Added);
         Assert.Equal(beta.Id, (await host.Db.MemoryEntries.SingleAsync(entry => entry.Title == "release")).ProjectId);
@@ -646,7 +650,7 @@ public class MemorySourceServiceTests
         var (alpha, _) = await BindProjectsAsync(host);
         var files = ClaudeStore();
         var preview = await Service(host, files).PreviewAsync(
-            alpha.Id, MemorySourceTool.Claude, "/claude/memory", MemorySourceScope.None);
+            alpha.Id, MemorySourceTool.Claude, ClaudeRoot, MemorySourceScope.None);
         var commit = preview.Fragments.Single(fragment => fragment.File == "commit.md").Key;
         var deploy = preview.Fragments.Single(fragment => fragment.File == "deploy.md").Key;
 
@@ -656,7 +660,7 @@ public class MemorySourceServiceTests
         var hooked = new MemorySourceService(
             scope.ServiceProvider.GetRequiredService<IAppDbContext>().FailSave(2, new IOException("模拟：写盘出错")),
             host.Clock, files, new MemorySourceAuthorization("local-token"));
-        var result = await hooked.ImportAsync(alpha.Id, MemorySourceTool.Claude, "/claude/memory", MemorySourceScope.None,
+        var result = await hooked.ImportAsync(alpha.Id, MemorySourceTool.Claude, ClaudeRoot, MemorySourceScope.None,
             preview.Fingerprint, [commit, deploy], "lanxin");
 
         // 没存成的那段只算失败，不重复算进新增
@@ -686,7 +690,7 @@ public class MemorySourceServiceTests
         var (alpha, _) = await BindProjectsAsync(host);
         var files = ClaudeStore();
         var service = Service(host, files);
-        var source = await ImportTickedAsync(service, alpha.Id, MemorySourceTool.Claude, "/claude/memory");
+        var source = await ImportTickedAsync(service, alpha.Id, MemorySourceTool.Claude, ClaudeRoot);
 
         // 目录里新出现一段。片段跟着文件走（主题文件按加入的先后，只写在索引里的排最后）：
         // 第 1～3 次保存是收过的三段，第 4 次是新的这一段 —— 这一次库出问题
@@ -734,7 +738,7 @@ public class MemorySourceServiceTests
         var gamma = await host.Projects.CreateAsync("Gamma");
         var files = ClaudeStore();
         var service = Service(host, files);
-        await ImportTickedAsync(service, alpha.Id, MemorySourceTool.Claude, "/claude/memory");
+        await ImportTickedAsync(service, alpha.Id, MemorySourceTool.Claude, ClaudeRoot);
 
         // 人在 Alpha 确认了一条、还改过结论；带着记忆包换机，合进 Gamma
         var commit = await host.Db.MemoryEntries.AsNoTracking().SingleAsync(entry => entry.Title == "commit");
@@ -764,8 +768,8 @@ public class MemorySourceServiceTests
         }
 
         // 在新机器上接入内容完全相同的目录：认出「这段已经收过」，只补一条出处，不建第二条，人的修改还在
-        var preview = await service.PreviewAsync(gamma.Id, MemorySourceTool.Claude, "/claude/memory", MemorySourceScope.None);
-        var reconnect = await service.ImportAsync(gamma.Id, MemorySourceTool.Claude, "/claude/memory", MemorySourceScope.None,
+        var preview = await service.PreviewAsync(gamma.Id, MemorySourceTool.Claude, ClaudeRoot, MemorySourceScope.None);
+        var reconnect = await service.ImportAsync(gamma.Id, MemorySourceTool.Claude, ClaudeRoot, MemorySourceScope.None,
             preview.Fingerprint, [preview.Fragments.Single(fragment => fragment.File == "commit.md").Key], "lanxin");
 
         Assert.Equal((0, 1), (reconnect.Sync!.Added, reconnect.Sync.Duplicate));
@@ -791,7 +795,7 @@ public class MemorySourceServiceTests
         var sources = Service(host, files);
         var memory = new MemoryService(host.Db, host.Clock);
         var packages = new MemoryPackageService(host.Db, host.Clock);
-        var native = await ImportTickedAsync(sources, alpha.Id, MemorySourceTool.Claude, "/claude/memory");
+        var native = await ImportTickedAsync(sources, alpha.Id, MemorySourceTool.Claude, ClaudeRoot);
         var commit = await host.Db.MemoryEntries.SingleAsync(entry => entry.Title == "commit");
         await memory.ConfirmAsync(commit.Id, "lanxin");
         var initial = (await packages.ExportAsync(alpha.Id)).Package;
@@ -807,8 +811,8 @@ public class MemorySourceServiceTests
         Assert.Equal(1, plan.ToFastForward);
         await packages.ImportAsync(gamma.Id, update, plan.Fingerprint);
 
-        var seen = await sources.PreviewAsync(gamma.Id, MemorySourceTool.Claude, "/claude/memory", MemorySourceScope.None);
-        var reconnect = await sources.ImportAsync(gamma.Id, MemorySourceTool.Claude, "/claude/memory", MemorySourceScope.None,
+        var seen = await sources.PreviewAsync(gamma.Id, MemorySourceTool.Claude, ClaudeRoot, MemorySourceScope.None);
+        var reconnect = await sources.ImportAsync(gamma.Id, MemorySourceTool.Claude, ClaudeRoot, MemorySourceScope.None,
             seen.Fingerprint, [seen.Fragments.Single(fragment => fragment.File == "commit.md").Key], "lanxin");
         Assert.Equal((0, 1), (reconnect.Sync!.Added, reconnect.Sync.Duplicate));
         Assert.Equal("项目约定：提交前写测试。", (await memory.GetAsync(local.Id)).Current.Body);
@@ -975,8 +979,9 @@ public class MemorySourceServiceTests
     }
 
     private static async Task<MemorySourceDto> ImportTickedAsync(
-        MemorySourceService service, Guid projectId, MemorySourceTool tool = MemorySourceTool.Codex, string path = Store)
+        MemorySourceService service, Guid projectId, MemorySourceTool tool = MemorySourceTool.Codex, string? path = null)
     {
+        path ??= Store;
         var preview = await service.PreviewAsync(projectId, tool, path, MemorySourceScope.None);
         var result = await service.ImportAsync(projectId, tool, path, MemorySourceScope.None, preview.Fingerprint,
             preview.Fragments.Where(fragment => fragment.Ticked).Select(fragment => fragment.Key).ToList(), "lanxin");
