@@ -29,6 +29,9 @@ public static class McpServiceCollectionExtensions
         services.AddScoped<ToolCallRecorder>();
         services.AddScoped<McpProjectAuthorization>();
 
+        // 当前这次调用是哪个工具（环境值）：应用层据此给 agent 的读取记一笔，界面与 REST 的读不记
+        services.AddSingleton<ICurrentToolCall, CurrentToolCall>();
+
         services.AddMcpServer(options =>
             {
                 options.ServerInfo = new Implementation
@@ -57,7 +60,13 @@ public static class McpServiceCollectionExtensions
                     "③ 数据库写入按配置的审批规则执行；" +
                     "④ 用 guanfu_add_artifact 登记报告、脚本等产物；观复与你跑在同一台机器时，" +
                     "给它 localPath（或给 doc_upload 的 localPaths）就能直接读本地文件；" +
-                    "⑤ 需求理解的判断是你做的，观复只存不生成。";
+                    "⑤ 需求理解的判断是你做的，观复只存不生成；" +
+                    "⑥ 涉及旧决定时先看上下文包里的 memory 索引（项目记忆：以前为什么这样做、踩过的坑、已验证的做法），" +
+                    "正文用 guanfu_get_memory 取；走完一次排查，用 guanfu_propose_memory 把经验交进来" +
+                    "（只是提议：人确认之后才对别的会话生效）。" +
+                    "人把你的原生记忆目录确认成来源之后，刚写下的笔记可以用 guanfu_sync_memories 请观复现在检查一遍（只带来源标识，只能本机调）。" +
+                    "交接时用 guanfu_reference_memory 附上这个活依据过的记忆版本和一句理由，接手的人在上下文包里先看到它们。" +
+                    "记忆是回忆层，必须遵守的要求在规约里。";
 
                 // 关掉的工具不出现在 tools/list —— agent 就看不到它，不会去调
                 options.Filters.Request.ListToolsFilters.Add(next => async (context, cancellationToken) =>
@@ -78,6 +87,21 @@ public static class McpServiceCollectionExtensions
                         .ToList();
 
                     return result;
+                });
+
+                // 最最外面：记下这次是哪个工具。应用层靠它分辨「agent 在读」与「人在翻界面」——
+                // 只有前者记读取记录。记的是原名（别名在账上是同一个工具）。
+                options.Filters.Request.CallToolFilters.Add(next => async (context, cancellationToken) =>
+                {
+                    CurrentToolCall.Set(context.Params.Name is { } called ? McpToolAliases.Canonical(called) : null);
+                    try
+                    {
+                        return await next(context, cancellationToken);
+                    }
+                    finally
+                    {
+                        CurrentToolCall.Set(null);
+                    }
                 });
 
                 // 最最外层：把调用显式带来的会话（参数 sessionId）先放进这次调用的环境里。

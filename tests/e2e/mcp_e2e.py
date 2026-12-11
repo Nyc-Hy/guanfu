@@ -257,6 +257,829 @@ def check_local_branch_guard(rest: str, mcp: Mcp):
         shutil.rmtree(repo, ignore_errors=True)
 
 
+def rest_call(rest: str, method: str, path: str, body: dict | None = None, with_token: bool = True):
+    """REST 调用，非 2xx 也照常返回（状态码 + 正文）—— 验证门禁（401）与业务拒绝（400）时用。
+    rest_json 遇到非 2xx 会直接抛，适合「这个动作应当成功」的步骤。"""
+    data = json.dumps(body).encode() if body is not None else None
+    headers = {"Content-Type": "application/json"}
+    token = os.environ.get("WB_HUMAN_TOKEN", "") if with_token else ""
+    if token:
+        headers["X-Guanfu-Human-Token"] = token
+    request = urllib.request.Request(
+        rest.rstrip("/") + path, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.status, json.loads(response.read().decode())
+    except urllib.error.HTTPError as error:
+        raw = error.read().decode()
+        try:
+            return error.code, json.loads(raw)
+        except json.JSONDecodeError:
+            return error.code, {"error": raw}
+
+
+def check_project_memory(rest: str, mcp: Mcp, suffix: str):
+    """项目记忆：agent 只能提议，算不算数由人签；改一次多一版，旧版读得回。
+    用自己的项目 —— 里面的活与记忆不搅和别的链路的编号。"""
+    project = rest_json(rest, "POST", "/api/projects", {"name": f"e2e 记忆项目 {suffix}"})
+    project_id = project["id"]
+    task = mcp.call("guanfu_create_task", {"projectId": project_id, "title": "e2e 得出经验的活"})
+    task_id = task["id"]
+
+    print("\n-- agent 只能提议 --")
+    body_one = "合并前先跑一遍验收脚本，红了就别合。"
+    proposal = {
+        "projectId": project_id, "taskId": task_id, "title": "合并前先验收",
+        "body": body_one, "type": "做法", "scope": "主分支",
+        "evidence": "上次红灯合进去，回滚了一次", "agentId": "e2e-agent",
+    }
+    proposed = mcp.call("guanfu_propose_memory", proposal)
+    memory = proposed.get("memory") or {}
+    memory_id = memory.get("id")
+    first_version = memory.get("versionId")
+    expect(proposed.get("ok") and memory.get("status") == "Pending" and memory.get("version") == 1,
+           "agent 提议：落成待确认")
+    expect(memory.get("relatedTaskKey") == task.get("key"),
+           "提议关联得出这条经验的活")
+
+    again = mcp.call("guanfu_propose_memory", dict(proposal, agentId="e2e-agent-b"))
+    expect(again.get("ok") and again.get("duplicate") and (again.get("memory") or {}).get("id") == memory_id,
+           "相同内容重试：返回原来那条，不重复建")
+
+    default_list = mcp.call("guanfu_list_memories", {"projectId": project_id})
+    expect(default_list.get("ok") and default_list.get("total") == 0 and default_list.get("items") == [],
+           "默认读法看不到待确认的")
+    for status in ("pending", "待确认", "all"):
+        listed = mcp.call("guanfu_list_memories", {"projectId": project_id, "status": status})
+        expect(listed.get("ok") and listed.get("total") == 1 and listed["items"][0]["id"] == memory_id,
+               f"显式要「{status}」才列得出待确认的那条")
+
+    tool_names = {tool["name"] for tool in mcp.list_tools()}
+    expect({"guanfu_list_memories", "guanfu_get_memory", "guanfu_propose_memory"} <= tool_names
+           and not any("memory" in name and any(
+               word in name for word in ("confirm", "revise", "retire", "restore", "supersede", "pin", "decide", "delete"))
+               for name in tool_names),
+           "MCP 里关于记忆只有读与提议，没有改状态的工具")
+
+    print("\n-- 人的签字 --")
+    status, _ = rest_call(rest, "POST", f"/api/memories/{memory_id}/confirm",
+                          {"expectedVersionId": first_version}, with_token=False)
+    expect(status == 401, "确认记忆是人的签字：不带人工凭证应被拒（401）")
+    status, confirmed = rest_call(rest, "POST", f"/api/memories/{memory_id}/confirm",
+                                  {"expectedVersionId": first_version})
+    expect(status == 200 and confirmed.get("status") == "Active" and confirmed.get("version") == 2,
+           "人确认之后才进使用中：确认本身是第 2 版")
+    expect(confirmed.get("originAuthor") == "e2e-agent" and confirmed.get("confirmedBy") == "human",
+           "来源始终记着是谁提议的，另记谁确认的")
+    status, payload = rest_call(rest, "POST", f"/api/memories/{memory_id}/confirm",
+                                {"expectedVersionId": first_version, "body": "拿旧版本号来改"})
+    expect(status == 400 and "改过" in str(payload.get("error")),
+           "看着旧版本提交的改动被拒：说明记忆在查看之后被改过")
+
+    active = mcp.call("guanfu_list_memories", {"projectId": project_id})
+    expect(active.get("total") == 1 and "body" not in active["items"][0],
+           "确认后默认读法列得出；清单不带正文")
+    current = mcp.call("guanfu_get_memory", {"memoryId": memory_id})
+    expect(current.get("ok") and current["page"]["isCurrent"] and current["page"]["version"] == 2
+           and current["page"]["text"] == body_one and current["page"].get("nextCursor") is None,
+           "读正文：默认是当前版本")
+    old = mcp.call("guanfu_get_memory", {"memoryId": memory_id, "versionId": first_version})
+    expect(old.get("ok") and not old["page"]["isCurrent"] and old["page"]["version"] == 1
+           and old["page"]["currentStatus"] == "使用中" and old["page"]["text"] == body_one,
+           "指定历史版本读得回那一版，并说明它现在算不算数")
+
+    print("\n-- 上下文包 / 交接包 / 工作包带索引 --")
+    mcp.call("guanfu_claim_task", {"taskId": task_id, "agentId": "e2e-agent", "leaseMinutes": 60})
+    context = mcp.call("guanfu_get_context", {"taskId": task_id})
+    # 上下文包直接就是 DTO（没有 ok / error 外壳）；交接包与工作包各包了一层
+    index = (context.get("memory") or {}).get("items") or []
+    expect((context.get("task") or {}).get("id") == task_id and any(
+        item.get("id") == memory_id and item.get("versionId") == current["page"]["versionId"] for item in index),
+        "上下文包带记忆索引，指向当前版本")
+    handoff = mcp.call("guanfu_get_handoff_pack", {"taskId": task_id})
+    expect(handoff.get("ok") and any(
+        item.get("id") == memory_id for item in ((handoff.get("pack") or {}).get("memory") or {}).get("items") or []),
+        "交接包也带同一份索引")
+    my_work = mcp.call("guanfu_get_my_work", {"projectId": project_id, "agentId": "e2e-agent"})
+    expect(my_work.get("ok") and any(
+        item.get("id") == memory_id
+        for item in ((my_work.get("work") or {}).get("memories") or {}).get("items") or []),
+        "工作包带记忆索引")
+
+    print("\n-- 修订建议是候选，人的修改不被它盖掉 --")
+    suggestion = {"memoryId": memory_id, "body": "合并前先跑一遍验收脚本和端到端，红了就别合。",
+                  "agentId": "e2e-agent"}
+    candidate = mcp.call("guanfu_propose_memory", suggestion)
+    candidate_id = (candidate.get("candidate") or {}).get("id")
+    expect(candidate.get("ok") and candidate["candidate"].get("status") == "Pending"
+           and not candidate["candidate"].get("stale") and candidate.get("memory") is None,
+           "agent 的修订落成候选")
+    untouched = mcp.call("guanfu_get_memory", {"memoryId": memory_id})
+    expect(untouched["page"]["version"] == 2 and untouched["page"]["text"] == body_one,
+           "裁决之前条目照旧是原来的版本")
+
+    status, revised = rest_call(rest, "POST", f"/api/memories/{memory_id}/revise",
+                                {"body": "合并前先跑单测；端到端红了也别合。", "note": "口径改了"})
+    expect(status == 200 and revised.get("version") == 3, "人修订：多一版")
+    detail = rest_json(rest, "GET", f"/api/memories/{memory_id}")
+    waiting = detail.get("pendingCandidates") or []
+    expect(len(waiting) == 1 and waiting[0].get("stale") is True,
+           "人改过之后，之前的建议标成「跟旧版比的」")
+    status, payload = rest_call(rest, "POST", f"/api/memories/candidates/{candidate_id}/decide", {"accept": True})
+    expect(status == 400 and "又改过" in str(payload.get("error")),
+           "人的修改不被候选盖掉：过期的建议采纳不了")
+    status, payload = rest_call(rest, "POST", f"/api/memories/candidates/{candidate_id}/decide", {"accept": False})
+    expect(status == 200 and payload.get("status") == "Ignored", "过期的建议可以忽略")
+    repeated = mcp.call("guanfu_propose_memory", suggestion)
+    expect(repeated.get("ok") and (repeated.get("candidate") or {}).get("id") == candidate_id,
+           "同一条建议重提不重复建")
+
+    second = mcp.call("guanfu_propose_memory", {
+        "memoryId": memory_id, "body": "合并前先跑单测和端到端；红了就别合。", "agentId": "e2e-agent"})
+    status, payload = rest_call(rest, "POST", f"/api/memories/candidates/{second['candidate']['id']}/decide",
+                                {"accept": True})
+    expect(status == 200 and payload.get("status") == "Confirmed", "人采纳修订建议")
+    accepted = mcp.call("guanfu_get_memory", {"memoryId": memory_id})
+    expect(accepted["page"]["version"] == 4 and accepted["page"]["text"] == "合并前先跑单测和端到端；红了就别合。",
+           "采纳之后条目才是建议的内容")
+
+    print("\n-- 正文分段读 --")
+    long_body = "😀" * 3 + "甲" * 3000
+    rest_json(rest, "POST", f"/api/memories/{memory_id}/revise", {"body": long_body})
+    args = {"memoryId": memory_id, "maxChars": 1000}
+    pieces, pages = [], 0
+    while pages < 10:
+        result = mcp.call("guanfu_get_memory", args)
+        if not result.get("ok"):
+            break
+        pages += 1
+        pieces.append(result["page"]["text"])
+        if not result["page"].get("nextCursor"):
+            break
+        args = {"cursor": result["page"]["nextCursor"], "maxChars": 1000}
+    expect(pages == 4 and "".join(pieces) == long_body and all(len(piece) <= 1000 for piece in pieces),
+           "长正文分段返回：只带游标续读，拼起来与原文一致、不切坏字符")
+
+    print("\n-- 取代 / 收起 / 置顶 --")
+    replacement = mcp.call("guanfu_propose_memory", {
+        "projectId": project_id, "title": "验收脚本并进 CI 再合并", "body": "合并只看 CI 的结果。", "agentId": "e2e-agent"})
+    replacement_id = replacement["memory"]["id"]
+    rest_json(rest, "POST", f"/api/memories/{replacement_id}/confirm")
+    status, payload = rest_call(rest, "POST", f"/api/memories/{memory_id}/supersede", {"byEntryId": replacement_id})
+    expect(status == 200 and payload.get("status") == "Superseded"
+           and payload.get("supersededByTitle") == "验收脚本并进 CI 再合并",
+           "结论过时了：用另一条取代")
+    active = mcp.call("guanfu_list_memories", {"projectId": project_id})
+    expect([item["id"] for item in active["items"]] == [replacement_id], "默认读法只列还在用的")
+    superseded = mcp.call("guanfu_list_memories", {"projectId": project_id, "status": "superseded"})
+    expect(superseded.get("total") == 1 and superseded["items"][0]["id"] == memory_id,
+           "被取代的显式要才列")
+
+    rest_json(rest, "POST", f"/api/memories/{replacement_id}/retire", {"note": "口径又变了"})
+    hidden = mcp.call("guanfu_list_memories", {"projectId": project_id})
+    still = mcp.call("guanfu_get_memory", {"memoryId": replacement_id})
+    expect(hidden.get("total") == 0 and still.get("ok") and still["page"]["currentStatus"] == "已收起",
+           "收起来不是删除：默认不列，按 id 读得到并说明已收起")
+    rest_json(rest, "POST", f"/api/memories/{replacement_id}/restore")
+    restored = mcp.call("guanfu_list_memories", {"projectId": project_id})
+    expect(restored.get("total") == 1, "恢复之后又回到使用中")
+
+    events = mcp.call("guanfu_list_events", {"taskId": task_id, "limit": 50})
+    types = [event.get("eventType") for event in events.get("events") or []]
+    expect({"memory.proposed", "memory.confirmed", "memory.revised", "memory.revision_proposed",
+            "memory.revision_decided"} <= set(types),
+           "记忆的提议、确认、修订、裁决都进关联任务的流水")
+
+    listed = rest_json(rest, "GET", f"/api/projects/{project_id}/memories")
+    everything = rest_json(rest, "GET", f"/api/projects/{project_id}/memories?status=all")
+    expect(listed.get("total") == 1 and everything.get("total") == 2,
+           "REST 的读与 MCP 同一个口径：默认只列使用中，all 才全给")
+
+    print("\n-- 项目归档后只读 --")
+    rest_json(rest, "POST", f"/api/projects/{project_id}/archive", {"archived": True})
+    into_archived = mcp.call("guanfu_propose_memory", {
+        "projectId": project_id, "title": "归档后的提议", "body": "写不进来了。"})
+    expect(not into_archived.get("ok") and "归档" in str(into_archived.get("error")),
+           "归档后：agent 不能再往里提议，并说明原因")
+    readable = mcp.call("guanfu_get_memory", {"memoryId": memory_id})
+    listed = mcp.call("guanfu_list_memories", {"projectId": project_id})
+    expect(readable.get("ok") and listed.get("ok") and listed.get("total") == 1,
+           "归档后：记忆照常读得到")
+    status, payload = rest_call(rest, "POST", f"/api/memories/{replacement_id}/retire", {"note": "归档后收起"})
+    expect(status == 400 and "归档" in str(payload.get("error")),
+           "归档后：人也改不了，要写先恢复项目")
+
+    print("\n-- 审计只留长度与摘要值 --")
+    rows = []
+    for _ in range(20):
+        rows = rest_json(rest, "GET", "/api/audit?toolName=guanfu_propose_memory&limit=200")
+        if rows:
+            break
+        time.sleep(0.3)
+    arguments = [json.loads(row.get("arguments") or "{}") for row in rows]
+    expect(bool(rows) and all(
+        isinstance(item.get("body"), dict) and set(item["body"]) == {"chars", "sha256"}
+        for item in arguments if "body" in item),
+        "提议记忆的审计：正文只留长度与摘要值")
+    # 标题不是大段内容，照原样留在审计里；正文（新提议的与修订建议的）都不该出现
+    dumped = json.dumps(rows, ensure_ascii=False)
+    expect(body_one not in dumped and long_body not in dumped
+           and "合并前先跑一遍验收脚本和端到端" not in dumped,
+           "记忆正文不进审计（新提议的与修订建议的都一样）")
+    searched = rest_json(rest, "GET", "/api/audit?toolName=guanfu_list_memories&limit=200")
+    expect(all("query" not in json.loads(row.get("arguments") or "{}") or isinstance(
+        json.loads(row["arguments"])["query"], dict) for row in searched),
+        "按关键词搜记忆：搜索词同样只留长度与摘要值")
+
+
+def check_memory_sources(rest: str, mcp: Mcp, suffix: str):
+    """原生记忆来源（Claude Code / Codex 留在本机的记忆）：预览与收录都要人点头；
+    归不归这个项目按仓库绑定给线索、由人定；同步不动人的结论，来源变了落成候选；
+    目录换了地方不读文件，回来不用重新确认；agent 只能触发同步，配不了来源。
+    用真实的临时目录，跑完即弃。"""
+    alpha_repo = make_temp_repo("main")
+    beta_repo = make_temp_repo("main")
+    if alpha_repo is None or beta_repo is None:
+        raise RuntimeError("无法创建记忆来源验收用的本地 Git 仓库")
+    home = tempfile.mkdtemp(prefix="wb-e2e-memory-")
+    try:
+        alpha_name = f"e2e 记忆甲 {suffix}"
+        alpha = rest_json(rest, "POST", "/api/projects", {"name": alpha_name, "repoPath": alpha_repo})["id"]
+        beta = rest_json(rest, "POST", "/api/projects", {"name": f"e2e 记忆乙 {suffix}", "repoPath": beta_repo})["id"]
+
+        # 合成的 Codex 记忆目录：摘要按项目分节，里面混着两个项目的内容和一段个人画像
+        codex = os.path.join(home, "codex", "memories")
+        os.makedirs(codex)
+
+        def write_summary(extra: str = ""):
+            with open(os.path.join(codex, "memory_summary.md"), "w", encoding="utf-8") as handle:
+                handle.write(f"""## User Profile
+
+一个人带 agent 干活的一线开发。
+
+## What's in Memory
+
+### {alpha_repo} — 甲
+
+#### 2026-12-07
+
+- 甲的做法: sessions, callers, approvals
+  - desc: 无状态请求要带会话号。{extra}
+
+### {beta_repo} — 乙
+
+#### 2026-12-05
+
+- 乙的做法。
+""")
+
+        write_summary()
+
+        print("\n-- 预览与收录都要人点头 --")
+        status, _ = rest_call(rest, "POST", f"/api/projects/{alpha}/memories/sources/preview",
+                              {"tool": "Codex", "path": codex}, with_token=False)
+        expect(status == 401, "不带人工凭证不能预览来源目录")
+
+        preview = rest_json(rest, "POST", f"/api/projects/{alpha}/memories/sources/preview",
+                            {"tool": "Codex", "path": codex})
+        fragments = preview.get("fragments") or []
+        mine = next((item for item in fragments if item.get("title") == "甲的做法"), {})
+        theirs = next((item for item in fragments if item.get("title") == "乙的做法。"), {})
+        personal = next((item for item in fragments if item.get("title") == "User Profile"), {})
+        expect(preview.get("complete") and len(fragments) == 3 and preview.get("ticked") == 1,
+               "预览按条列出摘要，默认只勾像是在这个项目里得出的")
+        expect(mine.get("ticked") is True and "像是在这个项目的仓库里得出的" in (mine.get("note") or "")
+               and (mine.get("excerpt") or "").startswith("- desc:"),
+               "本项目的片段：依据是节标题里的仓库目录；标题是那一条经验，不是项目名")
+        expect(theirs.get("ticked") is False and "乙" in (theirs.get("note") or ""),
+               "别的项目的片段默认不勾，并说是哪个项目的")
+        expect(personal.get("ticked") is False and personal.get("note") == "个人 / 通用",
+               "个人画像不归任何项目")
+        expect(codex in (preview.get("rootPath") or ""), "预览里写明读的是哪个目录")
+        expect(not rest_json(rest, "GET", f"/api/projects/{alpha}/memories?status=all").get("total"),
+               "预览只是看：库里一条都没有")
+
+        status, payload = rest_call(rest, "POST", f"/api/projects/{alpha}/memories/sources",
+                                    {"tool": "Codex", "path": codex,
+                                     "fingerprint": "不是预览时那一个", "keys": [mine["key"]]})
+        expect(status == 400 and "重新预览" in str(payload.get("error")),
+               "指纹对不上（没预览过，或目录变了）不让收录")
+
+        imported = rest_json(rest, "POST", f"/api/projects/{alpha}/memories/sources",
+                             {"tool": "Codex", "path": codex, "fingerprint": preview["fingerprint"],
+                              "keys": [mine["key"]], "actor": "lanxin"})
+        source = imported.get("source") or {}
+        expect(imported.get("error") is None and (imported.get("sync") or {}).get("added") == 1
+               and source.get("state") == "Ready" and source.get("authorizedBy") == "lanxin",
+               "收录：人勾的那一段落成待确认，来源记下谁确认的")
+        source_id = source["id"]
+
+        pending = mcp.call("guanfu_list_memories", {"projectId": alpha, "status": "pending", "origin": "codex"})
+        expect(pending.get("total") == 1 and pending["items"][0].get("originAuthor") == "Codex 记忆",
+               "按来源筛：收进来的是「待确认」，来源写明是 Codex 记忆")
+        expect(mcp.call("guanfu_list_memories",
+                        {"projectId": alpha, "status": "pending", "origin": "claude"}).get("total") == 0,
+               "按来源筛：别的来源筛不出来")
+        memory_id = pending["items"][0]["id"]
+        confirmed = rest_json(rest, "POST", f"/api/memories/{memory_id}/confirm")
+        expect(confirmed.get("status") == "Active" and confirmed.get("version") == 2,
+               "人确认之后才进使用中")
+
+        print("\n-- agent 只能触发同步，配不了来源 --")
+        names = {tool["name"] for tool in mcp.list_tools()}
+        memory_tools = {name for name in names if "memor" in name}
+        expect(memory_tools == {"guanfu_list_memories", "guanfu_get_memory", "guanfu_propose_memory",
+                                "guanfu_sync_memories", "guanfu_reference_memory"},
+               "工具面上跟记忆有关的只有读、提议、触发同步、引用版本：配来源、选段、授权、改状态都只在人这边")
+        missing = mcp.call("guanfu_sync_memories", {})
+        expect(not missing.get("ok") and "sourceId" in (missing.get("error") or ""),
+               "不给来源就同步不了，并说明要给什么")
+        unknown = mcp.call("guanfu_sync_memories", {"sourceId": "00000000-0000-0000-0000-000000000000"})
+        expect(not unknown.get("ok") and "未找到" in (unknown.get("error") or ""), "来源不存在：明说")
+
+        print("\n-- 同步：没变不打扰，变了落成候选，人的结论不被盖掉 --")
+        quiet = mcp.call("guanfu_sync_memories", {"sourceId": source_id, "agentId": "codex-agent"})
+        expect(quiet.get("ok") and quiet["sync"]["changed"] == 0 and quiet["sync"]["added"] == 0
+               and quiet["sync"]["unchanged"] == 1,
+               "来源没变：什么都没多出来")
+        before = mcp.call("guanfu_get_memory", {"memoryId": memory_id})
+        sources = before["page"].get("sources") or []
+        expect(len(sources) == 1 and sources[0].get("tool") == "Codex 记忆"
+               and sources[0].get("file") == "memory_summary.md" and bool(sources[0].get("fragment"))
+               and bool(before["page"].get("sourceExcerpt"))
+               and codex not in json.dumps(sources, ensure_ascii=False),
+               "读正文带得出处：哪个工具、哪个文件、哪一段，和来源的原文摘录；不带本机绝对路径")
+        write_summary("审批默认返回等待。")
+        changed = mcp.call("guanfu_sync_memories", {"sourceId": source_id})
+        expect(changed.get("ok") and changed["sync"]["changed"] == 1, "来源改了：同步发现一处变更")
+        waiting = rest_json(rest, "GET", f"/api/memories/{memory_id}").get("pendingCandidates") or []
+        expect(len(waiting) == 1 and waiting[0].get("kind") == "SourceUpdate"
+               and "审批默认返回等待" in (waiting[0].get("body") or ""),
+               "来源的更新落成候选，带着来源现在写的")
+        after = mcp.call("guanfu_get_memory", {"memoryId": memory_id})
+        expect(after["page"]["version"] == before["page"]["version"]
+               and after["page"]["text"] == before["page"]["text"],
+               "裁决之前条目照旧是人确认过的那一版")
+        mcp.call("guanfu_sync_memories", {"sourceId": source_id})
+        expect(len(rest_json(rest, "GET", f"/api/memories/{memory_id}").get("pendingCandidates") or []) == 1,
+               "同一处更新不重复落候选")
+        rest_json(rest, "POST", f"/api/memories/candidates/{waiting[0]['id']}/decide", {"accept": True})
+        adopted = mcp.call("guanfu_get_memory", {"memoryId": memory_id})
+        expect(adopted["page"]["version"] == before["page"]["version"] + 1
+               and "审批默认返回等待" in adopted["page"]["text"],
+               "人采纳之后才是新一版")
+
+        print("\n-- 混在一起的两个项目各归各 --")
+        other = rest_json(rest, "POST", f"/api/projects/{beta}/memories/sources/preview",
+                          {"tool": "Codex", "path": codex})
+        taken = next((item for item in other.get("fragments") or [] if item.get("title") == "甲的做法"), {})
+        expect(taken.get("ticked") is False and "已经归了" in (taken.get("note") or "")
+               and alpha_name in (taken.get("note") or ""),
+               "乙预览同一个目录：已经归了甲的那一段默认不勾，并说明归了谁")
+        rest_json(rest, "POST", f"/api/projects/{beta}/memories/sources",
+                  {"tool": "Codex", "path": codex, "fingerprint": other["fingerprint"],
+                   "keys": [item["key"] for item in other["fragments"] if item["ticked"]]})
+        expect(mcp.call("guanfu_list_memories", {"projectId": beta, "status": "pending"}).get("total") == 1
+               and mcp.call("guanfu_list_memories", {"projectId": alpha, "status": "pending"}).get("total") == 0,
+               "乙只收进自己那一段；甲的清单里不多不少")
+
+        print("\n-- Claude Code 的主题文件 --")
+        claude = os.path.join(home, "claude", "projects", "alpha", "memory")
+        os.makedirs(claude)
+
+        def write_topic(name: str, text: str):
+            with open(os.path.join(claude, name), "w", encoding="utf-8") as handle:
+                handle.write(text)
+
+        write_topic("MEMORY.md", "- [提交与合并的做法](commit-flow.md) — 他说「提交合并」时的做法\n"
+                                 "- 索引里单独的一条：验收前先备份\n")
+        write_topic("commit-flow.md", "---\nname: commit-flow\ndescription: 用户说「提交合并」时的做法\n---\n"
+                                      "开分支、按类型分提交。\n")
+        write_topic("personal.md", "---\nname: personal\ntype: user\n---\n喜欢深色主题。\n")
+        previewed = rest_json(rest, "POST", f"/api/projects/{alpha}/memories/sources/preview",
+                              {"tool": "Claude", "path": claude})
+        own = next((item for item in previewed.get("fragments") or [] if item.get("title") == "personal"), {})
+        expect(previewed.get("total") == 3 and previewed.get("ticked") == 2
+               and own.get("ticked") is False and "个人偏好" in (own.get("note") or ""),
+               "Claude：主题文件与只写在索引里的笔记都列出来，个人偏好的默认不勾")
+        # 默认勾着两段，人取消勾选了只写在索引里的那一段
+        collected = rest_json(rest, "POST", f"/api/projects/{alpha}/memories/sources",
+                              {"tool": "Claude", "path": claude, "fingerprint": previewed["fingerprint"],
+                               "keys": [item["key"] for item in previewed["fragments"]
+                                        if item["ticked"] and item["file"] == "commit-flow.md"]})
+        claude_source = collected["source"]
+        expect(claude_source.get("entries") == 1 and mcp.call(
+            "guanfu_list_memories", {"projectId": alpha, "status": "pending", "origin": "claude"}).get("total") == 1,
+            "只收人留着勾的那一段，来源写明是 Claude Code 记忆")
+        expect(any("1 段你没有选" in text for text in collected.get("warnings") or []),
+               "收录时默认勾着、人没选的那一段：明说同步也不会自己收")
+        synced = mcp.call("guanfu_sync_memories", {"sourceId": claude_source["id"]})
+        expect(synced.get("ok") and synced["sync"]["added"] == 0 and mcp.call(
+            "guanfu_list_memories", {"projectId": alpha, "status": "pending", "origin": "claude"}).get("total") == 1,
+            "人取消勾选的那一段：点「立即同步」也不会自己进待确认")
+        again = rest_json(rest, "POST", f"/api/projects/{alpha}/memories/sources/preview",
+                          {"tool": "Claude", "path": claude})
+        unticked = next((item for item in again.get("fragments") or [] if item["file"] == "MEMORY.md"), {})
+        expect(unticked.get("ticked") is False and "收录时你没有选它" in (unticked.get("note") or ""),
+               "再预览：人没选的那一段默认不勾，并说明同步不会自己收")
+
+        print("\n-- 目录换了地方 --")
+        moved = codex + "-moved"
+        os.rename(codex, moved)
+        gone = mcp.call("guanfu_sync_memories", {"sourceId": source_id})
+        state = next(item for item in rest_json(rest, "GET", f"/api/projects/{alpha}/memories/sources")
+                     if item["id"] == source_id)
+        expect(not gone.get("ok") and "不在" in (gone.get("error") or "") and state.get("state") == "Unavailable",
+               "目录不在了：不读文件、同步报失败，来源标成「读不到」")
+        expect(mcp.call("guanfu_get_memory", {"memoryId": memory_id}).get("ok"),
+               "来源读不到不影响已经收录的记忆")
+        os.rename(moved, codex)
+        back = mcp.call("guanfu_sync_memories", {"sourceId": source_id})
+        expect(back.get("ok") and back["source"]["state"] == "Ready",
+               "目录回来之后接着同步，不用重新确认")
+
+        print("\n-- 审计里只有来源号，没有内容 --")
+        rows = []
+        for _ in range(20):
+            rows = rest_json(rest, "GET", "/api/audit?toolName=guanfu_sync_memories&limit=200")
+            if rows:
+                break
+            time.sleep(0.3)
+        dumped = json.dumps(rows, ensure_ascii=False)
+        expect(bool(rows) and "无状态请求" not in dumped and "审批默认返回等待" not in dumped,
+               "同步的审计只记来源号，不抄来源里的内容")
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+        shutil.rmtree(alpha_repo, ignore_errors=True)
+        shutil.rmtree(beta_repo, ignore_errors=True)
+
+
+def check_memory_observation(rest: str, mcp: Mcp, suffix: str):
+    """记忆的观测：agent 走工具读记忆时留下读取记录（只记实际返回的）；
+    交接时显式引用一个版本，接手的人先看到它、改过会注明、旧版本读得回；
+    同名不同结论的两条都留着由人比较。"""
+    project = rest_json(rest, "POST", "/api/projects", {"name": f"e2e 记忆观测 {suffix}"})
+    project_id = project["id"]
+    task = mcp.call("guanfu_create_task", {"projectId": project_id, "title": "e2e 交接依据的活"})
+    task_id = task["id"]
+    # 带着 agent 标识的客户端：读取记录里要认得出是谁读的
+    reader = Mcp(rest, headers={"X-Guanfu-Agent": "e2e-reader"}, with_human_token=False)
+    reader.initialize()
+
+    def memory(title: str, body: str) -> str:
+        proposed = mcp.call("guanfu_propose_memory", {"projectId": project_id, "title": title, "body": body, "agentId": "e2e-agent"})
+        entry_id = proposed["memory"]["id"]
+        rest_json(rest, "POST", f"/api/memories/{entry_id}/confirm")
+        return entry_id
+
+    body = "合并前先跑一遍验收脚本，红了就别合。"
+    basis_id = memory("合并前先验收", body)
+    for index in (2, 3):
+        memory(f"第 {index} 条经验", f"第 {index} 条经验的正文。")
+
+    print("\n-- 读取记录：只记实际返回的 --")
+    detail = rest_json(rest, "GET", f"/api/memories/{basis_id}")
+    expect(detail.get("reads") == [] and detail.get("references") == [],
+           "界面与 REST 的读不记：刚确认完还没有读取记录")
+
+    # 置顶的排在清单最前：第一页（一条）就是它，第二页起是别的
+    rest_json(rest, "POST", f"/api/memories/{basis_id}/pin", {"pinned": True})
+    page = reader.call("guanfu_list_memories", {"projectId": project_id, "limit": 1})
+    expect(page.get("ok") and len(page.get("items") or []) == 1 and page["items"][0].get("id") == basis_id,
+           "清单第一页只有置顶的那一条")
+    reader.call("guanfu_list_memories", {"projectId": project_id, "limit": 1, "offset": 1})
+
+    def reads_of(entry_id: str):
+        return rest_json(rest, "GET", f"/api/memories/{entry_id}").get("reads") or []
+
+    listed = reads_of(basis_id)
+    expect(len(listed) == 1 and listed[0].get("tool") == "guanfu_list_memories" and listed[0].get("form") == "Index"
+           and listed[0].get("outcome") == "Returned" and listed[0].get("caller") == "e2e-reader"
+           and listed[0].get("offset", -1) == 0,
+           "翻清单只记本页里的项：第一页里的它记了一笔（起点是 0），第二页没有它就不记")
+    expect(reads_of(basis_id) and all(row.get("outcome") in ("Returned", "Failed", "Cancelled") for row in reads_of(basis_id)),
+           "读取记录只有已返回 / 没读成 / 中断 —— 没有「已采纳」这种观复认定不了的结果")
+
+    first = reader.call("guanfu_get_memory", {"memoryId": basis_id, "maxChars": 10})
+    second = reader.call("guanfu_get_memory", {"memoryId": basis_id, "cursor": first["page"]["nextCursor"]})
+    expect(first.get("ok") and second.get("ok") and second["page"].get("nextCursor") is None
+           and first["page"]["text"] + second["page"]["text"] == body,
+           "正文分两段读，拼得回原文")
+    bad = reader.call("guanfu_get_memory", {"memoryId": basis_id, "cursor": "不是游标"})
+    expect(not bad.get("ok"), "续读位置认不出来就明说")
+    pages = [row for row in reads_of(basis_id) if row.get("form") == "Body"]
+    expect(len(pages) == 3
+           and any(row.get("offset") == 0 and row.get("chars") == 10 and row.get("outcome") == "Returned" for row in pages)
+           and any(row.get("offset") == 10 and row.get("chars") == len(body) - 10 for row in pages)
+           and any(row.get("outcome") == "Failed" and row.get("chars") == 0 for row in pages),
+           "正文一段一笔，记的是第几版、从第几个字起、多长；没读成的单独记成「没读成」")
+
+    print("\n-- 交接时显式引用一个版本 --")
+    missing = mcp.call("guanfu_reference_memory", {"memoryId": basis_id})
+    expect(not missing.get("ok") and "taskId" in (missing.get("error") or ""), "没挂任务的会话：说明引用要挂在哪个活上")
+    reference = mcp.call("guanfu_reference_memory", {"memoryId": basis_id, "taskId": task_id,
+                                                      "reason": "上次没验收才回滚", "agentId": "e2e-agent"})
+    expect(reference.get("ok") and reference["reference"].get("version") == 2 and reference["reference"].get("isCurrent"),
+           "引用记下了：是这个活的、这一版、附一句理由")
+    again = mcp.call("guanfu_reference_memory", {"memoryId": basis_id, "taskId": task_id, "agentId": "e2e-agent"})
+    expect(again.get("ok") and again["reference"].get("id") == reference["reference"]["id"], "同一条重复引用不重复记")
+    cross = rest_json(rest, "POST", "/api/projects", {"name": f"e2e 别的项目 {suffix}"})
+    other_task = mcp.call("guanfu_create_task", {"projectId": cross["id"], "title": "别处的活"})
+    refused = mcp.call("guanfu_reference_memory", {"memoryId": basis_id, "taskId": other_task["id"]})
+    expect(not refused.get("ok") and "同一个项目" in (refused.get("error") or ""), "别的项目的活引用不了这个项目的记忆")
+    events = mcp.call("guanfu_list_events", {"taskId": task_id, "limit": 50})
+    referenced = [event for event in events.get("events") or [] if event.get("eventType") == "memory.referenced"]
+    payload = referenced[0].get("payload") if referenced else None
+    if isinstance(payload, str):
+        payload = json.loads(payload)
+    expect(len(referenced) == 1 and (payload or {}).get("version") == 2
+           and (payload or {}).get("reason") == "上次没验收才回滚",
+           "引用进了这个活的流水：哪一版、为什么，事后翻账本看得到")
+
+    # 接手的人：取上下文时引用过的排在最前
+    context = mcp.call("guanfu_get_context", {"taskId": task_id})
+    items = (context.get("memory") or {}).get("items") or []
+    expect(items and items[0].get("id") == basis_id and items[0].get("referencedVersionId")
+           and not items[0].get("hasNewerVersion") and items[0].get("reason") == "上次没验收才回滚",
+           "取上下文：这个活引用过的记忆排在索引最前，带着理由")
+    expect(any(row.get("tool") == "guanfu_get_context" and row.get("form") == "Index" for row in reads_of(basis_id)),
+           "上下文包里带出去的索引项也记一笔")
+    context_reads = [row for row in reads_of(basis_id) if row.get("tool") == "guanfu_get_context"]
+    expect(bool(context_reads) and all(row.get("taskId") == task_id and row.get("taskTitle") == "e2e 交接依据的活"
+                                       for row in context_reads),
+           "读取记录算在显式取的那个活头上（这个客户端没有会话）：看得出是哪个活的上下文带出了它")
+
+    # 人改了结论：引用还在，注明有了新版本，当时那一版读得回
+    revised = rest_json(rest, "POST", f"/api/memories/{basis_id}/revise",
+                        {"body": "合并前先跑单测和端到端；红了也别合。", "note": "口径改了"})
+    expect(revised.get("version") == 3, "人改正旧结论：多一版")
+    handoff = mcp.call("guanfu_get_handoff_pack", {"taskId": task_id})
+    top = ((handoff.get("pack") or {}).get("memory") or {}).get("items", [{}])[0]
+    expect(top.get("id") == basis_id and top.get("hasNewerVersion") and top.get("versionId") == revised["versionId"]
+           and top.get("referencedVersionId") != top.get("versionId"),
+           "交接包：引用过的仍排在最前，并注明之后有了新版本")
+    old = mcp.call("guanfu_get_memory", {"memoryId": basis_id, "versionId": reference["reference"]["versionId"]})
+    expect(old.get("ok") and old["page"]["text"] == body and not old["page"]["isCurrent"]
+           and old["page"].get("currentStatus") == "使用中",
+           "旧交接引用的那一版读得回，并说明它现在算不算数")
+    references = rest_json(rest, "GET", f"/api/memories/{basis_id}").get("references") or []
+    expect(len(references) == 1 and references[0].get("taskKey") and references[0].get("isCurrent") is False
+           and references[0].get("reason") == "上次没验收才回滚",
+           "详情里列得出哪个任务引用过它、哪一版、为什么")
+
+    print("\n-- 同名不同结论：两条都留着，由人比较 --")
+    clash = mcp.call("guanfu_propose_memory", {"projectId": project_id, "title": "合并前先验收",
+                                               "body": "合并前不用验收，直接合。", "agentId": "e2e-agent"})
+    conflicts = clash.get("conflictsWith") or []
+    expect(clash.get("ok") and len(conflicts) == 1 and conflicts[0].get("otherId") == basis_id
+           and conflicts[0].get("basis") == "同名不同结论",
+           "agent 提了一条跟使用中的那条同名的：结果里带出要跟谁比较")
+    via_rest = rest_json(rest, "GET",
+                         f"/api/projects/{project_id}/memories/conflicts?ids={clash['memory']['id']},{basis_id}")
+    expect(any(row.get("entryId") == clash["memory"]["id"] and row.get("otherId") == basis_id
+               and row.get("basis") == "同名不同结论" and row.get("otherStatus") == "Active" for row in via_rest),
+           "「待确认」视图走 REST 问到同一份比较提示")
+    expect(rest_json(rest, "GET", f"/api/memories/{basis_id}").get("entry").get("status") == "Active",
+           "提示归提示：使用中的那条没被动")
+
+    print("\n-- 收起了也还原得了；撤引用要人点头 --")
+    rest_json(rest, "POST", f"/api/memories/{basis_id}/retire", {"note": "过时了"})
+    top = mcp.call("guanfu_get_context", {"taskId": task_id})["memory"]["items"][0]
+    expect(top.get("id") == basis_id and top.get("currentStatus") == "已收起",
+           "被引用的记忆收起了，索引里照样给：标上现在的状态")
+    rest_json(rest, "POST", f"/api/memories/{basis_id}/restore")
+    status, _ = rest_call(rest, "DELETE", f"/api/memories/references/{reference['reference']['id']}", with_token=False)
+    expect(status == 401, "撤引用是人的决定：不带人工凭证撤不了")
+    rest_json(rest, "DELETE", f"/api/memories/references/{reference['reference']['id']}")
+    expect(rest_json(rest, "GET", f"/api/memories/{basis_id}").get("references") == [],
+           "撤了之后详情里不再列它；读取记录与版本不动")
+
+    print("\n-- 审计：引用理由只留长度与摘要值 --")
+    rows = []
+    for _ in range(20):
+        rows = rest_json(rest, "GET", "/api/audit?toolName=guanfu_reference_memory&limit=200")
+        if rows:
+            break
+        time.sleep(0.3)
+    reasons = [json.loads(row.get("arguments") or "{}").get("reason") for row in rows]
+    expect(bool(rows) and all(isinstance(item, dict) and set(item) == {"chars", "sha256"} for item in reasons if item is not None),
+           "引用理由在审计里只留长度与摘要值")
+    expect("上次没验收才回滚" not in json.dumps(rows, ensure_ascii=False), "引用理由的原文不进审计")
+
+
+def check_memory_package(rest: str, mcp: Mcp, suffix: str):
+    """迁移项目记忆：把一个项目的记忆导成一个包，合进另一个项目。
+    导出 / 预览 / 合并 / 撤销都要人工凭证（包里是记忆正文，合进去是往项目里写）；
+    重复导入不重复建；来源改了之后可快进；合错了按批次撤销；坏包整包拒收。"""
+    token = os.environ.get("WB_HUMAN_TOKEN", "")
+
+    def http_bytes(method: str, path: str, data: bytes | None, content_type: str, with_token: bool = True):
+        headers = {"Content-Type": content_type}
+        if with_token and token:
+            headers["X-Guanfu-Human-Token"] = token
+        request = urllib.request.Request(rest.rstrip("/") + path, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return response.status, response.read(), response.headers
+        except urllib.error.HTTPError as error:
+            return error.code, error.read(), error.headers
+
+    def json_of(response):
+        status, raw, _ = response
+        return status, json.loads(raw.decode())
+
+    boundary = f"----e2e-memory{suffix}"
+
+    def upload(path: str, package: bytes, fields: dict | None = None, with_token: bool = True):
+        """包用 multipart 传：file 字段是文件，其余字段（fingerprint / choices）是普通表单。"""
+        parts = []
+        for name, value in (fields or {}).items():
+            parts.append(
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
+        parts.append(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="memory.zip"\r\n'
+            "Content-Type: application/zip\r\n\r\n".encode() + package + b"\r\n")
+        parts.append(f"--{boundary}--\r\n".encode())
+        return http_bytes("POST", path, b"".join(parts), f"multipart/form-data; boundary={boundary}", with_token)
+
+    def export(project_id: str, with_token: bool = True):
+        return http_bytes("POST", f"/api/projects/{project_id}/memories/export", b"{}",
+                          "application/json", with_token)
+
+    def body_of(memory_id: str) -> dict:
+        page = mcp.call("guanfu_get_memory", {"memoryId": memory_id})["page"]
+        return {"text": page["text"], "version": page["version"]}
+
+    source, _ = new_project(rest, f"记忆包来源 {suffix}")
+    target, _ = new_project(rest, f"记忆包目标 {suffix}")
+
+    def confirmed(title: str, body: str) -> str:
+        proposed = mcp.call("guanfu_propose_memory", {"projectId": source, "title": title, "body": body,
+                                                      "agentId": "e2e-agent"})
+        entry_id = proposed["memory"]["id"]
+        rest_json(rest, "POST", f"/api/memories/{entry_id}/confirm")
+        return entry_id
+
+    body_one = "合并前先跑一遍验收脚本，红了就别合。"
+    body_two = "端到端每条链路都要单独起服务，跑完即收。"
+    first = confirmed("合并前先验收", body_one)
+    confirmed("端到端各自起服务", body_two)
+    mcp.call("guanfu_propose_memory", {"projectId": source, "title": "还没确认的不进包", "body": "待确认的。",
+                                      "agentId": "e2e-agent"})
+
+    print("\n-- 导出：要人工凭证，包里只有清单与正文 --")
+    expect(export(source, with_token=False)[0] == 401, "导出记忆包要人工凭证：不带就是 401")
+    status, raw, headers = export(source)
+    expect(status == 200 and raw[:2] == b"PK", "带人工凭证导出记忆包（zip）")
+    disposition = headers.get("Content-Disposition") or ""
+    expect("attachment" in disposition and "记忆包" in urllib.parse.unquote(disposition),
+           "下载文件名是「记忆包-项目名-时间」")
+    with zipfile.ZipFile(io.BytesIO(raw)) as package:
+        names = sorted(package.namelist())
+        manifest = json.loads(package.read("manifest.json"))
+        content = json.loads(package.read("memory.json"))
+    expect(names == ["manifest.json", "memory.json"], "包里只有清单与正文两个文件")
+    expect(manifest.get("format") == "guanfu-memory-package" and manifest.get("lineage") == source,
+           "清单写着格式标识与来源项目")
+    expect(sorted(item["title"] for item in content) == ["合并前先验收", "端到端各自起服务"],
+           "使用中的两条都在包里；待确认的不进包")
+    expect("/Users/" not in json.dumps(content) and "/private/" not in json.dumps(content),
+           "包里不带本机路径")
+
+    tool_names = {tool["name"] for tool in mcp.list_tools()}
+    expect(not any("memory" in name and any(word in name for word in ("export", "import", "package"))
+                   for name in tool_names),
+           "迁移记忆包是人在界面上做的事：MCP 没有导出 / 导入的工具")
+
+    print("\n-- 预览与合并：预览不写，合并要带预览给的指纹，重导不重复建 --")
+    preview_path = f"/api/projects/{target}/memories/import/preview"
+    import_path = f"/api/projects/{target}/memories/import"
+    expect(upload(preview_path, raw, with_token=False)[0] == 401, "预览要人工凭证：包里是记忆正文")
+    status, preview = json_of(upload(preview_path, raw))
+    expect(status == 200 and preview.get("sameLineage") is False and preview.get("toAdd") == 2
+           and preview.get("toChoose") == 0 and preview.get("unchanged") == 0,
+           "预览：目标项目里没有，两条都是新增")
+    expect(all(item["action"] == "Add" and item.get("localId") is None for item in preview.get("items") or []),
+           "预览里每一条都标着「新增」")
+    expect(mcp.call("guanfu_list_memories", {"projectId": target}).get("total") == 0, "预览只是看：一样都不写")
+    fingerprint = preview.get("fingerprint")
+    expect(bool(fingerprint), "预览给一个指纹，合并时带回来")
+
+    status, rejected = json_of(upload(import_path, raw, {"fingerprint": ""}))
+    expect(status == 400 and "预览" in json.dumps(rejected, ensure_ascii=False),
+           "不带预览给的指纹不给合")
+    status, rejected = json_of(upload(import_path, raw, {"fingerprint": "0" * 64}))
+    expect(status == 400 and "重新预览" in json.dumps(rejected, ensure_ascii=False),
+           "指纹对不上（不是这个包的预览）不给合，并让人重新预览")
+    # 指纹绑住的是「这个包 + 这个项目 + 预览时的目标状态」：换个项目、换个包都不认
+    status, rejected = json_of(upload(f"/api/projects/{source}/memories/import", raw, {"fingerprint": fingerprint}))
+    expect(status == 400 and "重新预览" in json.dumps(rejected, ensure_ascii=False),
+           "别的项目拿这个指纹合不了：指纹里绑着目标项目")
+    other, _ = new_project(rest, f"记忆包另一个来源 {suffix}")
+    other_id = mcp.call("guanfu_propose_memory", {"projectId": other, "title": "另一条经验",
+                                                  "body": "内容不同的另一个包。", "agentId": "e2e-agent"})["memory"]["id"]
+    rest_json(rest, "POST", f"/api/memories/{other_id}/confirm")
+    status, other_raw, _ = export(other)
+    expect(status == 200 and other_raw != raw, "另一个项目导出一个内容不同的包")
+    status, rejected = json_of(upload(import_path, other_raw, {"fingerprint": fingerprint}))
+    expect(status == 400 and "重新预览" in json.dumps(rejected, ensure_ascii=False),
+           "旧预览的指纹合不了内容不同的新包：指纹里绑着包的摘要")
+    expect(mcp.call("guanfu_list_memories", {"projectId": target}).get("total") == 0,
+           "两次都被拒：目标项目里还是一条都没有")
+
+    status, result = json_of(upload(import_path, raw, {"fingerprint": fingerprint}))
+    expect(status == 200 and result.get("repeated") is False and len(result.get("changes") or []) == 2,
+           "合并：两条都新增")
+    local = {change["title"]: change["id"] for change in result["changes"]}
+    expect(body_of(local["合并前先验收"]) == body_of(first)
+           and body_of(local["端到端各自起服务"])["text"] == body_two,
+           "合进来之后 agent 读得到，内容与版本号都跟来源一样")
+    expect(mcp.call("guanfu_list_memories", {"projectId": target}).get("total") == 2, "目标项目里现在有两条")
+
+    status, again = json_of(upload(import_path, raw, {"fingerprint": fingerprint}))
+    expect(status == 200 and again.get("repeated") is True and again.get("batchId") == result.get("batchId"),
+           "同一个包、同一份选择重导：拿回原结果")
+    expect(mcp.call("guanfu_list_memories", {"projectId": target}).get("total") == 2, "重导不重复建")
+    batches = rest_json(rest, "GET", f"/api/projects/{target}/memories/import-batches")
+    expect(len(batches) == 1 and batches[0].get("batchId") == result.get("batchId")
+           and batches[0].get("undoneAt") is None,
+           "批次清单里记着这一次导入")
+
+    print("\n-- 坏包整包拒收 --")
+    tampered = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(raw)) as original, zipfile.ZipFile(tampered, "w") as rebuilt:
+        for name in original.namelist():
+            rebuilt.writestr(name, original.read(name))
+        rebuilt.writestr("readme.txt", "x")
+    status, rejected = json_of(upload(preview_path, tampered.getvalue()))
+    expect(status == 400 and "不是观复的记忆包" in json.dumps(rejected, ensure_ascii=False),
+           "多了一个文件的包不收")
+    edited = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(raw)) as original, zipfile.ZipFile(edited, "w") as rebuilt:
+        for name in original.namelist():
+            rebuilt.writestr(name, original.read(name).replace(body_one.encode(), "改过的结论。".encode()))
+    status, rejected = json_of(upload(preview_path, edited.getvalue()))
+    expect(status == 400 and "校验值" in json.dumps(rejected, ensure_ascii=False),
+           "正文被改过的包（校验值对不上）不收")
+    status, rejected = json_of(upload(preview_path, b"not a zip"))
+    expect(status == 400, "不是 zip 的文件不收")
+
+    print("\n-- 导回原来的项目：都是已存在，什么都不动 --")
+    status, homing = json_of(upload(f"/api/projects/{source}/memories/import/preview", raw))
+    expect(status == 200 and homing.get("sameLineage") is True and homing.get("unchanged") == 2
+           and homing.get("toAdd") == 0,
+           "包就是从这个项目导出去的：两条都已存在")
+    status, homed = json_of(upload(f"/api/projects/{source}/memories/import", raw,
+                                   {"fingerprint": homing.get("fingerprint")}))
+    expect(status == 200 and homed.get("changes") == [], "导回原项目：一条都不改")
+
+    print("\n-- 来源改了之后：可快进；合错了按批次撤销 --")
+    imported = body_of(local["合并前先验收"])
+    body_three = "合并前跑验收脚本和端到端，红了就别合。"
+    rest_json(rest, "POST", f"/api/memories/{first}/revise", {"body": body_three})
+    source_now = body_of(first)
+    expect(source_now["text"] == body_three and source_now["version"] == imported["version"] + 1,
+           "来源改了一次：多一版")
+    status, newer, _ = export(source)
+    status, forward = json_of(upload(preview_path, newer))
+    item = next((item for item in forward.get("items") or [] if item["title"] == "合并前先验收"), {})
+    expect(status == 200 and item.get("action") == "FastForward"
+           and item.get("localVersion") == imported["version"] and item.get("packageVersion") == source_now["version"]
+           and item.get("localBody") == body_one and item.get("packageBody") == body_three,
+           "预览：目标停在旧版上，可以快进（两边的正文都摆出来）")
+    expect(next((item for item in forward.get("items") or [] if item["title"] == "端到端各自起服务"), {})
+           .get("action") == "Exists",
+           "没改的那条是已存在")
+    status, merged = json_of(upload(import_path, newer, {"fingerprint": forward.get("fingerprint")}))
+    expect(status == 200 and len(merged.get("changes") or []) == 1
+           and merged["changes"][0]["action"] == "FastForward",
+           "合并：只动那一条")
+    expect(body_of(local["合并前先验收"]) == source_now, "快进之后读的是来源的新结论（版本号也跟得上）")
+
+    undo_path = f"/api/projects/{target}/memories/import-batches/{merged['batchId']}/undo"
+    expect(http_bytes("POST", undo_path, None, "application/json", with_token=False)[0] == 401,
+           "撤销是人的决定：不带人工凭证撤不了")
+    status, undone = json_of(http_bytes("POST", undo_path, None, "application/json"))
+    expect(status == 200 and undone.get("restored") == 1 and undone.get("retired") == 0
+           and undone.get("skipped") == 0,
+           "撤销快进的那一批：一条退回导入前")
+    expect(body_of(local["合并前先验收"])["text"] == body_one, "撤销之后读回导入前的那一版（新版本都留着）")
+    status, rejected = json_of(http_bytes("POST", undo_path, None, "application/json"))
+    expect(status == 400, "同一个批次只能撤一次")
+    batches = rest_json(rest, "GET", f"/api/projects/{target}/memories/import-batches")
+    expect(next((batch for batch in batches if batch.get("batchId") == merged["batchId"]), {}).get("undoneAt"),
+           "批次清单里标着它撤过")
+
+    status, undone = json_of(http_bytes(
+        "POST", f"/api/projects/{target}/memories/import-batches/{result['batchId']}/undo", None, "application/json"))
+    expect(status == 200 and undone.get("retired") == 2 and undone.get("skipped") == 0,
+           "撤销最初新增的那一批：两条都收起来")
+    expect(mcp.call("guanfu_list_memories", {"projectId": target}).get("total") == 0,
+           "默认读法里不再出现（收起来不是删除）")
+    expect(mcp.call("guanfu_list_memories", {"projectId": target, "status": "retired"}).get("total") == 2,
+           "显式要「已收起」才列得出")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--url", default="http://127.0.0.1:5191")
@@ -1313,6 +2136,12 @@ def main() -> int:
     report = mcp.call("guanfu_export_review", {"taskId": recheck_id, "format": "json"})
     expect(all(i.get("sourceRound") == first["round"] for i in json.loads(report["content"])["reportFindings"]),
         "MCP 导出保留跨轮来源")
+
+    section("项目记忆：agent 提议、人裁决、版本留痕")
+    check_project_memory(rest, mcp, suffix)
+    check_memory_sources(rest, mcp, suffix)
+    check_memory_observation(rest, mcp, suffix)
+    check_memory_package(rest, mcp, suffix)
 
     section("本地分支守卫")
     check_local_branch_guard(rest, mcp)

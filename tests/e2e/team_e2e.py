@@ -15,7 +15,7 @@ import urllib.error
 from zipfile import ZipFile
 
 from approval_e2e import rest_bytes, rest_login, rest_with_cookie
-from mcp_e2e import FAILURES, Mcp, expect, rest_json
+from mcp_e2e import FAILURES, Mcp, expect, rest_call, rest_json
 from restart_e2e import free_port, start_server
 
 
@@ -183,6 +183,19 @@ def main() -> int:
                 expect(status == 200 and any(n.endswith(report.name) for n in archive.namelist()),
                        "分享链接可下载包含开发报告的 ZIP")
 
+            # 记忆也受凭证的项目范围约束：乙的凭证读不到甲的那条，甲的凭证列不出乙项目的记忆
+            memory_id = owner.call("guanfu_propose_memory", {
+                "projectId": first, "title": "合并前先备份", "body": "合并前先留一份数据库备份。", "agentId": "agent-first",
+            })["memory"]["id"]
+            rest_json(url, "POST", f"/api/memories/{memory_id}/confirm")
+            expect(other_agent.call("guanfu_get_memory", {"memoryId": memory_id}).get("ok") is False,
+                   "乙的凭证不能读甲项目的记忆")
+            expect(agent.call("guanfu_list_memories", {"projectId": second}).get("ok") is False,
+                   "甲的凭证不能列乙项目的记忆")
+            expect(agent.call("guanfu_get_memory", {"memoryId": memory_id}).get("page", {}).get("text")
+                   == "合并前先留一份数据库备份。",
+                   "甲的凭证读得到甲项目的记忆")
+
             status, _, dev_cookie = rest_login(url, "dev", "dev-e2e-pass")
             assert status == 200
             rest_json(url, "PUT", f"/api/members/{developer}/status", {"disabled": True})
@@ -194,8 +207,25 @@ def main() -> int:
             except urllib.error.HTTPError as error:
                 expect(error.code == 401, "停用成员立即吊销名下 MCP 凭证")
 
+            # 换机带得走记忆，带不走「读哪个本机目录」的授权：授权是按这台机器的人工凭证签的
+            claude = root / "claude" / "memory"
+            claude.mkdir(parents=True)
+            (claude / "MEMORY.md").write_text("- [发布前要验收](verify.md) — 发布前的约定\n", encoding="utf-8")
+            (claude / "verify.md").write_text(
+                "---\nname: verify\ndescription: 发布前的约定\n---\n发布前跑一遍验收脚本，红了就别合。\n",
+                encoding="utf-8")
+            previewed = rest_json(url, "POST", f"/api/projects/{first}/memories/sources/preview",
+                                  {"tool": "Claude", "path": str(claude)})
+            source_id = rest_json(url, "POST", f"/api/projects/{first}/memories/sources", {
+                "tool": "Claude", "path": str(claude), "fingerprint": previewed["fingerprint"],
+                "keys": [item["key"] for item in previewed["fragments"] if item["ticked"]],
+            })["source"]["id"]
+            expect(rest_json(url, "GET", f"/api/projects/{first}/memories/sources")[0].get("state") == "Ready",
+                   "换机之前：来源是就绪的")
+
             rest_json(url, "POST", "/api/workspace/export", {"targetDirectory": str(backup)})
             expect(any((backup / "packages").rglob("*.zip")), "工作区备份包含实际的交付 ZIP")
+            expect(not (backup / ".human-token").exists(), "工作区备份不带人工凭证：换机之后是一把新的")
             # 导出目录本身就是一份数据目录：换机就是把它拷过去、指给观复
             shutil.copytree(backup, restored)
             expect((restored / "guanfu.db").exists(), "工作区导出目录可以直接当数据目录用")
@@ -211,6 +241,40 @@ def main() -> int:
             os.environ["WB_HUMAN_TOKEN"] = (restored / ".human-token").read_text().strip()
             project = rest_json(restored_url, "POST", "/api/projects", {"name": "恢复后可写"})
             expect(bool(project["id"]), "从 SQLite 快照恢复后服务可写")
+
+            # 整库恢复之后：记忆读得到；来源带得过来、授权带不过来
+            restored_owner = Mcp(restored_url)
+            restored_owner.initialize()
+            page = restored_owner.call("guanfu_get_memory", {"memoryId": memory_id})
+            expect(page.get("ok") and page["page"]["text"] == "合并前先留一份数据库备份。", "整库恢复之后记忆读得到")
+
+            def source_state() -> str:
+                listed = rest_json(restored_url, "GET", f"/api/projects/{first}/memories/sources")
+                return next(item for item in listed if item["id"] == source_id)["state"]
+
+            expect(source_state() == "NeedsReauth", "来源带得过来、授权带不过来：换机之后要重新确认")
+            refused = restored_owner.call("guanfu_sync_memories", {"sourceId": source_id})
+            expect(refused.get("ok") is False and "重新确认" in (refused.get("error") or ""),
+                   "没重新确认之前不读文件、不同步 —— 哪怕两台机器的路径字符串一模一样")
+
+            # 在新机器上重新预览、确认：授权签回这台机器。收过的片段默认不再勾，所以确认不靠「收录」
+            moved_store = root / "claude-restored" / "memory"
+            shutil.copytree(claude, moved_store)
+            previewed = rest_json(restored_url, "POST", f"/api/projects/{first}/memories/sources/preview",
+                                  {"tool": "Claude", "path": str(moved_store)})
+            expect(previewed["total"] == 1 and all(item["ticked"] for item in previewed["fragments"]),
+                   "换了位置之后预览：按位置认不出收过的那一段（会再勾一遍）")
+            reconfirm = {"path": str(moved_store), "fingerprint": previewed["fingerprint"]}
+            status, _ = rest_call(restored_url, "POST", f"/api/memories/sources/{source_id}/reconfirm", reconfirm, with_token=False)
+            expect(status == 401, "重新确认来源要人工凭证")
+            status, _ = rest_call(restored_url, "POST", f"/api/memories/sources/{source_id}/reconfirm",
+                                  {"path": str(moved_store), "fingerprint": "0" * 64})
+            expect(status == 400, "指纹不是这个目录刚预览到的：不给确认")
+            confirmed = rest_json(restored_url, "POST", f"/api/memories/sources/{source_id}/reconfirm", reconfirm)
+            expect(confirmed.get("state") == "Ready" and source_state() == "Ready", "重新确认之后来源恢复就绪")
+            synced = restored_owner.call("guanfu_sync_memories", {"sourceId": source_id})
+            expect(synced.get("ok") and synced["sync"]["added"] == 0 and synced["sync"]["unchanged"] == 1,
+                   "重新确认之后可以同步；目录换了位置也认得收过的那一段，不重复建")
         finally:
             stop(server)
 

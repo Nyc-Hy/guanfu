@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Guanfu.Application.Contracts;
 using Guanfu.Application.Services;
 
 namespace Guanfu.Tests;
@@ -68,6 +69,26 @@ public sealed class ListLimitTests
         var (_, total) = await service.ListAsync(database: "shop");
 
         Assert.Equal(0, total);
+    }
+
+    [Fact]
+    public async Task 记忆列表有上限()
+    {
+        using var host = new GuanfuTestHost();
+        var project = await host.Projects.CreateAsync("记忆很多的项目");
+        var memory = new MemoryService(host.Db, host.Clock);
+        for (var i = 0; i < MemoryService.MaxPageSize + 3; i++)
+        {
+            await memory.CreateAsync(project.Id,
+                new MemoryEditInput(Title: $"经验 {i}", Body: $"正文 {i}"), "lanxin");
+        }
+
+        var (items, total) = await memory.ListAsync(project.Id, limit: 10_000);
+
+        // 要多少给多少不行 —— 默认与上限都封顶；没带上的靠总数与翻页
+        Assert.Equal(MemoryService.MaxPageSize, items.Count);
+        Assert.Equal(MemoryService.MaxPageSize + 3, total);
+        Assert.True(MemoryService.DefaultPageSize <= MemoryService.MaxPageSize);
     }
 
     private static DbCallRecordEntry Entry(Guid projectId, string database)

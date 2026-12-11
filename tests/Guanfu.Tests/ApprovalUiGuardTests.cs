@@ -160,6 +160,20 @@ public class ApprovalUiGuardTests
     }
 
     [Fact]
+    public void 资源不存在异常的标识是GUID时不印给人()
+    {
+        var id = Guid.NewGuid();
+        var error = PageError.From(new NotFoundException("记忆版本", id), "加载记忆详情");
+
+        // 人话里说清是什么没了；那串 GUID 页面上看不到，印出来只是噪音
+        Assert.Contains("记忆版本", error.Message);
+        Assert.DoesNotContain(id.ToString(), error.Message);
+
+        // 但不能吞掉：排查时要看得见是哪个标识
+        Assert.Contains(id.ToString(), error.Details);
+    }
+
+    [Fact]
     public void 非法迁移异常带允许列表原文展示()
     {
         var ex = new InvalidStatusTransitionException(

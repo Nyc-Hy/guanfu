@@ -173,7 +173,10 @@ public class UiTextTests
             TaskEventTypes.MilestoneAssigned, TaskEventTypes.TypeChanged, TaskEventTypes.BranchBound,
             TaskEventTypes.DetailsChanged, TaskEventTypes.DeliveryPacked,
             TaskEventTypes.ArtifactDeprecated, TaskEventTypes.ArtifactRestored,
-            TaskEventTypes.DocumentDeprecated, TaskEventTypes.DocumentRestored
+            TaskEventTypes.DocumentDeprecated, TaskEventTypes.DocumentRestored,
+            TaskEventTypes.MemoryProposed, TaskEventTypes.MemoryConfirmed, TaskEventTypes.MemoryRevised,
+            TaskEventTypes.MemoryRetired, TaskEventTypes.MemoryRestored, TaskEventTypes.MemorySuperseded,
+            TaskEventTypes.MemoryRevisionProposed, TaskEventTypes.MemoryRevisionDecided
         ];
         var css = File.ReadAllText(Path.Combine(RepoRoot(), "src", "Guanfu.Web", "wwwroot", "guanfu.css"));
 
@@ -185,6 +188,61 @@ public class UiTextTests
             Assert.StartsWith("wb-ev-", cssClass);
             Assert.Contains($".{cssClass} {{", css);
         });
+    }
+
+    [Theory]
+    [InlineData(MemoryStatus.Pending, "待确认")]
+    [InlineData(MemoryStatus.Active, "使用中")]
+    [InlineData(MemoryStatus.Superseded, "已取代")]
+    [InlineData(MemoryStatus.Retired, "已收起")]
+    public void 记忆的状态有唯一的中文说法(MemoryStatus status, string expected)
+    {
+        Assert.Equal(expected, UiText.MemoryStatusLabel(status));
+        Assert.Equal(expected, UiText.MemoryStatusLabel(status.ToString()));
+        Assert.StartsWith("wb-status-", UiText.MemoryStatusClass(status));
+
+        // 中文说法与枚举名都要能认回来：界面上说中文，接口用枚举名
+        Assert.True(UiText.TryParseMemoryStatus(expected, out var parsed));
+        Assert.Equal(status, parsed);
+        Assert.True(UiText.TryParseMemoryStatus(status.ToString(), out var byName));
+        Assert.Equal(status, byName);
+    }
+
+    [Fact]
+    public void 每个记忆类型都有中文说法且都认得回来()
+    {
+        foreach (var kind in Enum.GetValues<MemoryKind>())
+        {
+            var text = UiText.MemoryKindLabel(kind);
+
+            Assert.False(string.IsNullOrWhiteSpace(text));
+            Assert.NotEqual(kind.ToString(), text);
+            Assert.True(UiText.TryParseMemoryKind(text, out var parsed));
+            Assert.Equal(kind, parsed);
+        }
+
+        // 来源：agent 提议的带上是谁提的
+        Assert.Equal("codex 提议", UiText.MemoryOrigin("agent", "codex"));
+        Assert.Equal("人写的", UiText.MemoryOrigin("human", null));
+    }
+
+    [Theory]
+    [InlineData("memory.proposed", "提议记忆")]
+    [InlineData("memory.confirmed", "确认记忆")]
+    [InlineData("memory.retired", "收起记忆")]
+    [InlineData("memory.revision_proposed", "建议修订记忆")]
+    public void 记忆的事件类型有中文说法(string eventType, string expected)
+    {
+        Assert.Equal(expected, UiText.EventType(eventType));
+    }
+
+    [Theory]
+    [InlineData("guanfu_list_memories", "查看项目记忆")]
+    [InlineData("guanfu_get_memory", "读取记忆正文")]
+    [InlineData("guanfu_propose_memory", "提议项目记忆")]
+    public void 记忆的工具名有中文说法(string tool, string expected)
+    {
+        Assert.Equal(expected, UiText.Tool(tool));
     }
 
     private static string RepoRoot()

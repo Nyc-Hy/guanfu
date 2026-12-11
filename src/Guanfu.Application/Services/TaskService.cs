@@ -251,7 +251,8 @@ public sealed class TaskService(
     IReviewGate? reviewGate = null,
     IProjectSpecService? specService = null,
     ICurrentMemberScope? currentMember = null,
-    IAgentSessionAccessor? agentSessions = null) : ITaskService
+    IAgentSessionAccessor? agentSessions = null,
+    MemoryService? memoryService = null) : ITaskService
 {
     public const int StaleAfterHours = 72;
 
@@ -2024,6 +2025,12 @@ public sealed class TaskService(
             ? await specService.GetEffectiveAsync(task.Id, cancellationToken)
             : await LoadProjectSpecFallbackAsync(task.ProjectId, cancellationToken);
 
+        // 项目记忆的小份索引：跟这个活相关的、人置顶的，只带标题与摘要 —— 正文按需取。
+        // 记忆是回忆层，规矩在规约里；两样一起给，agent 才分得清哪些建议参考、哪些必须照做。
+        var memories = memoryService is not null && includeActivityDetails
+            ? await memoryService.ContextIndexAsync(task.ProjectId, id, cancellationToken: cancellationToken)
+            : null;
+
         return new TaskContextDto(
             ToSummary(task, project, pending.GetValueOrDefault(id)),
             projectContext,
@@ -2032,7 +2039,7 @@ public sealed class TaskService(
             artifacts,
             events.Select(ToEventDto).ToList(),
             TaskStatusMachine.AllowedFrom(task.Status).Select(s => s.ToString()).ToList(),
-            specDto, artifactTotal);
+            specDto, artifactTotal, memories);
     }
 
 

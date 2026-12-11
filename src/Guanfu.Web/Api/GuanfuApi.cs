@@ -1353,6 +1353,9 @@ public static class GuanfuApi
             return result.Ok ? Results.Ok(result) : Results.BadRequest(result);
         });
 
+        // 项目记忆：读开放，裁决类写要人工凭证（挂在这个分组上，错误出口与分类对账都跟着走）。
+        api.MapMemoryApi();
+
         return app;
     }
 

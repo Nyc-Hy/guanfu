@@ -444,7 +444,13 @@ public sealed record TaskContextDto(
     /// 「什么算做完」「提交怎么写」「测试怎么跑」都在这儿。
     /// </summary>
     ProjectSpecDto? Spec = null,
-    int? ArtifactTotal = null);
+    int? ArtifactTotal = null,
+    /// <summary>
+    /// 项目记忆的小份索引：跟这个活相关的、人置顶的，最多几条，只带标题与摘要 ——
+    /// 正文按需用 <c>guanfu_get_memory</c> 取，不往上下文里塞。
+    /// 记忆是回忆层：必须遵守的要求在 <see cref="Spec"/> 里。
+    /// </summary>
+    MemoryIndexDto? Memory = null);
 
 /// <summary>
 /// 交接包：这个活现在是什么样、上一位留下了什么。
@@ -469,7 +475,9 @@ public sealed record HandoffPackDto(
     HandoffInfoDto? Handoff,
     /// <summary>交接链：这个活转过几次手，每次谁交给谁、为什么。</summary>
     IReadOnlyList<HandoffStepDto> HandoffChain,
-    DateTimeOffset GeneratedAt);
+    DateTimeOffset GeneratedAt,
+    /// <summary>项目记忆的小份索引 —— 接手的人得知道「以前为什么这样做」。正文按需取。</summary>
+    MemoryIndexDto? Memory = null);
 
 /// <summary>交接链的一步：谁交给谁、为什么、什么时候。</summary>
 public sealed record HandoffStepDto(
@@ -797,3 +805,235 @@ public sealed record MilestonePendingTaskDto(
     string Title,
     /// <summary>任务状态（英文枚举名，与别处一致）。</summary>
     string Status);
+
+// ---- 项目记忆 ----
+//
+// 记忆是「回忆层」：决策背景、踩过的坑、已验证的做法。必须遵守的要求写在规约里。
+// 对外的形状只有这一份 —— 界面与 MCP 都直接用，别自己抄一份（抄第二份就会漏字段）。
+
+/// <summary>上下文包里的记忆索引项：只带标题、摘要与取正文的入口。</summary>
+public sealed record MemoryIndexItemDto(
+    Guid Id,
+    /// <summary>当前生效的版本。交接要引用版本时用它 —— 条目后来改了，仍能读回现在看到的文字。</summary>
+    Guid VersionId,
+    string Title,
+    string Summary,
+    /// <summary>类型（枚举名）。</summary>
+    string Kind,
+    string? Scope,
+    bool Pinned,
+    /// <summary>
+    /// 这个活之前有人显式引用过的版本（交接时附上的依据）。有就排在最前 ——
+    /// 接手的人先看「上一个 agent 说自己依据的是哪一版」，要用 guanfu_get_memory 带 versionId 才读得回那一版。
+    /// </summary>
+    Guid? ReferencedVersionId = null,
+    /// <summary>引用的那一版之后条目又改过：先看当前版，再决定要不要回看当时的依据。</summary>
+    bool HasNewerVersion = false,
+    /// <summary>条目现在的状态。只有被引用过、且已经不在使用中时才给（已收起 / 已取代 / 待确认）。</summary>
+    string? CurrentStatus = null,
+    /// <summary>当时为什么引用它。</summary>
+    string? Reason = null);
+
+/// <summary>小份记忆索引：条数与摘要长度都有上限，没带完的给总数。</summary>
+public sealed record MemoryIndexDto(
+    IReadOnlyList<MemoryIndexItemDto> Items,
+    /// <summary>使用中的记忆一共多少条（不受这次索引的上限影响）。</summary>
+    int Total,
+    /// <summary>还有没带上的 —— 用 guanfu_list_memories 翻页看其余的。</summary>
+    bool Truncated);
+
+/// <summary>一条记忆的当前状态（索引级，不带正文）。</summary>
+public sealed record MemoryEntryDto(
+    Guid Id,
+    Guid ProjectId,
+    string Title,
+    string Summary,
+    /// <summary>类型（枚举名）。</summary>
+    string Kind,
+    string? Scope,
+    /// <summary>状态（枚举名）。</summary>
+    string Status,
+    Guid? SupersededById,
+    string? SupersededByTitle,
+    Guid? RelatedTaskId,
+    string? RelatedTaskKey,
+    string? RelatedTaskTitle,
+    bool Pinned,
+    Guid VersionId,
+    int Version,
+    /// <summary>来源的标签：agent / human / 以后的原生来源。</summary>
+    string Origin,
+    /// <summary>最早是谁提交的；之后人怎么改都不变。</summary>
+    string OriginAuthor,
+    /// <summary>最近一版是谁提交的。</summary>
+    string Author,
+    string? ConfirmedBy,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt);
+
+/// <summary>记忆的一个版本。列表里的版本不带正文（<see cref="Body"/> 为空），要看的那一版才带。</summary>
+public sealed record MemoryVersionDto(
+    Guid Id,
+    int Number,
+    Guid? ParentVersionId,
+    string Title,
+    string? Summary,
+    string? Body,
+    string Kind,
+    string? Scope,
+    string Status,
+    Guid? SupersededById,
+    bool Pinned,
+    /// <summary>选中的来源原文 / agent 给的证据。人的纠正不会盖掉它。</summary>
+    string? SourceExcerpt,
+    string Author,
+    string? ConfirmedBy,
+    DateTimeOffset SourceTime,
+    DateTimeOffset CreatedAt,
+    string ContentHash,
+    string? Note,
+    Guid? OtherParentVersionId = null);
+
+/// <summary>等人裁决的候选：agent 建议修订一条使用中的记忆。</summary>
+public sealed record MemoryCandidateDto(
+    Guid Id,
+    Guid ProjectId,
+    Guid EntryId,
+    string EntryTitle,
+    /// <summary>候选的种类（枚举名）。</summary>
+    string Kind,
+    Guid BaseVersionId,
+    string? Title,
+    string? Summary,
+    string Body,
+    /// <summary>建议改成的类型；没建议就为空。</summary>
+    string? ProposedKind,
+    string? Scope,
+    string? SourceExcerpt,
+    Guid? RelatedTaskId,
+    string? RelatedTaskKey,
+    string? RelatedTaskTitle,
+    string? SubmittedBy,
+    string Status,
+    string? DecidedBy,
+    DateTimeOffset? DecidedAt,
+    string? Reason,
+    DateTimeOffset CreatedAt,
+    /// <summary>候选提出之后条目又改过 —— 这个候选是跟旧版比的，采纳前先看一眼。</summary>
+    bool Stale,
+    /// <summary>来源有更新的那种候选：出处是哪个文件、哪一段（比较时并排摆出来）。</summary>
+    string? SourceFile = null,
+    string? SourceFragment = null);
+
+/// <summary>一条记忆的详情：当前版本、要看的那一版（可以是历史版本）、版本历史、待裁决的候选。</summary>
+public sealed record MemoryEntryDetailDto(
+    MemoryEntryDto Entry,
+    MemoryVersionDto Current,
+    /// <summary>指定了历史版本时是那一版；没指定就是当前版本。</summary>
+    MemoryVersionDto Selected,
+    IReadOnlyList<MemoryVersionDto> Versions,
+    IReadOnlyList<MemoryCandidateDto> PendingCandidates,
+    /// <summary>哪些任务显式引用过它（哪一版、为什么）。</summary>
+    IReadOnlyList<MemoryReferenceDto>? References = null,
+    /// <summary>最近的读取记录：哪些会话、替哪个活、读的是哪一版的哪一段。</summary>
+    IReadOnlyList<MemoryReadRecordDto>? Reads = null);
+
+/// <summary>正文的一段。没读完时 <see cref="NextCursor"/> 给下一段的位置。</summary>
+public sealed record MemoryPageDto(
+    Guid EntryId,
+    Guid VersionId,
+    int Version,
+    /// <summary>读的是不是当前版本。读历史版本时 <see cref="CurrentStatus"/> 说明它现在算不算数。</summary>
+    bool IsCurrent,
+    string? CurrentStatus,
+    Guid CurrentVersionId,
+    string Title,
+    string Text,
+    /// <summary>正文一共多少个 Unicode 码点（不受分段影响）。</summary>
+    int TotalChars,
+    string? NextCursor,
+
+    /// <summary>这一版的来源摘录 / agent 当初给的证据。没有就是空。</summary>
+    string? SourceExcerpt = null,
+
+    /// <summary>
+    /// 这条记忆的逻辑来源：哪个工具、哪个相对位置、哪一段。只有相对位置 —— 本机的绝对路径不出去。
+    /// 换机接手的 agent 能说出「这个结论是从哪来的」。出处跟着条目走，不跟着版本。
+    /// </summary>
+    IReadOnlyList<MemorySourceRefDto>? Sources = null,
+    string? Origin = null,
+    string? OriginAuthor = null,
+    DateTimeOffset? SourceTime = null);
+
+/// <summary>一条记忆的一处逻辑来源。</summary>
+public sealed record MemorySourceRefDto(
+    /// <summary>来源的中文名（Claude Code 记忆 / Codex 记忆）。</summary>
+    string Tool,
+
+    /// <summary>来源根目录下的相对位置；从记忆包合进来、还没有本机来源的写「记忆包」。</summary>
+    string File,
+    string Fragment,
+    string? RelativePath = null);
+
+/// <summary>改一条记忆的内容：给了的才改，没给的保持原样。</summary>
+public sealed record MemoryEditInput(
+    string? Title = null,
+    string? Body = null,
+    string? Summary = null,
+    MemoryKind? Kind = null,
+    string? Scope = null,
+    string? SourceExcerpt = null);
+
+/// <summary>「待确认」视图要处理的数：新提议的条目 + 等着裁决的修订候选。</summary>
+public sealed record MemoryReviewSummaryDto(int PendingEntries, int PendingCandidates);
+
+/// <summary>
+/// 一条读取记录。<see cref="Outcome"/> 是「已返回」时，说的是观复在某次成功的响应里带出去了
+/// <see cref="Version"/> 版的这一项 / 这一段（正文从第 <see cref="Offset"/> 个码点起的 <see cref="Chars"/> 个）。
+/// 客户端收没收到、用没用，观复认定不了。认不出调用方时 <see cref="Caller"/> 与 <see cref="AgentId"/> 都是空的。
+/// </summary>
+public sealed record MemoryReadRecordDto(
+    Guid Id,
+    Guid EntryId,
+    Guid VersionId,
+    int Version,
+    Guid? TaskId,
+    string? TaskKey,
+    string? TaskTitle,
+    /// <summary>Index（索引里的一项）/ Body（正文的一段）。</summary>
+    string Form,
+    /// <summary>Returned / Failed / Cancelled。</summary>
+    string Outcome,
+    string Tool,
+    string? Caller,
+    string? AgentId,
+    int Offset,
+    int Chars,
+    DateTimeOffset At);
+
+/// <summary>任务对一条记忆某个版本的显式引用。</summary>
+public sealed record MemoryReferenceDto(
+    Guid Id,
+    Guid ProjectId,
+    Guid TaskId,
+    string? TaskKey,
+    string? TaskTitle,
+    Guid EntryId,
+    string EntryTitle,
+    Guid VersionId,
+    int Version,
+    /// <summary>引用的那一版是不是还是当前版。</summary>
+    bool IsCurrent,
+    string? Reason,
+    string By,
+    DateTimeOffset CreatedAt);
+
+/// <summary>两条记忆「同名不同结论」或「文字相近」—— 都留着，由人比较。</summary>
+public sealed record MemoryConflictDto(
+    Guid EntryId,
+    Guid OtherId,
+    string OtherTitle,
+    int OtherVersion,
+    string OtherStatus,
+    /// <summary>凭什么说它们该比一比：同名不同结论 / 文字相近。</summary>
+    string Basis);

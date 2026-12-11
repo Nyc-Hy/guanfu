@@ -1,0 +1,752 @@
+@* 「待确认」视图：agent 新提的条目、来源文件的更新、等着裁决的修订建议，集中处理。
+   支持批量确认 / 忽略；候选先并排比较，再采纳、改完再采纳或忽略。
+   新提议跟项目里已有的条目同名不同结论、或文字相近时标出来 —— 两条都留着，由人并排比较后定。
+   这里的每个动作都是人的裁决 —— 要人工凭证；归档的项目不收新提议，也就没有要裁决的。 *@
+@inject IServiceScopeFactory ScopeFactory
+
+<TransientNotice Error="Error" />
+
+@if (Loading)
+{
+    <p class="wb-muted">加载中…</p>
+}
+else if (LoadError is not null)
+{
+    <ErrorNotice Error="LoadError" />
+}
+else if (Entries.Count == 0 && Candidates.Count == 0)
+{
+    <p class="wb-muted">没有要处理的：agent 新提的经验和修订建议会出现在这里。</p>
+}
+else
+{
+    <div class="wb-panel wb-toolbar">
+        <div class="wb-form-row">
+            <label class="wb-check">
+                <input type="checkbox" checked="@AllSelected" disabled="@Busy" @onchange="ToggleSelectAll" />
+                全选本页
+            </label>
+            <span class="wb-chip">已选 @(_selectedEntries.Count + _selectedCandidates.Count) 条</span>
+            <button type="button" class="wb-btn wb-btn-primary" disabled="@(Busy || _selectedEntries.Count == 0)"
+                    @onclick="ConfirmSelectedAsync">确认选中的提议（@_selectedEntries.Count）</button>
+            <button type="button" class="wb-btn" disabled="@(Busy || _selectedEntries.Count == 0)"
+                    @onclick="IgnoreSelectedEntriesAsync">忽略选中的提议</button>
+            <button type="button" class="wb-btn wb-btn-primary" disabled="@(Busy || _selectedCandidates.Count == 0)"
+                    @onclick="AcceptSelectedAsync">采纳选中的修订（@_selectedCandidates.Count）</button>
+            <button type="button" class="wb-btn" disabled="@(Busy || _selectedCandidates.Count == 0)"
+                    @onclick="IgnoreSelectedCandidatesAsync">忽略选中的修订</button>
+        </div>
+    </div>
+
+    @if (Entries.Count > 0)
+    {
+        <h4>新提议（@EntryTotal）</h4>
+        <p class="wb-hint">人确认之后才进入使用中，别的会话才读得到。想改一改再确认的，点开详情。</p>
+        <div class="wb-table-scroll">
+            <table class="wb-table">
+                <thead>
+                    <tr>
+                        <th class="wb-col-nowrap"></th>
+                        <th class="wb-col-memory-title">标题</th>
+                        <th class="wb-col-nowrap">类型</th>
+                        <th class="wb-col-nowrap">谁提的</th>
+                        <th>关联任务</th>
+                        <th class="wb-col-nowrap">时间</th>
+                        <th class="wb-col-memory-verdict">要比较</th>
+                        <th class="wb-col-nowrap"></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var entry in Entries)
+                    {
+                        <tr>
+                            <td class="wb-col-nowrap">
+                                <input type="checkbox" checked="@_selectedEntries.Contains(entry.Id)" disabled="@Busy"
+                                       aria-label="选入批量" @onchange="() => ToggleEntry(entry.Id)" />
+                            </td>
+                            <td class="wb-col-memory-title">
+                                <button type="button" class="wb-btn wb-btn-link wb-link-title" @onclick="() => OpenEntryAsync(entry.Id)">@entry.Title</button>
+                                <span class="wb-cell-preview wb-muted" title="@entry.Summary">@entry.Summary</span>
+                            </td>
+                            <td class="wb-col-nowrap"><span class="wb-chip">@UiText.MemoryKindLabel(entry.Kind)</span></td>
+                            <td class="wb-col-nowrap">@entry.OriginAuthor</td>
+                            <td>@(entry.RelatedTaskKey is null ? "—" : UiText.TaskRef(entry.RelatedTaskKey, entry.RelatedTaskTitle))</td>
+                            <td class="wb-col-nowrap" title="@UiText.AbsoluteTime(entry.CreatedAt, withSeconds: true)">@UiText.AbsoluteTime(entry.CreatedAt)</td>
+                            <td class="wb-col-memory-verdict">
+                                @foreach (var conflict in ConflictsOf(entry.Id))
+                                {
+                                    <div>
+                                        <span class="wb-tag wb-tag-warn">@conflict.Basis</span>
+                                        <button type="button" class="wb-btn wb-btn-link" disabled="@Busy"
+                                                @onclick="() => CompareConflictAsync(entry.Id, conflict)">跟「@conflict.OtherTitle」并排比较</button>
+                                    </div>
+                                }
+                            </td>
+                            <td class="wb-col-nowrap wb-history-actions">
+                                <button type="button" class="wb-btn wb-btn-link" disabled="@Busy" @onclick="() => OpenEntryAsync(entry.Id)">看详情并确认</button>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        <ListPager Label="新提议" PageIndex="EntryPageIndex" PageSize="EntryPageSize" TotalCount="EntryTotal" Loading="Loading"
+                   PageIndexChanged="OnEntryPageChanged" PageSizeChanged="OnEntryPageSizeChanged" />
+
+        @* 两条说法相近：并排摆出来，由人定 —— 各补适用范围后都留着、用新的取代旧的、或不要新的 *@
+        @if (_conflict is { } pair && _conflictLeft is { } left && _conflictRight is { } right)
+        {
+            <section class="wb-panel wb-panel-quiet" aria-label="并排比较">
+                <div class="wb-card-head">
+                    <div>
+                        <h4>@pair.Conflict.Basis：两条都留着，由你定</h4>
+                        <p class="wb-hint">
+                            说法相反时通常是适用条件不同，或者其中一条过时了、写错了。
+                            可以各补一句适用范围后两条都留；也可以确认新的一条，用它取代旧的那条。
+                        </p>
+                    </div>
+                    <button type="button" class="wb-btn" disabled="@Busy" @onclick="() => _conflict = null">收起</button>
+                </div>
+                <div class="wb-compare">
+                    <div class="wb-compare-col">
+                        <strong>@left.Entry.Title</strong>
+                        <span class="wb-chip @UiText.MemoryStatusClass(left.Entry.Status)">@UiText.MemoryStatusLabel(left.Entry.Status)</span>
+                        <p class="wb-muted">
+                            第 @left.Current.Number 版 · 来源：@UiText.MemoryOrigin(left.Entry.Origin, left.Entry.OriginAuthor)
+                            · @UiText.AbsoluteTime(left.Current.CreatedAt)
+                        </p>
+                        <pre class="wb-compare-body">@left.Current.Body</pre>
+                        <div class="wb-field-row wb-mt-2">
+                            <label class="wb-label" for="memory-compare-left-scope">适用范围</label>
+                            <input id="memory-compare-left-scope" class="wb-input" maxlength="@MemoryRules.ScopeMaxLength" @bind="LeftScope"
+                                   placeholder="这条在什么前提下成立" disabled="@Busy" />
+                        </div>
+                    </div>
+                    <div class="wb-compare-col">
+                        <strong>@right.Entry.Title</strong>
+                        <span class="wb-chip @UiText.MemoryStatusClass(right.Entry.Status)">@UiText.MemoryStatusLabel(right.Entry.Status)</span>
+                        <p class="wb-muted">
+                            来源：@UiText.MemoryOrigin(right.Entry.Origin, right.Entry.OriginAuthor)
+                            · @UiText.AbsoluteTime(right.Entry.CreatedAt)
+                        </p>
+                        <pre class="wb-compare-body">@right.Current.Body</pre>
+                        <div class="wb-field-row wb-mt-2">
+                            <label class="wb-label" for="memory-compare-right-scope">适用范围</label>
+                            <input id="memory-compare-right-scope" class="wb-input" maxlength="@MemoryRules.ScopeMaxLength" @bind="RightScope"
+                                   placeholder="这条在什么前提下成立" disabled="@Busy" />
+                        </div>
+                    </div>
+                </div>
+                <div class="wb-form-row wb-mt-3">
+                    <button type="button" class="wb-btn wb-btn-primary" disabled="@Busy" @onclick="() => KeepBothAsync(left, right)">两条都留，按上面的适用范围</button>
+                    <button type="button" class="wb-btn wb-btn-danger" disabled="@Busy" @onclick="() => ReplaceAsync(left, right)">确认新的，用它取代「@left.Entry.Title」</button>
+                    <button type="button" class="wb-btn" disabled="@Busy" @onclick="() => IgnoreNewAsync(right)">不要新提出的这条</button>
+                </div>
+            </section>
+        }
+    }
+
+    @if (Candidates.Count > 0)
+    {
+        <h4>等着裁决的（@CandidateTotal）</h4>
+        <p class="wb-hint">候选不动条目 —— 裁决之前大家读到的还是原来确认过的那一版。</p>
+        @foreach (var candidate in Candidates)
+        {
+            var fromSource = Enum.TryParse<MemoryCandidateKind>(candidate.Kind, out var parsedKind) && parsedKind == MemoryCandidateKind.SourceUpdate;
+            <section class="wb-panel wb-panel-quiet" @key="candidate.Id">
+                <div class="wb-card-head">
+                    <div>
+                        <h4>
+                            <span class="wb-chip">@UiText.MemoryCandidateKindLabel(candidate.Kind)</span>
+                            <button type="button" class="wb-btn wb-btn-link wb-link-title" @onclick="() => OpenEntryAsync(candidate.EntryId)">「@candidate.EntryTitle」</button>
+                        </h4>
+                        <p class="wb-muted">
+                            @CandidateMeta(candidate)
+                            @if (candidate.SourceFile is not null)
+                            {
+                                <span>· 出处：@candidate.SourceFile@(candidate.SourceFragment is null ? "" : $" {candidate.SourceFragment}")</span>
+                            }
+                            @if (candidate.Stale)
+                            {
+                                <span class="wb-tag wb-tag-warn">这条记忆在候选提出之后改过</span>
+                            }
+                        </p>
+                        @if (fromSource)
+                        {
+                            <p class="wb-hint">
+                                来源文件里这一段改了。采纳 = 跟上来源的新内容（成一版新的，旧的留着）；
+                                忽略 = 不要这一版，来源原文不再变的话就不提醒了。
+                            </p>
+                        }
+                    </div>
+                    <label class="wb-check">
+                        <input type="checkbox" checked="@_selectedCandidates.Contains(candidate.Id)" disabled="@Busy"
+                               aria-label="选入批量" @onchange="() => ToggleCandidate(candidate.Id)" />
+                        选入批量
+                    </label>
+                </div>
+
+                <ul class="wb-plain-list">
+                    @if (candidate.Title is not null && candidate.Title != CurrentTitles.GetValueOrDefault(candidate.EntryId))
+                    {
+                        <li>标题改为：@candidate.Title</li>
+                    }
+                    @if (candidate.ProposedKind is not null && CurrentKinds.GetValueOrDefault(candidate.EntryId) is { } currentKind
+                         && currentKind != candidate.ProposedKind)
+                    {
+                        <li>类型改为：@UiText.MemoryKindLabel(candidate.ProposedKind)</li>
+                    }
+                    @if (candidate.Scope is not null && candidate.Scope != CurrentScopes.GetValueOrDefault(candidate.EntryId))
+                    {
+                        <li>适用范围改为：@(candidate.Scope.Length == 0 ? "（清空）" : candidate.Scope)</li>
+                    }
+                </ul>
+
+                @if (_tweaking == candidate.Id)
+                {
+                    <div class="wb-field-row">
+                        <label class="wb-label" for="memory-tweak-title-@candidate.Id">标题</label>
+                        <input id="memory-tweak-title-@candidate.Id" class="wb-input" maxlength="@MemoryRules.TitleMaxLength" @bind="TweakTitle" />
+                    </div>
+                    <div class="wb-field-row">
+                        <label class="wb-label" for="memory-tweak-body-@candidate.Id">正文</label>
+                        <textarea id="memory-tweak-body-@candidate.Id" class="wb-input wb-textarea" rows="8" @bind="TweakBody"></textarea>
+                    </div>
+                    <div class="wb-field-row">
+                        <label class="wb-label" for="memory-tweak-summary-@candidate.Id">摘要</label>
+                        <input id="memory-tweak-summary-@candidate.Id" class="wb-input" maxlength="@MemoryRules.SummaryMaxLength" @bind="TweakSummary" />
+                    </div>
+                    <div class="wb-field-row">
+                        <label class="wb-label" for="memory-tweak-kind-@candidate.Id">类型</label>
+                        <select id="memory-tweak-kind-@candidate.Id" class="wb-input" value="@TweakKind" @onchange="OnTweakKindChanged">
+                            @foreach (var kind in Enum.GetValues<MemoryKind>())
+                            {
+                                <option value="@kind">@UiText.MemoryKindLabel(kind)</option>
+                            }
+                        </select>
+                        <label class="wb-label" for="memory-tweak-scope-@candidate.Id">适用范围</label>
+                        <input id="memory-tweak-scope-@candidate.Id" class="wb-input" maxlength="@MemoryRules.ScopeMaxLength" @bind="TweakScope" />
+                    </div>
+                    <div class="wb-form-row wb-mt-2">
+                        <button type="button" class="wb-btn wb-btn-primary" disabled="@(Busy || string.IsNullOrWhiteSpace(TweakBody))"
+                                @onclick="() => SaveTweakAsync(candidate)">保存并采纳</button>
+                        <button type="button" class="wb-btn" disabled="@Busy" @onclick="() => _tweaking = null">取消</button>
+                    </div>
+                }
+                else if (_expanded == candidate.Id)
+                {
+                    <ErrorNotice Error="LoadError" />
+                    @if (_compared is { } current)
+                    {
+                        <div class="wb-compare">
+                            <div class="wb-compare-col">
+                                <strong>现在算数的</strong>
+                                <p class="wb-muted">
+                                    第 @current.Current.Number 版 · @(current.Current.ConfirmedBy ?? "还没人确认") 确认
+                                    @(string.IsNullOrWhiteSpace(current.Current.Scope) ? "" : $" · 适用范围：{current.Current.Scope}")
+                                </p>
+                                <pre class="wb-compare-body">@current.Current.Body</pre>
+                            </div>
+                            <div class="wb-compare-col">
+                                <strong>@(fromSource ? "来源现在写的" : "建议改成的")</strong>
+                                <p class="wb-muted">
+                                    @CandidateMeta(candidate)
+                                    @if (candidate.SourceFile is not null)
+                                    {
+                                        <span>· @candidate.SourceFile@(candidate.SourceFragment is null ? "" : $" {candidate.SourceFragment}")</span>
+                                    }
+                                </p>
+                                <pre class="wb-compare-body">@candidate.Body</pre>
+                            </div>
+                        </div>
+                    }
+                    @if (_diff is { } lines)
+                    {
+                        <p class="wb-hint wb-mt-2">逐行差异：现在的版本（删掉的行）→ 候选（加上的行）。</p>
+                        <pre class="wb-doc-diff">@foreach (var line in lines)
+                                {
+                                    <span class="wb-diff-@line.Css">@(line.Text.Length == 0 ? " " : line.Text)</span>
+                                }</pre>
+                    }
+                    <div class="wb-form-row wb-mt-2">
+                        <button type="button" class="wb-btn" disabled="@Busy" @onclick="() => _expanded = null">收起比较</button>
+                    </div>
+                }
+
+                @if (_tweaking != candidate.Id)
+                {
+                    <div class="wb-form-row">
+                        <button type="button" class="wb-btn wb-btn-link" disabled="@Busy" @onclick="() => CompareAsync(candidate)">@( _expanded == candidate.Id ? "收起比较" : "比较")</button>
+                        @if (candidate.Stale)
+                        {
+                            <span class="wb-hint">建议是跟旧版比的，不能直接采纳；对照现在的内容后用「改完再采纳」。</span>
+                        }
+                        else
+                        {
+                            <button type="button" class="wb-btn wb-btn-primary wb-btn-sm" disabled="@Busy"
+                                    @onclick="() => DecideAsync(candidate, accept: true)">@(fromSource ? "采纳来源的新内容" : "采纳")</button>
+                        }
+                        <button type="button" class="wb-btn wb-btn-sm" disabled="@Busy" @onclick="() => StartTweak(candidate)">改完再采纳</button>
+                        <button type="button" class="wb-btn wb-btn-sm" disabled="@Busy"
+                                @onclick="() => DecideAsync(candidate, accept: false)">忽略</button>
+                    </div>
+                }
+            </section>
+        }
+        <ListPager Label="等着裁决的" PageIndex="CandidatePageIndex" PageSize="CandidatePageSize" TotalCount="CandidateTotal" Loading="Loading"
+                   PageIndexChanged="OnCandidatePageChanged" PageSizeChanged="OnCandidatePageSizeChanged" />
+    }
+}
+
+@code {
+    [Parameter, EditorRequired] public Guid ProjectId { get; set; }
+    [Parameter] public Func<string, bool> RequireHuman { get; set; } = _ => false;
+    [Parameter] public int RefreshKey { get; set; }
+    [Parameter] public EventCallback Changed { get; set; }
+    [Parameter] public EventCallback<Guid> OpenEntryRequested { get; set; }
+
+    private IReadOnlyList<MemoryEntryDto> Entries { get; set; } = [];
+    private IReadOnlyList<MemoryCandidateDto> Candidates { get; set; } = [];
+    private HashSet<Guid> _selectedEntries = [];
+    private HashSet<Guid> _selectedCandidates = [];
+
+    // 两张表各自分页：角标给的是全量，页里只是其中一页 —— 不分页的话「还有 57 条要处理」会显示成 20 条，
+    // 翻不到的那 37 条就静悄悄没人管了。选中只认当前页（换了页就不算数），批量按钮上写的是本页的数。
+    private int EntryPageIndex { get; set; }
+    private int EntryPageSize { get; set; } = ListPager.DefaultSize;
+    private int EntryTotal { get; set; }
+    private int CandidatePageIndex { get; set; }
+    private int CandidatePageSize { get; set; } = ListPager.DefaultSize;
+    private int CandidateTotal { get; set; }
+
+    // 条目现在的样子：列「建议改了什么」时要跟它比
+    private Dictionary<Guid, string> CurrentTitles { get; set; } = [];
+    private Dictionary<Guid, string> CurrentKinds { get; set; } = [];
+    private Dictionary<Guid, string?> CurrentScopes { get; set; } = [];
+
+    private Guid _loadedProject;
+    private int _loadedKey = -1;
+    private bool Loading { get; set; }
+    private bool Busy { get; set; }
+    private PageError? Error { get; set; }
+    private PageError? LoadError { get; set; }
+
+    private Guid? _expanded;
+    private IReadOnlyList<TextDiffLine>? _diff;
+    private MemoryEntryDetailDto? _compared;
+
+    // 新提议与项目里已有条目的比较：哪一对在比、两边各是什么
+    private IReadOnlyList<MemoryConflictDto> Conflicts { get; set; } = [];
+    private (Guid EntryId, MemoryConflictDto Conflict)? _conflict;
+    private MemoryEntryDetailDto? _conflictLeft;
+    private MemoryEntryDetailDto? _conflictRight;
+    private string LeftScope { get; set; } = string.Empty;
+    private string RightScope { get; set; } = string.Empty;
+
+    private Guid? _tweaking;
+    private string TweakTitle { get; set; } = string.Empty;
+    private string TweakBody { get; set; } = string.Empty;
+    private string TweakSummary { get; set; } = string.Empty;
+    private string TweakKind { get; set; } = nameof(MemoryKind.Practice);
+    private string TweakScope { get; set; } = string.Empty;
+
+    private static string CandidateMeta(MemoryCandidateDto candidate)
+    {
+        var line = $"{candidate.SubmittedBy ?? "agent"} · {UiText.AbsoluteTime(candidate.CreatedAt)}";
+        return candidate.RelatedTaskKey is null
+            ? line
+            : $"{line} · {UiText.TaskRef(candidate.RelatedTaskKey, candidate.RelatedTaskTitle)}";
+    }
+
+    private List<MemoryConflictDto> ConflictsOf(Guid entryId) => Conflicts.Where(c => c.EntryId == entryId).ToList();
+
+    private bool AllSelected =>
+        Entries.Count + Candidates.Count > 0 && _selectedEntries.Count == Entries.Count && _selectedCandidates.Count == Candidates.Count;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loadedProject == ProjectId && _loadedKey == RefreshKey)
+        {
+            return;
+        }
+
+        _loadedProject = ProjectId;
+        _loadedKey = RefreshKey;
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
+        Loading = true;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var memory = scope.ServiceProvider.GetRequiredService<MemoryService>();
+
+            var (entries, entryTotal) = await memory.ListAsync(
+                ProjectId, status: MemoryStatus.Pending, offset: EntryPageIndex * EntryPageSize, limit: EntryPageSize);
+            if (entries.Count == 0 && entryTotal > 0 && EntryPageIndex > 0)
+            {
+                // 这一页刚被裁决空了：退回第一页，别让人对着空表以为全处理完了
+                EntryPageIndex = 0;
+                (entries, entryTotal) = await memory.ListAsync(ProjectId, status: MemoryStatus.Pending, limit: EntryPageSize);
+            }
+
+            var (candidates, candidateTotal) = await memory.ListCandidatesAsync(
+                ProjectId, offset: CandidatePageIndex * CandidatePageSize, limit: CandidatePageSize);
+            if (candidates.Count == 0 && candidateTotal > 0 && CandidatePageIndex > 0)
+            {
+                CandidatePageIndex = 0;
+                (candidates, candidateTotal) = await memory.ListCandidatesAsync(ProjectId, limit: CandidatePageSize);
+            }
+
+            // 候选说的是「改成什么」，要跟条目现在的样子比：按标识精确取这一页候选挂着的那几条，
+            // 不靠「前 100 条使用中的」——条目多了、或者条目已收起 / 待确认，就会把「没变」说成「改了」
+            var current = await memory.GetManyAsync(ProjectId, candidates.Select(c => c.EntryId).ToList());
+
+            // 新提议里哪些跟项目里别的条目同名不同结论、或文字相近 —— 只是提示，两条都留着
+            Conflicts = entries.Count == 0 ? [] : await memory.ConflictsAsync(ProjectId, entries.Select(e => e.Id).ToList());
+            Entries = entries;
+            EntryTotal = entryTotal;
+            Candidates = candidates;
+            CandidateTotal = candidateTotal;
+            CurrentTitles = current.ToDictionary(e => e.Id, e => e.Title);
+            CurrentKinds = current.ToDictionary(e => e.Id, e => e.Kind);
+            CurrentScopes = current.ToDictionary(e => e.Id, e => e.Scope);
+            _selectedEntries.IntersectWith(entries.Select(e => e.Id));
+            _selectedCandidates.IntersectWith(candidates.Select(c => c.Id));
+            _expanded = null;
+            _tweaking = null;
+            _diff = null;
+            _compared = null;
+            _conflict = null;
+            _conflictLeft = null;
+            _conflictRight = null;
+            LoadError = null;
+        }
+        catch (Exception ex)
+        {
+            LoadError = PageError.From(ex, "加载待确认的记忆");
+        }
+        finally
+        {
+            Loading = false;
+        }
+    }
+
+    private Task OnEntryPageChanged(int index)
+    {
+        EntryPageIndex = index;
+        return ReloadAsync();
+    }
+
+    private Task OnEntryPageSizeChanged(int size)
+    {
+        EntryPageSize = size;
+        EntryPageIndex = 0;
+        return ReloadAsync();
+    }
+
+    private Task OnCandidatePageChanged(int index)
+    {
+        CandidatePageIndex = index;
+        return ReloadAsync();
+    }
+
+    private Task OnCandidatePageSizeChanged(int size)
+    {
+        CandidatePageSize = size;
+        CandidatePageIndex = 0;
+        return ReloadAsync();
+    }
+
+    private Task OpenEntryAsync(Guid entryId) => OpenEntryRequested.InvokeAsync(entryId);
+
+    private void ToggleEntry(Guid id)
+    {
+        if (!_selectedEntries.Remove(id))
+        {
+            _selectedEntries.Add(id);
+        }
+    }
+
+    private void ToggleCandidate(Guid id)
+    {
+        if (!_selectedCandidates.Remove(id))
+        {
+            _selectedCandidates.Add(id);
+        }
+    }
+
+    private void ToggleSelectAll()
+    {
+        if (AllSelected)
+        {
+            _selectedEntries.Clear();
+            _selectedCandidates.Clear();
+        }
+        else
+        {
+            _selectedEntries = Entries.Select(e => e.Id).ToHashSet();
+            _selectedCandidates = Candidates.Select(c => c.Id).ToHashSet();
+        }
+    }
+
+    private Task OnTweakKindChanged(ChangeEventArgs args)
+    {
+        TweakKind = args.Value?.ToString() ?? TweakKind;
+        return Task.CompletedTask;
+    }
+
+    private Task ConfirmSelectedAsync() => BatchAsync("确认记忆", _selectedEntries.ToList(), (memory, id) =>
+        memory.ConfirmAsync(id), "确认");
+
+    private Task IgnoreSelectedEntriesAsync() => BatchAsync("忽略提议", _selectedEntries.ToList(), (memory, id) =>
+        memory.RetireAsync(id, reason: "忽略了这条提议"), "忽略");
+
+    private Task AcceptSelectedAsync() => BatchAsync("采纳修订", _selectedCandidates.ToList(), (memory, id) =>
+        memory.DecideCandidateAsync(id, accept: true), "采纳");
+
+    private Task IgnoreSelectedCandidatesAsync() => BatchAsync("忽略修订", _selectedCandidates.ToList(), (memory, id) =>
+        memory.DecideCandidateAsync(id, accept: false), "忽略");
+
+    /// <summary>
+    /// 批量裁决：一条失败不牵连其它的，做成了几条、没做成几条都说清。
+    /// 忽略的修订建议在界面上不占位，所以按 id 批量时也只认 id。
+    /// </summary>
+    private async Task BatchAsync(string what, List<Guid> ids, Func<MemoryService, Guid, Task> work, string verb)
+    {
+        if (Busy || ids.Count == 0 || !RequireHuman(what))
+        {
+            return;
+        }
+
+        Busy = true;
+        Error = null;
+        var done = 0;
+        var failed = new List<string>();
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var memory = scope.ServiceProvider.GetRequiredService<MemoryService>();
+            foreach (var id in ids)
+            {
+                try
+                {
+                    await work(memory, id);
+                    done++;
+                }
+                catch (Exception ex) when (ex is GuanfuException or NotFoundException)
+                {
+                    failed.Add(ex.Message);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, what);
+        }
+        finally
+        {
+            Busy = false;
+        }
+
+        if (done > 0)
+        {
+            await Changed.InvokeAsync();
+            await ReloadAsync();
+        }
+
+        Error = failed.Count == 0
+            ? done > 0 ? PageError.Notice($"已{verb} {done} 条") : null
+            : PageError.Simple($"{verb}了 {done} 条，{failed.Count} 条没成：{string.Join("；", failed.Distinct())}");
+    }
+
+    private Task DecideAsync(MemoryCandidateDto candidate, bool accept) => BatchAsync(
+        accept ? "采纳修订" : "忽略修订", [candidate.Id], (memory, id) => memory.DecideCandidateAsync(id, accept), accept ? "采纳" : "忽略");
+
+    private void StartTweak(MemoryCandidateDto candidate)
+    {
+        if (Busy || !RequireHuman("采纳修订"))
+        {
+            return;
+        }
+
+        _tweaking = candidate.Id;
+        _expanded = null;
+        Error = null;
+        TweakTitle = candidate.Title ?? CurrentTitles.GetValueOrDefault(candidate.EntryId) ?? string.Empty;
+        TweakBody = candidate.Body;
+        TweakSummary = candidate.Summary ?? string.Empty;
+        TweakKind = candidate.ProposedKind?.ToString() ?? CurrentKinds.GetValueOrDefault(candidate.EntryId) ?? nameof(MemoryKind.Practice);
+        TweakScope = candidate.Scope ?? CurrentScopes.GetValueOrDefault(candidate.EntryId) ?? string.Empty;
+    }
+
+    /// <summary>
+    /// 改完再采纳：表单里是建议的内容，人可以改。条目没变过的走「采纳候选」；
+    /// 条目在建议提出之后改过的，候选不能直接采纳 —— 改成由人发起的一次修订，写的是改好的内容。
+    /// </summary>
+    private async Task SaveTweakAsync(MemoryCandidateDto candidate)
+    {
+        if (Busy || !RequireHuman("采纳修订"))
+        {
+            return;
+        }
+
+        var kind = Enum.TryParse<MemoryKind>(TweakKind, out var parsedKind)
+            ? parsedKind
+            : Enum.TryParse<MemoryKind>(CurrentKinds.GetValueOrDefault(candidate.EntryId), out var currentKind)
+                ? currentKind
+                : MemoryKind.Practice;
+        var scopeText = TweakScope.Trim();
+        var input = new MemoryEditInput(
+            Title: TweakTitle, Body: TweakBody, Summary: TweakSummary.Trim(), Kind: kind,
+            Scope: scopeText.Length == 0 ? null : scopeText,
+            SourceExcerpt: candidate.SourceExcerpt);
+
+        Busy = true;
+        Error = null;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var memory = scope.ServiceProvider.GetRequiredService<MemoryService>();
+            if (candidate.Stale)
+            {
+                await memory.ReviseAsync(candidate.EntryId, input, note: "按修订建议改写");
+                await memory.DecideCandidateAsync(candidate.Id, accept: false, note: "已按建议改写");
+            }
+            else
+            {
+                await memory.DecideCandidateAsync(candidate.Id, accept: true, edit: input, note: "采纳时改过");
+            }
+
+            _tweaking = null;
+            Error = PageError.Notice("已采纳");
+            await Changed.InvokeAsync();
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, "采纳修订");
+        }
+        finally
+        {
+            Busy = false;
+        }
+    }
+
+    /// <summary>把两条说法相近的并排摆出来：左边是项目里已有的那一条，右边是新提出的这一条。</summary>
+    private async Task CompareConflictAsync(Guid entryId, MemoryConflictDto conflict)
+    {
+        _conflict = (entryId, conflict);
+        _expanded = null;
+        _tweaking = null;
+        LoadError = null;
+        Busy = true;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var memory = scope.ServiceProvider.GetRequiredService<MemoryService>();
+            _conflictLeft = await memory.GetAsync(conflict.OtherId);
+            _conflictRight = await memory.GetAsync(entryId);
+            LeftScope = _conflictLeft.Current.Scope ?? string.Empty;
+            RightScope = _conflictRight.Current.Scope ?? string.Empty;
+        }
+        catch (Exception ex)
+        {
+            _conflict = null;
+            LoadError = PageError.From(ex, "比较两条记忆");
+        }
+        finally
+        {
+            Busy = false;
+        }
+    }
+
+    /// <summary>两条都留：适用条件不同就各写清自己的适用范围，新提出的这条确认进入使用中。</summary>
+    private Task KeepBothAsync(MemoryEntryDetailDto left, MemoryEntryDetailDto right) => ResolveConflictAsync("比较记忆", async memory =>
+    {
+        var leftScope = LeftScope.Trim();
+        if (leftScope != (left.Current.Scope ?? string.Empty))
+        {
+            await memory.ReviseAsync(left.Entry.Id, new MemoryEditInput(Scope: leftScope.Length == 0 ? null : leftScope),
+                expectedVersionId: left.Entry.VersionId, note: "比较时补了适用范围");
+        }
+
+        var rightScope = RightScope.Trim();
+        await memory.ConfirmAsync(right.Entry.Id, expectedVersionId: right.Entry.VersionId,
+            edit: rightScope == (right.Current.Scope ?? string.Empty)
+                ? null
+                : new MemoryEditInput(Scope: rightScope.Length == 0 ? null : rightScope),
+            note: "比较时补了适用范围");
+    }, "两条都留着，各写了适用范围");
+
+    /// <summary>新的那条是对的：确认它，再让它取代旧的那条（两条都留着，旧的标成已取代）。</summary>
+    private Task ReplaceAsync(MemoryEntryDetailDto left, MemoryEntryDetailDto right) => ResolveConflictAsync("比较记忆", async memory =>
+    {
+        await memory.ConfirmAsync(right.Entry.Id, expectedVersionId: right.Entry.VersionId);
+        await memory.SupersedeAsync(left.Entry.Id, right.Entry.Id, note: $"比较后被「{right.Entry.Title}」取代");
+    }, "已用新的一条取代旧的那条");
+
+    private Task IgnoreNewAsync(MemoryEntryDetailDto right) => ResolveConflictAsync("比较记忆", memory =>
+        memory.RetireAsync(right.Entry.Id, expectedVersionId: right.Entry.VersionId, reason: "比较后不要这条"), "已忽略新提出的这条");
+
+    private async Task ResolveConflictAsync(string what, Func<MemoryService, Task> work, string done)
+    {
+        if (Busy || !RequireHuman(what))
+        {
+            return;
+        }
+
+        Busy = true;
+        Error = null;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            await work(scope.ServiceProvider.GetRequiredService<MemoryService>());
+            _conflict = null;
+            Error = PageError.Notice(done);
+            await Changed.InvokeAsync();
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, what);
+        }
+        finally
+        {
+            Busy = false;
+        }
+    }
+
+    private async Task CompareAsync(MemoryCandidateDto candidate)
+    {
+        if (_expanded == candidate.Id)
+        {
+            _expanded = null;
+            return;
+        }
+
+        _expanded = candidate.Id;
+        _tweaking = null;
+        _diff = null;
+        _compared = null;
+        LoadError = null;
+        Busy = true;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var current = await scope.ServiceProvider.GetRequiredService<MemoryService>().GetAsync(candidate.EntryId);
+            _compared = current;
+            _diff = TextDiff.Compare(current.Current.Body, candidate.Body);
+        }
+        catch (Exception ex)
+        {
+            LoadError = PageError.From(ex, "比较修订建议");
+        }
+        finally
+        {
+            Busy = false;
+        }
+    }
+}

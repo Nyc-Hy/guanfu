@@ -12,6 +12,8 @@ using Guanfu.Domain;
 /// 业务异常（GuanfuException / NotFoundException / 非法迁移…）是例外：
 /// 它们的消息本来就是写给人看的（「非法状态迁移 X → Y。当前允许: …」），
 /// 吞成「服务可能出了点问题」等于把自我纠正需要的信息藏起来 —— 原文直出。
+/// 唯一的例外是 NotFoundException 带 GUID 标识时：那一串人认不出来（页面上也没有它），
+/// 说给人不算信息，收进技术细节里。
 /// </summary>
 public sealed record PageError(string Message, string Details, bool IsError = true)
 {
@@ -19,6 +21,13 @@ public sealed record PageError(string Message, string Details, bool IsError = tr
     public static PageError From(Exception exception, string what)
     {
         ArgumentNullException.ThrowIfNull(exception);
+
+        if (exception is NotFoundException { Key: Guid } notFound)
+        {
+            // 「记忆版本 未找到: 3f2a…」—— 那串 GUID 页面上根本看不到，印出来只是噪音；
+            // 编号类的（T-1、REQ-001）仍然原文直出，那是人查得到的东西
+            return new PageError($"{what}失败：{notFound.What}不存在，或者链接已经过期。", $"标识：{notFound.Key}");
+        }
 
         if (exception is GuanfuException)
         {

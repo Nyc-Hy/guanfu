@@ -1,0 +1,581 @@
+@* 一条记忆的详情：当前结论、选中的来源原文、版本差异、替代关系、哪些任务读过或明确引用过它，以及人的裁决动作。
+   agent 只能提议 —— 这里的每个写动作都要人工凭证；归档的项目只读。 *@
+@inject IServiceScopeFactory ScopeFactory
+
+<section class="wb-panel wb-panel-focus" aria-label="记忆详情">
+    <div class="wb-card-head">
+        <div>
+            <h3>
+                @Detail.Selected.Title
+                @* 置顶不造版：标记跟着条目走，看历史版本时也显示这条现在是不是置顶的 *@
+                @if (Detail.Entry.Pinned)
+                {
+                    <span class="wb-tag">置顶</span>
+                }
+            </h3>
+            <p class="wb-muted">
+                <span class="wb-chip @UiText.MemoryStatusClass(Detail.Entry.Status)">@UiText.MemoryStatusLabel(Detail.Entry.Status)</span>
+                <span class="wb-chip wb-chip-muted">@UiText.MemoryKindLabel(Detail.Selected.Kind)</span>
+                <span>@MetaLine</span>
+            </p>
+            @if (Detail.Selected.Id != Detail.Current.Id)
+            {
+                <p class="wb-hint">
+                    这是第 @Detail.Selected.Number 版的历史版本，现在生效的是第 @Detail.Current.Number 版。
+                    <button type="button" class="wb-btn wb-btn-link" @onclick="BackToCurrentAsync">回去看当前版本</button>
+                </p>
+            }
+            @if (!string.IsNullOrWhiteSpace(Detail.Selected.Scope))
+            {
+                <p>适用范围：@Detail.Selected.Scope</p>
+            }
+            @if (Detail.Entry.RelatedTaskId is { } relatedTask)
+            {
+                <p class="wb-muted">
+                    关联任务：<a href="/tasks/@relatedTask">@UiText.TaskRef(Detail.Entry.RelatedTaskKey, Detail.Entry.RelatedTaskTitle)</a>
+                </p>
+            }
+            @if (Detail.Entry.SupersededById is { } superseder)
+            {
+                <p class="wb-muted">
+                    已被
+                    <a href="/projects/@ProjectId?tab=memory&entry=@superseder">「@(Detail.Entry.SupersededByTitle ?? "另一条记忆")」</a>
+                    取代。
+                </p>
+            }
+        </div>
+        <div class="wb-form-row">
+            @if (Archived)
+            {
+                <span class="wb-muted">项目已归档：记忆只读</span>
+            }
+            else if (Status == MemoryStatus.Pending)
+            {
+                <button type="button" class="wb-btn wb-btn-primary" disabled="@Busy" @onclick="ConfirmAsync">确认使用</button>
+                <button type="button" class="wb-btn" disabled="@Busy" @onclick="StartEdit">改完再确认</button>
+                <button type="button" class="wb-btn" disabled="@Busy" @onclick='() => StartRetire("忽略这条提议")'>忽略</button>
+            }
+            else if (Status == MemoryStatus.Active)
+            {
+                <button type="button" class="wb-btn" disabled="@Busy" @onclick="StartEdit">修订</button>
+                <button type="button" class="wb-btn" disabled="@Busy" @onclick="TogglePinAsync">@(Detail.Entry.Pinned ? "取消置顶" : "置顶")</button>
+                <button type="button" class="wb-btn" disabled="@Busy" @onclick="StartSupersede">指定替代</button>
+                <button type="button" class="wb-btn" disabled="@Busy" @onclick='() => StartRetire("收起这条记忆")'>收起</button>
+            }
+            else
+            {
+                <button type="button" class="wb-btn wb-btn-primary" disabled="@Busy" @onclick="RestoreAsync">恢复使用</button>
+            }
+            <button type="button" class="wb-btn wb-btn-link" @onclick="CloseAsync">关闭</button>
+        </div>
+    </div>
+
+    <TransientNotice Error="Error" />
+
+    @if (Mode == "edit")
+    {
+        <div class="wb-panel wb-panel-quiet">
+            <h4>@(Status == MemoryStatus.Pending ? "改完再确认" : "修订这条记忆")</h4>
+            <p class="wb-hint">保存后是新的一版，旧版本永远留着 —— 旧交接引用它时看到的还是当时的文字。</p>
+            <div class="wb-field-row">
+                <label class="wb-label" for="memory-edit-title">标题</label>
+                <input id="memory-edit-title" class="wb-input" maxlength="@MemoryRules.TitleMaxLength" @bind="EditTitle" />
+            </div>
+            <div class="wb-field-row">
+                <label class="wb-label" for="memory-edit-body">正文</label>
+                <textarea id="memory-edit-body" class="wb-input wb-textarea" rows="10" @bind="EditBody"></textarea>
+            </div>
+            <div class="wb-field-row">
+                <label class="wb-label" for="memory-edit-summary">摘要（空着就取正文第一行）</label>
+                <input id="memory-edit-summary" class="wb-input" maxlength="@MemoryRules.SummaryMaxLength" @bind="EditSummary" />
+            </div>
+            <div class="wb-field-row">
+                <label class="wb-label" for="memory-edit-kind">类型</label>
+                <select id="memory-edit-kind" class="wb-input" value="@EditKind" @onchange="OnKindChanged">
+                    @foreach (var kind in Enum.GetValues<MemoryKind>())
+                    {
+                        <option value="@kind">@UiText.MemoryKindLabel(kind)</option>
+                    }
+                </select>
+                <label class="wb-label" for="memory-edit-scope">适用范围</label>
+                <input id="memory-edit-scope" class="wb-input" maxlength="@MemoryRules.ScopeMaxLength" @bind="EditScope"
+                       placeholder="这条经验在什么前提下成立" />
+            </div>
+            <div class="wb-field-row">
+                <label class="wb-label" for="memory-edit-note">理由（可不写）</label>
+                <input id="memory-edit-note" class="wb-input" maxlength="@MemoryRules.NoteMaxLength" @bind="EditNote" />
+            </div>
+            <div class="wb-form-row wb-mt-2">
+                <button type="button" class="wb-btn wb-btn-primary" disabled="@(Busy || string.IsNullOrWhiteSpace(EditTitle) || string.IsNullOrWhiteSpace(EditBody))"
+                        @onclick="SaveEditAsync">@(Status == MemoryStatus.Pending ? "保存并确认" : "保存新版本")</button>
+                <button type="button" class="wb-btn" disabled="@Busy" @onclick="() => Mode = null">取消</button>
+            </div>
+        </div>
+    }
+    else if (Mode == "retire")
+    {
+        <div class="wb-panel wb-panel-quiet">
+            <h4>@RetireTitle</h4>
+            <p class="wb-hint">不是删除：版本都留着，之后可以恢复。@(Status == MemoryStatus.Pending ? "原文不变的话，agent 再提同一条也不会再来打扰。" : "")</p>
+            <div class="wb-field-row">
+                <label class="wb-label" for="memory-retire-reason">原因（可不写）</label>
+                <input id="memory-retire-reason" class="wb-input" maxlength="@MemoryRules.NoteMaxLength" @bind="RetireReason" />
+            </div>
+            <div class="wb-form-row wb-mt-2">
+                <button type="button" class="wb-btn wb-btn-danger" id="memory-retire-confirm" disabled="@Busy"
+                        @onclick="RetireAsync">@(RetireAction == "忽略" ? "确认忽略" : "确认收起")</button>
+                <button type="button" class="wb-btn" disabled="@Busy" @onclick="() => Mode = null">取消</button>
+            </div>
+        </div>
+    }
+    else if (Mode == "supersede")
+    {
+        <div class="wb-panel wb-panel-quiet">
+            <h4>用另一条记忆取代这一条</h4>
+            <p class="wb-hint">两条都留着、各带出处。替代项必须是这个项目里使用中的记忆。</p>
+            <ErrorNotice Error="LoadError" />
+            @if (ReplacementCandidates.Count > 0)
+            {
+                <div class="wb-field-row">
+                    <label class="wb-label" for="memory-supersede-by">替代项</label>
+                    <select id="memory-supersede-by" class="wb-input" value="@ReplacementId" @onchange="OnReplacementChanged">
+                        <option value="">选一条</option>
+                        @foreach (var candidate in ReplacementCandidates)
+                        {
+                            <option value="@candidate.Id">@candidate.Title</option>
+                        }
+                    </select>
+                </div>
+                <div class="wb-form-row wb-mt-2">
+                    <button type="button" class="wb-btn wb-btn-danger" disabled="@(Busy || string.IsNullOrEmpty(ReplacementId))"
+                            @onclick="SupersedeAsync">确认取代</button>
+                </div>
+            }
+            <div class="wb-form-row wb-mt-2">
+                <button type="button" class="wb-btn" disabled="@Busy" @onclick="() => Mode = null">取消</button>
+            </div>
+        </div>
+    }
+    else
+    {
+        <ErrorNotice Error="LoadError" />
+
+        @* 给人看的是渲染结果，不是原始 md（规矩 57）；内容来自外部输入，渲染时关掉原始 HTML（规矩 15） *@
+        if (MarkdownRenderer.LooksLikeMarkdown(Detail.Selected.Body))
+        {
+            <div class="wb-doc">@((MarkupString)MarkdownRenderer.ToHtml(Detail.Selected.Body))</div>
+        }
+        else
+        {
+            <pre class="wb-pre">@Detail.Selected.Body</pre>
+        }
+
+        @if (!string.IsNullOrWhiteSpace(Detail.Selected.Summary) && Detail.Selected.Summary != Detail.Selected.Body)
+        {
+            <p class="wb-muted">摘要：@Detail.Selected.Summary</p>
+        }
+
+        @if (!string.IsNullOrWhiteSpace(Detail.Selected.SourceExcerpt))
+        {
+            <h4>来源原文 / 证据</h4>
+            <p class="wb-hint">这是提交时附的凭据（或从原生记忆里摘的那一段）。人的修订只改上面的结论，不动它。</p>
+            <pre class="wb-pre">@Detail.Selected.SourceExcerpt</pre>
+        }
+    }
+
+    @if (Mode == "compare")
+    {
+        <h4>第 @(ComparedNumber - 1) 版 → 第 @ComparedNumber 版 的差异</h4>
+        @if (ComparedDiff is { } lines)
+        {
+            @if (lines.All(line => line.Kind == TextDiffKind.Same))
+            {
+                <p class="wb-muted">正文没有变化，变的是状态、类型或适用范围（见下面的版本表）。</p>
+            }
+            else
+            {
+                <pre class="wb-doc-diff">@foreach (var line in lines)
+                        {
+                            <span class="wb-diff-@line.Css">@(line.Text.Length == 0 ? " " : line.Text)</span>
+                        }</pre>
+            }
+            <div class="wb-form-row wb-mt-2">
+                <button type="button" class="wb-btn" @onclick="() => Mode = null">收起差异</button>
+            </div>
+        }
+    }
+
+    <h4>版本</h4>
+    <div class="wb-table-scroll">
+        <table class="wb-table">
+            <thead>
+                    <tr>
+                        <th class="wb-col-nowrap">版本</th>
+                        <th class="wb-col-nowrap">状态</th>
+                        <th class="wb-col-nowrap">谁提交的</th>
+                        <th class="wb-col-nowrap">确认</th>
+                        <th class="wb-col-nowrap">时间</th>
+                        <th class="wb-col-text">理由</th>
+                        <th class="wb-col-nowrap"></th>
+                    </tr>
+            </thead>
+            <tbody>
+                @foreach (var version in Detail.Versions)
+                {
+                    <tr>
+                        <td class="wb-col-nowrap">第 @version.Number 版</td>
+                        <td class="wb-col-nowrap"><span class="wb-chip @UiText.MemoryStatusClass(version.Status)">@UiText.MemoryStatusLabel(version.Status)</span></td>
+                        <td class="wb-col-nowrap">@version.Author</td>
+                        <td class="wb-col-nowrap">@(version.ConfirmedBy ?? "—")</td>
+                        <td class="wb-col-nowrap" title="@UiText.AbsoluteTime(version.CreatedAt, withSeconds: true)">@UiText.AbsoluteTime(version.CreatedAt)</td>
+                        <td class="wb-col-text">@(version.Note ?? "—")</td>
+                        <td class="wb-col-nowrap wb-history-actions">
+                            @if (version.Id != Detail.Selected.Id)
+                            {
+                                <button type="button" class="wb-btn wb-btn-link" @onclick="() => ShowVersionAsync(version.Id)">看这一版</button>
+                            }
+                            @if (version.ParentVersionId is not null)
+                            {
+                                <button type="button" class="wb-btn wb-btn-link" disabled="@Busy"
+                                        @onclick="() => CompareAsync(version)">与上一版比</button>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+
+    <h4>谁用过它</h4>
+    <p class="wb-hint">
+        「引用」是 agent 或人在交接、任务记录里主动附上的依据。「读取」是观复自己记的 —— 某次成功的响应里带出去了这条的哪一版、哪一段；
+        对方收没收到、用没用，观复认定不了。
+    </p>
+    @if (Detail.References is not { Count: > 0 } && Detail.Reads is not { Count: > 0 })
+    {
+        <p class="wb-muted">还没有任务引用过它，也没有读取记录。</p>
+    }
+    @if (Detail.References is { Count: > 0 })
+    {
+        <div class="wb-table-scroll wb-mt-2">
+            <table class="wb-table">
+                <thead>
+                    <tr>
+                        <th class="wb-col-nowrap">引用它的任务</th>
+                        <th class="wb-col-nowrap">引用的版本</th>
+                        <th class="wb-col-text">理由</th>
+                        <th class="wb-col-nowrap">谁留的</th>
+                        <th class="wb-col-nowrap">时间</th>
+                        <th class="wb-col-nowrap"></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var reference in Detail.References)
+                    {
+                        <tr>
+                            <td class="wb-col-nowrap"><a href="/tasks/@reference.TaskId">@UiText.TaskRef(reference.TaskKey, reference.TaskTitle)</a></td>
+                            <td class="wb-col-nowrap">
+                                第 @reference.Version 版
+                                @if (!reference.IsCurrent)
+                                {
+                                    <span class="wb-muted">（之后有了新版本）</span>
+                                }
+                            </td>
+                            <td class="wb-col-text">@(string.IsNullOrWhiteSpace(reference.Reason) ? "—" : reference.Reason)</td>
+                            <td class="wb-col-nowrap">@reference.By</td>
+                            <td class="wb-col-nowrap" title="@UiText.AbsoluteTime(reference.CreatedAt, withSeconds: true)">@UiText.AbsoluteTime(reference.CreatedAt)</td>
+                            <td class="wb-col-nowrap">
+                                @if (!Archived)
+                                {
+                                    <button type="button" class="wb-btn wb-btn-link" disabled="@Busy"
+                                            title="引用错了才撤；撤了之后这个活取上下文时不再先看到它" @onclick="() => UnreferenceAsync(reference)">撤销引用</button>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+    @if (Detail.Reads is { Count: > 0 })
+    {
+        <div class="wb-table-scroll wb-mt-2">
+            <table class="wb-table">
+                <thead>
+                    <tr>
+                        <th class="wb-col-nowrap">替哪个活读的</th>
+                        <th class="wb-col-nowrap">调用方</th>
+                        <th class="wb-col-nowrap">怎么读的</th>
+                        <th class="wb-col-nowrap">读到什么</th>
+                        <th class="wb-col-nowrap">版本</th>
+                        <th class="wb-col-nowrap">结果</th>
+                        <th class="wb-col-nowrap">时间</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var read in Detail.Reads)
+                    {
+                        <tr>
+                            <td class="wb-col-nowrap">@(read.TaskKey is null ? "—" : UiText.TaskRef(read.TaskKey, read.TaskTitle))</td>
+                            <td class="wb-col-nowrap" title="@(read.Caller is null ? "凭据、请求头里都没有可识别的身份" : null)">@(read.Caller ?? MemoryService.UnidentifiedCaller)</td>
+                            <td class="wb-col-nowrap">@UiText.MemoryReadToolLabel(read.Tool)</td>
+                            <td class="wb-col-nowrap">@UiText.MemoryReadFormLabel(read.Form, read.Offset, read.Chars)</td>
+                            <td class="wb-col-nowrap">第 @read.Version 版</td>
+                            <td class="wb-col-nowrap"><span class="wb-chip @UiText.MemoryReadOutcomeClass(read.Outcome)">@UiText.MemoryReadOutcomeLabel(read.Outcome)</span></td>
+                            <td class="wb-col-nowrap" title="@UiText.AbsoluteTime(read.At, withSeconds: true)">@UiText.AbsoluteTime(read.At, withSeconds: true)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public Guid ProjectId { get; set; }
+    [Parameter, EditorRequired] public MemoryEntryDetailDto Detail { get; set; } = null!;
+    [Parameter] public Func<string, bool> RequireHuman { get; set; } = _ => false;
+    [Parameter] public bool Archived { get; set; }
+    [Parameter] public EventCallback Changed { get; set; }
+    [Parameter] public EventCallback CloseRequested { get; set; }
+    [Parameter] public EventCallback<(Guid EntryId, Guid? VersionId)> VersionRequested { get; set; }
+
+    // null = 只看；edit / retire / supersede / compare 是人的动作展开的那一块
+    private string? Mode { get; set; }
+    private bool Busy { get; set; }
+
+    // Error 是点了按钮之后的结果，飘成 toast；LoadError 是替换项 / 差异自己加载不出来，留在页内
+    private PageError? Error { get; set; }
+    private PageError? LoadError { get; set; }
+
+    private string EditTitle { get; set; } = string.Empty;
+    private string EditBody { get; set; } = string.Empty;
+    private string EditSummary { get; set; } = string.Empty;
+    private string EditKind { get; set; } = nameof(MemoryKind.Practice);
+    private string EditScope { get; set; } = string.Empty;
+    private string EditNote { get; set; } = string.Empty;
+
+    private string RetireTitle { get; set; } = string.Empty;
+    private string RetireAction { get; set; } = string.Empty;
+    private string RetireReason { get; set; } = string.Empty;
+
+    private IReadOnlyList<MemoryEntryDto> ReplacementCandidates { get; set; } = [];
+    private string ReplacementId { get; set; } = string.Empty;
+
+    private IReadOnlyList<TextDiffLine>? ComparedDiff { get; set; }
+    private int ComparedNumber { get; set; }
+
+    private MemoryStatus Status =>
+        Enum.TryParse<MemoryStatus>(Detail.Entry.Status, out var status) ? status : MemoryStatus.Active;
+
+    /// <summary>来源、第几版、时间、谁确认 —— 拼成一整行：并排的几个 span 之间的空格会被压掉。</summary>
+    private string MetaLine
+    {
+        get
+        {
+            var line = $"来源：{UiText.MemoryOrigin(Detail.Entry.Origin, Detail.Entry.OriginAuthor)}" +
+                       $" · 第 {Detail.Selected.Number} 版 · {UiText.AbsoluteTime(Detail.Selected.CreatedAt)}";
+            return Detail.Selected.ConfirmedBy is { } confirmer ? $"{line} · {confirmer} 确认" : line;
+        }
+    }
+
+    private Task CloseAsync() => CloseRequested.InvokeAsync();
+
+    private Task ShowVersionAsync(Guid versionId) => VersionRequested.InvokeAsync((Detail.Entry.Id, versionId));
+
+    private Task BackToCurrentAsync() => VersionRequested.InvokeAsync((Detail.Entry.Id, null));
+
+    private void StartEdit()
+    {
+        if (Busy || !RequireHuman("修订记忆"))
+        {
+            return;
+        }
+
+        // 改的是当前版本：看历史版本时点「修订」，表单里装的也是现在生效的内容
+        Mode = "edit";
+        Error = null;
+        EditTitle = Detail.Current.Title;
+        EditBody = Detail.Current.Body ?? string.Empty;
+        EditSummary = Detail.Current.Summary == MemoryRules.FallbackSummary(Detail.Current.Body ?? string.Empty)
+            ? string.Empty
+            : Detail.Current.Summary ?? string.Empty;
+        EditKind = Detail.Current.Kind;
+        EditScope = Detail.Current.Scope ?? string.Empty;
+        EditNote = string.Empty;
+    }
+
+    private Task OnKindChanged(ChangeEventArgs args)
+    {
+        EditKind = args.Value?.ToString() ?? EditKind;
+        return Task.CompletedTask;
+    }
+
+    private void StartRetire(string title)
+    {
+        if (Busy || !RequireHuman(title))
+        {
+            return;
+        }
+
+        Mode = "retire";
+        Error = null;
+        RetireTitle = title;
+        RetireAction = Status == MemoryStatus.Pending ? "忽略" : "收起";
+        RetireReason = string.Empty;
+    }
+
+    private Task ConfirmAsync() => RunAsync("确认记忆", memory =>
+        memory.ConfirmAsync(Detail.Entry.Id, expectedVersionId: Detail.Entry.VersionId), "已确认使用");
+
+    private Task SaveEditAsync() => RunAsync("修订记忆", memory =>
+    {
+        var edit = BuildEdit();
+        return Status == MemoryStatus.Pending
+            ? memory.ConfirmAsync(Detail.Entry.Id, expectedVersionId: Detail.Entry.VersionId, edit: edit, note: EditNote)
+            : memory.ReviseAsync(Detail.Entry.Id, edit, expectedVersionId: Detail.Entry.VersionId, note: EditNote);
+    }, Status == MemoryStatus.Pending ? "已改好并确认使用" : "已保存新版本");
+
+    private MemoryEditInput BuildEdit()
+    {
+        // 摘要留空 = 重新取正文的第一行
+        var scope = EditScope.Trim();
+        return new MemoryEditInput(
+            Title: EditTitle,
+            Body: EditBody,
+            Summary: EditSummary.Trim(),
+            Kind: Enum.TryParse<MemoryKind>(EditKind, out var kind) ? kind : Enum.Parse<MemoryKind>(Detail.Current.Kind),
+            Scope: scope.Length == 0 ? null : scope);
+    }
+
+    private Task RetireAsync() => RunAsync(RetireAction == "忽略" ? "忽略提议" : "收起记忆", memory =>
+        memory.RetireAsync(Detail.Entry.Id, expectedVersionId: Detail.Entry.VersionId, reason: RetireReason),
+        RetireAction == "忽略" ? "已忽略这条提议" : "已收起，之后可以恢复");
+
+    private Task RestoreAsync() => RunAsync("恢复记忆", memory =>
+        memory.RestoreAsync(Detail.Entry.Id, expectedVersionId: Detail.Entry.VersionId), "已恢复使用");
+
+    private Task TogglePinAsync() => RunAsync(Detail.Entry.Pinned ? "取消置顶" : "置顶", memory =>
+        memory.SetPinnedAsync(Detail.Entry.Id, !Detail.Entry.Pinned), Detail.Entry.Pinned ? null : "已置顶：取上下文时优先带");
+
+    private async Task StartSupersede()
+    {
+        if (Busy || !RequireHuman("指定替代"))
+        {
+            return;
+        }
+
+        Mode = "supersede";
+        Error = null;
+        LoadError = null;
+        ReplacementId = string.Empty;
+        Busy = true;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var (items, _) = await scope.ServiceProvider.GetRequiredService<MemoryService>()
+                .ListAsync(ProjectId);
+            ReplacementCandidates = items.Where(i => i.Id != Detail.Entry.Id).ToList();
+        }
+        catch (Exception ex)
+        {
+            LoadError = PageError.From(ex, "加载可用的替代项");
+        }
+        finally
+        {
+            Busy = false;
+        }
+    }
+
+    private Task OnReplacementChanged(ChangeEventArgs args)
+    {
+        ReplacementId = args.Value?.ToString() ?? string.Empty;
+        return Task.CompletedTask;
+    }
+
+    private Task SupersedeAsync() => Guid.TryParse(ReplacementId, out var by) && by != Guid.Empty
+        ? RunAsync("指定替代", memory =>
+            memory.SupersedeAsync(Detail.Entry.Id, by, expectedVersionId: Detail.Entry.VersionId), "已指定替代")
+        : Task.CompletedTask;
+
+    private async Task CompareAsync(MemoryVersionDto version)
+    {
+        Mode = "compare";
+        LoadError = null;
+        ComparedNumber = version.Number;
+        ComparedDiff = null;
+        Busy = true;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var memory = scope.ServiceProvider.GetRequiredService<MemoryService>();
+            var oldBody = (await memory.GetAsync(Detail.Entry.Id, version.ParentVersionId)).Selected.Body;
+            var newBody = (await memory.GetAsync(Detail.Entry.Id, version.Id)).Selected.Body;
+            ComparedDiff = TextDiff.Compare(oldBody, newBody);
+        }
+        catch (Exception ex)
+        {
+            LoadError = PageError.From(ex, "比较版本");
+        }
+        finally
+        {
+            Busy = false;
+        }
+    }
+
+    /// <summary>撤掉一个引用：是人的决定。撤了之后这个活取上下文时不再先看到它，已经发生过的读取记录不动。</summary>
+    private async Task UnreferenceAsync(MemoryReferenceDto reference)
+    {
+        if (Busy || !RequireHuman("撤销引用"))
+        {
+            return;
+        }
+
+        Busy = true;
+        Error = null;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            await scope.ServiceProvider.GetRequiredService<MemoryService>().UnreferenceAsync(reference.Id);
+            Error = PageError.Notice("已撤掉这个引用");
+            await Changed.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, "撤销引用");
+        }
+        finally
+        {
+            Busy = false;
+        }
+    }
+
+    /// <summary>人的一个写动作：先过门禁，再在新的 scope 里做；做完让外面重新读一遍。</summary>
+    private async Task RunAsync(string what, Func<MemoryService, Task<MemoryEntryDto>> work, string? done)
+    {
+        if (Busy || !RequireHuman(what))
+        {
+            return;
+        }
+
+        Busy = true;
+        Error = null;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            await work(scope.ServiceProvider.GetRequiredService<MemoryService>());
+            Mode = null;
+            Error = done is null ? null : PageError.Notice(done);
+            await Changed.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, what);
+        }
+        finally
+        {
+            Busy = false;
+        }
+    }
+
+}

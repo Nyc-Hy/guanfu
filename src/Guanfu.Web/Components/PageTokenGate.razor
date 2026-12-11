@@ -145,6 +145,17 @@
     {
         if (ApprovalUiGuard.CanDecide(TokenInput, Tokens.Token))
         {
+            // 浏览器自己发起的写请求（导出这类下载）走的是 Cookie —— 远程访问时 Cookie 里没有，
+            // 不交一份给页面就必 401。交出去的是刚验证通过的这把，留在这一页的 sessionStorage 里。
+            try
+            {
+                await JS.InvokeVoidAsync("wbHumanToken.set", TokenInput);
+            }
+            catch (Exception ex) when (ex is JSException or InvalidOperationException)
+            {
+                // 写不了（隐私模式、预渲染阶段没有 JS 运行时）：页内的裁决照常，只是导出这类下载会要人再想办法
+            }
+
             await SetAuthorizedAsync();
             TokenHint = null;
 

@@ -186,6 +186,28 @@ public static class HumanTokenPolicy
             return !IsRead(method);
         }
 
+        // /api/projects/{id}/memories... 与 /api/memories/... —— 项目记忆的裁决类写：
+        // 确认、修订、收起、恢复、取代、置顶、裁决 agent 的修订建议，人直接写一条，
+        // 以及原生记忆来源的预览 / 收录 / 同步 / 改设置 / 移除。
+        // 「这条记忆算不算数」是人的签字 —— agent 在 MCP 那边只能提议，REST 这条路也不留给它；
+        // 预览与同步会按人给的路径读本机目录，更不能没有凭证。读（列表 / 详情）是开放的工作面。
+        if (segments.Length >= 4
+            && segments[1].Equals("projects", StringComparison.OrdinalIgnoreCase)
+            && segments[3].Equals("memories", StringComparison.OrdinalIgnoreCase))
+        {
+            return IsPost(method);
+        }
+
+        if (segments.Length >= 3
+            && segments[1].Equals("memories", StringComparison.OrdinalIgnoreCase))
+        {
+            return IsPost(method)
+                   // 撤引用与移除来源是人的决定；DELETE 不带请求体，所以单列在这里
+                   || (segments.Length == 4 && IsDelete(method)
+                       && (segments[2].Equals("sources", StringComparison.OrdinalIgnoreCase)
+                           || segments[2].Equals("references", StringComparison.OrdinalIgnoreCase)));
+        }
+
         // /api/workspaces/{id}/spec —— 改工作区标准规约（所有项目通用的底线）。
         if (segments.Length == 4
             && segments[1].Equals("workspaces", StringComparison.OrdinalIgnoreCase)

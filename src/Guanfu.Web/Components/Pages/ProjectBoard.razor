@@ -161,6 +161,15 @@ else
                     aria-selected="@(ActiveTab == "docs")" @onclick='() => GoTab("docs")'>
                 文档
             </button>
+            @* 项目记忆：以前为什么这样做、踩过的坑。agent 只能提议，人在这里裁决 *@
+            <button class="wb-tab @(ActiveTab == "memory" ? "wb-tab-active" : "")" role="tab"
+                    aria-selected="@(ActiveTab == "memory")" @onclick='() => GoTab("memory")'>
+                记忆
+                @if (MemoryPending > 0)
+                {
+                    <span class="wb-count" title="待确认">@MemoryPending</span>
+                }
+            </button>
             <button class="wb-tab @(ActiveTab == "spec" ? "wb-tab-active" : "")" role="tab"
                     aria-selected="@(ActiveTab == "spec")" @onclick='() => GoTab("spec")'>
                 规约
@@ -251,6 +260,14 @@ else
     {
         @* 项目设置：基本信息与高级两块，存在同一份配置里。改它同样要人工凭证 *@
         <ProjectSettingsPanel ProjectId="ProjectId" RequireHuman="RequireHuman" />
+    }
+    else if (ActiveTab == "memory")
+    {
+        @* 项目记忆：列表、详情、版本差异与「待确认」都在这一个面板里（一个对象一套页签，不摆右侧栏）。
+           看哪一条、看哪一版跟着地址走 —— 链接能直接发到某条记忆的某个历史版本（规矩 32）。 *@
+        @* 字符串类型的参数引号里是字面量，不是表达式 —— 要传属性值得写成 @(…) *@
+        <ProjectMemoryPanel ProjectId="ProjectId" RequireHuman="RequireHuman" View="@(View)"
+                            Entry="@(MemoryEntry)" Version="@(MemoryVersion)" Archived="@(Project?.IsArchived == true)" />
     }
     else if (ActiveTab == "docs")
     {
@@ -671,6 +688,16 @@ else
     [SupplyParameterFromQuery(Name = "view")]
     public string? View { get; set; }
 
+    /// <summary>记忆页签里正在看的那一条 / 那一版（深链用）。</summary>
+    [SupplyParameterFromQuery(Name = "entry")]
+    public string? MemoryEntry { get; set; }
+
+    [SupplyParameterFromQuery(Name = "version")]
+    public string? MemoryVersion { get; set; }
+
+    /// <summary>记忆页签的角标：等人确认的新提议 + 等着裁决的修订建议。</summary>
+    private int MemoryPending { get; set; }
+
     private bool HasScope => !string.IsNullOrWhiteSpace(MilestoneScope);
 
     private bool UnscheduledOnly => MilestoneScope == "none";
@@ -706,6 +733,7 @@ else
                 "spec" => "spec",
                 "settings" => "settings",
                 "docs" => "docs",
+                "memory" => "memory",
                 _ => "milestones",
             };
         }
@@ -1350,6 +1378,7 @@ else
             var scopeFilter = Guid.TryParse(scopeKey, out var milestoneId) && milestoneItems.Any(m => m.Id == milestoneId)
                 ? milestoneId : (Guid?)null;
             var team = await TeamMode.HasMembersAsync(ScopeFactory);
+            var memoryReview = await scope.ServiceProvider.GetRequiredService<MemoryService>().ReviewSummaryAsync(projectId);
             var view = ResolveView(team);
             var items = await tasks.ListAsync(projectId, milestoneId: scopeFilter, includeArchived: includeArchived,
                 limit: MaxTasks, unscheduledOnly: unscheduled);
@@ -1374,6 +1403,7 @@ else
             MilestoneItems = milestoneItems;
             Items = items;
             Team = team;
+            MemoryPending = memoryReview.PendingEntries + memoryReview.PendingCandidates;
             Dispatch = result.Board;
             DispatchResult = result;
             DispatchRows = dispatchRows;

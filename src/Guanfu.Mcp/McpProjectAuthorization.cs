@@ -67,7 +67,7 @@ internal sealed class McpProjectAuthorization(
 
         // 这些工具允许全局查询。范围内有多个项目时，必须给定查询项目或已绑定会话。
         if ((toolName is "guanfu_list_tasks" or "guanfu_list_approvals" or
-            "guanfu_list_audit" or "guanfu_list_milestones" or "guanfu_get_metrics") &&
+            "guanfu_list_audit" or "guanfu_list_milestones" or "guanfu_get_metrics" or "guanfu_list_memories") &&
             await projects.ResolveOrNullAsync(ExplicitProject(arguments), cancellationToken) is null)
         {
             throw new GuanfuException("请传 projectId 选择要查询的项目。");
@@ -80,13 +80,21 @@ internal sealed class McpProjectAuthorization(
 
     private static bool IsProjectReference(string field) => field is
         "projectid" or "taskid" or "parenttaskid" or "dependsontaskid" or
-        "documentid" or "milestoneid" or "parentid" or "approvalid" or "connectionid";
+        "documentid" or "milestoneid" or "parentid" or "approvalid" or "connectionid" or
+        // 项目记忆：按条目、版本读时也要核对它们实际属于哪个项目
+        "memoryid" or "versionid" or "sourceid";
 
     private Task<Guid?> FindProjectAsync(string field, Guid id, CancellationToken ct) => field switch
     {
         "projectid" => Task.FromResult<Guid?>(id),
         "taskid" or "parenttaskid" or "dependsontaskid" => db.Tasks
             .Where(t => t.Id == id).Select(t => (Guid?)t.ProjectId).SingleOrDefaultAsync(ct),
+        "memoryid" => db.MemoryEntries
+            .Where(e => e.Id == id).Select(e => (Guid?)e.ProjectId).SingleOrDefaultAsync(ct),
+        "versionid" => db.MemoryVersions
+            .Where(v => v.Id == id).Select(v => (Guid?)v.ProjectId).SingleOrDefaultAsync(ct),
+        "sourceid" => db.MemorySources
+            .Where(source => source.Id == id).Select(source => (Guid?)source.ProjectId).SingleOrDefaultAsync(ct),
         // 文档挂在任务 / 迭代版本 / 项目三者之一上：按实际填着的那个归属找它的项目
         "documentid" => db.Documents
             .Where(d => d.Id == id)

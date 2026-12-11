@@ -429,4 +429,34 @@ public static class TaskEventTypes
 
     /// <summary>删掉了一条旧编号别名（旧号记错了）—— 删完那个旧号就又查不到了，账上得留一笔。</summary>
     public const string KeyAliasRemoved = "task.key_alias_removed";
+
+    /// <summary>agent 在这个活里提交了一条项目记忆，等人确认。</summary>
+    public const string MemoryProposed = "memory.proposed";
+
+    /// <summary>这个活显式引用了一条记忆的某个版本（交接、任务记录里附上的依据）。</summary>
+    public const string MemoryReferenced = "memory.referenced";
+
+    /// <summary>人撤掉了这个活对一条记忆的引用（引用错了）。</summary>
+    public const string MemoryUnreferenced = "memory.unreferenced";
+
+    /// <summary>一条待确认的项目记忆被人确认，进入使用中。</summary>
+    public const string MemoryConfirmed = "memory.confirmed";
+
+    /// <summary>一条使用中的项目记忆被人改了结论或适用范围（新的一版）。</summary>
+    public const string MemoryRevised = "memory.revised";
+
+    /// <summary>一条项目记忆被收起来 —— 不是删除，版本都留着。</summary>
+    public const string MemoryRetired = "memory.retired";
+
+    /// <summary>收起来的（或被取代的）项目记忆被放回使用中。</summary>
+    public const string MemoryRestored = "memory.restored";
+
+    /// <summary>一条项目记忆被另一条取代。</summary>
+    public const string MemorySuperseded = "memory.superseded";
+
+    /// <summary>agent 建议修订一条使用中的记忆，成了等人裁决的候选。</summary>
+    public const string MemoryRevisionProposed = "memory.revision_proposed";
+
+    /// <summary>一个修订候选被人采纳或忽略。</summary>
+    public const string MemoryRevisionDecided = "memory.revision_decided";
 }

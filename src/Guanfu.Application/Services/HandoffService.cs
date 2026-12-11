@@ -67,7 +67,9 @@ public sealed class HandoffService(
             context.AllowedTransitions,
             handoff,
             chain,
-            clock.UtcNow);
+            clock.UtcNow,
+            // 接手的人得知道「以前为什么这样做」：跟上下文包同一份索引，别另算一套。
+            context.Memory);
     }
 
     /// <summary>
