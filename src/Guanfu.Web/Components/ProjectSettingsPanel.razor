@@ -3,6 +3,7 @@
 @inject IServiceScopeFactory ScopeFactory
 @inject NavigationManager Nav
 @inject SidebarRefresh Sidebar
+@inject IJSRuntime JS
 
 @if (Config is null)
 {
@@ -133,6 +134,26 @@ else
         <label><input type="checkbox" @bind="ReverseRollback" /> 回滚按反向顺序执行</label>
     </section>
 
+    @* 项目记忆的入口：看、裁决在「记忆」页签；这里只放一句能复制的开工约定，
+       放进仓库的 agent 指引之后，新会话自己知道该去观复取记忆 *@
+    <section class="wb-panel">
+        <div class="wb-card-head">
+            <h3>项目记忆</h3>
+            <span class="wb-muted">以前为什么这样做、踩过的坑；agent 开工取上下文时带上索引</span>
+        </div>
+        <p class="wb-hint">
+            记忆在<a href="/projects/@ProjectId?tab=memory">「记忆」页签</a>里看、裁决。想让新会话自己知道该去取，
+            把下面这句放进仓库的 agent 指引（AGENTS.md / CLAUDE.md）：
+        </p>
+        <pre class="wb-pre">@MemoryOnboarding</pre>
+        <div class="wb-form-row">
+            <button type="button" class="wb-btn wb-btn-sm" @onclick="CopyMemoryAsync">@(_memoryCopied ? "已复制" : "复制")</button>
+        </div>
+    </section>
+
+    <ProjectMemorySourcesPanel ProjectId="ProjectId" RequireHuman="RequireHuman" />
+    <ProjectMemoryTransferPanel ProjectId="ProjectId" RequireHuman="RequireHuman" />
+
     <ProjectPluginsPanel ProjectId="ProjectId" RequireHuman="RequireHuman" />
 
     @* 归档放在最下面、默认收起：它是「收走」的动作，不该跟「保存」挨在一起被误点 *@
@@ -163,6 +184,25 @@ else
 }
 
 @code {
+    /// <summary>给仓库的 agent 指引用的开工约定：新会话照着它自己会来取记忆。</summary>
+    private const string MemoryOnboarding =
+        "开始任务时先绑定当前项目并取工作包；涉及旧决定时先查项目记忆（上下文包里的 memory 索引，正文用 guanfu_get_memory 取），走完一次排查用 guanfu_propose_memory 把经验交进来。";
+
+    private bool _memoryCopied { get; set; }
+
+    private async Task CopyMemoryAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", MemoryOnboarding);
+            _memoryCopied = true;
+        }
+        catch (Exception)
+        {
+            // 浏览器不给剪贴板权限就算了，内容在页面上可以手动选
+            _memoryCopied = false;
+        }
+    }
     [Parameter] public Guid ProjectId { get; set; }
 
     /// <summary>

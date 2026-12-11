@@ -50,6 +50,22 @@ public sealed class ToolCallRecorder(
     };
 
     /// <summary>
+    /// 这些工具的这些参数是「大段内容」（记忆的正文、证据、搜索词）：
+    /// 审计里只留长度与摘要值，不留原文。
+    ///
+    /// 审计要回答的是「谁、什么时候、对哪条记忆做了什么」—— 标题与各个 id 足以定位；
+    /// 把正文原样抄进审计表，它会跟着审计导出走，混在里面的私密路径与项目内容就多了一份额外的拷贝。
+    /// 摘要值能对上「两次调用是不是同一份内容」，幂等与排障够用。
+    /// </summary>
+    internal static readonly IReadOnlyDictionary<string, HashSet<string>> ContentArguments =
+        new Dictionary<string, HashSet<string>>(StringComparer.Ordinal)
+        {
+            ["guanfu_propose_memory"] = new(StringComparer.OrdinalIgnoreCase) { "body", "summary", "scope", "evidence" },
+            ["guanfu_list_memories"] = new(StringComparer.OrdinalIgnoreCase) { "query" },
+            ["guanfu_reference_memory"] = new(StringComparer.OrdinalIgnoreCase) { "reason" }
+        };
+
+    /// <summary>
     /// 这次调用在审计里记成什么结果。
     ///
     /// 走审批闸门的工具（<c>guanfu_set_project_spec</c> / <c>guanfu_accept_milestone</c>）
@@ -104,6 +120,21 @@ public sealed class ToolCallRecorder(
                     .Select(t => (Guid?)t.ProjectId).SingleOrDefaultAsync(cancellationToken);
             }
 
+            // 按记忆读的时候调用方多半不带 projectId：条目自己知道属于哪个项目。
+            // 只带游标续读时，条目在游标里。
+            var memoryId = GuidFrom(arguments, "memoryId");
+            if (memoryId is null && StringFrom(arguments, "cursor") is { } cursor &&
+                MemoryCursor.TryDecode(cursor, out var cursorEntry, out _, out _))
+            {
+                memoryId = cursorEntry;
+            }
+
+            if (projectId is null && memoryId is Guid memory && db is not null)
+            {
+                projectId = await db.MemoryEntries.Where(e => e.Id == memory)
+                    .Select(e => (Guid?)e.ProjectId).SingleOrDefaultAsync(cancellationToken);
+            }
+
             var credential = sessions?.CurrentCredential;
             if (projectId is null && credential is { ProjectScope.Count: 1 })
             {
@@ -126,7 +157,7 @@ public sealed class ToolCallRecorder(
                 callerId,
                 projectId,
                 taskId,
-                Redact(arguments),
+                Redact(McpToolAliases.Canonical(toolName), arguments),
                 RequiredApproval: approvalId is not null,
                 ApprovalId: approvalId,
                 Outcome: outcome,
@@ -148,20 +179,40 @@ public sealed class ToolCallRecorder(
     /// 现在还没有带密码的工具，但这条规则得先立着 ——
     /// 下一个带密钥的工具上来时，审计表里不会已经躺着明文。
     /// </summary>
-    internal static string Redact(IDictionary<string, JsonElement>? arguments)
+    internal static string Redact(IDictionary<string, JsonElement>? arguments) => Redact(null, arguments);
+
+    /// <summary>
+    /// 参数拼成 JSON 存进审计表：敏感字段的值抹成 ***，
+    /// <see cref="ContentArguments"/> 里的大段内容只留长度与摘要值（<c>{chars, sha256}</c>）。
+    /// </summary>
+    internal static string Redact(string? toolName, IDictionary<string, JsonElement>? arguments)
     {
         if (arguments is null || arguments.Count == 0)
         {
             return "{}";
         }
 
+        var content = toolName is not null && ContentArguments.TryGetValue(toolName, out var names) ? names : null;
         var buffer = new Dictionary<string, object?>(arguments.Count, StringComparer.Ordinal);
 
         foreach (var (key, value) in arguments)
         {
-            buffer[key] = SensitiveArgumentNames.Contains(key)
-                ? "***"
-                : (JsonValueKind.String == value.ValueKind ? value.GetString() : value.ToString());
+            if (SensitiveArgumentNames.Contains(key))
+            {
+                buffer[key] = "***";
+                continue;
+            }
+
+            if (value.ValueKind != JsonValueKind.String)
+            {
+                buffer[key] = value.ToString();
+                continue;
+            }
+
+            var text = value.GetString();
+            buffer[key] = content is not null && content.Contains(key) && !string.IsNullOrEmpty(text)
+                ? new { chars = MemoryRules.CountCodePoints(text), sha256 = MemoryRules.Hash(text)[..16] }
+                : text;
         }
 
         return JsonSerializer.Serialize(buffer, GuanfuJson.Options);

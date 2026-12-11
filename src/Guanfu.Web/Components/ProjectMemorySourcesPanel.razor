@@ -1,0 +1,556 @@
+@inject IServiceScopeFactory ScopeFactory
+@inject IJSRuntime JS
+@using Guanfu.Application.Contracts
+@using Guanfu.Application.Services
+@using Guanfu.Domain
+
+<section class="wb-panel">
+    <div class="wb-card-head">
+        <h3>记忆来源</h3>
+        <span class="wb-muted">把 Claude Code / Codex 在这台机器上留下的记忆选段收进来；读哪里、收哪几段由你确认</span>
+    </div>
+    <p class="wb-hint">
+        预览只在这台机器上看得到：别的项目的、个人的内容也会列出来，默认不勾。收录进来的是「待确认」，
+        到<a href="/projects/@ProjectId?tab=memory&view=review">「记忆 → 待确认」</a>里裁决。
+        没收的段，之后的同步也不会自己收；要用就回到预览里勾上。
+        换电脑、目录搬走了之后要重新确认一次：预览它现在的目录，再点「确认读这个目录」。
+    </p>
+
+    @* 来源清单自己加载不出来：摆在最上面，别让人翻到面板末尾才看到 *@
+    <ErrorNotice Error="LoadError" />
+
+    @if (Entries.Count > 0)
+    {
+        <div class="wb-table-scroll">
+            <table class="wb-table">
+                <thead><tr><th>来源</th><th>读取范围</th><th>状态</th><th>上次同步</th><th>操作</th></tr></thead>
+                <tbody>
+                    @foreach (var entry in Entries)
+                    {
+                        <tr @key="entry.Id">
+                            <td class="wb-col-nowrap">
+                                @UiText.MemorySourceToolLabel(entry.Tool)
+                                <div class="wb-muted">@entry.RootPath</div>
+                            </td>
+                            <td class="wb-col-scope">@entry.ScopeLabel</td>
+                            <td class="wb-col-nowrap">
+                                <span class="wb-chip @UiText.MemorySourceStateClass(entry.State)">@entry.StateLabel</span>
+                                @if (entry.StateHint is not null)
+                                {
+                                    <div class="wb-muted">@entry.StateHint</div>
+                                }
+                            </td>
+                            <td class="wb-col-nowrap">
+                                @if (entry.LastSync is { } last)
+                                {
+                                    <span title="@Absolute(last.At)">@Relative(last.At)（@last.Action）</span>
+                                    <div class="wb-muted">
+                                        新增 @last.Counts.Added · 变更 @last.Counts.Changed · 跳过 @last.Counts.Skipped
+                                        @if (last.Counts.Failed > 0)
+                                        {
+                                            <span>· 失败 @last.Counts.Failed</span>
+                                        }
+                                    </div>
+                                }
+                                else
+                                {
+                                    <span class="wb-muted">还没同步过</span>
+                                }
+                            </td>
+                            <td>
+                                <div class="wb-cell-actions">
+                                <button type="button" class="wb-btn wb-btn-sm" disabled="@Busy" @onclick="() => SyncAsync(entry)">立即同步</button>
+                                <button type="button" class="wb-btn wb-btn-sm" disabled="@Busy" @onclick="() => RepreviewAsync(entry)">重新预览</button>
+                                <button type="button" class="wb-btn wb-btn-sm" disabled="@Busy" @onclick="() => ToggleAutoSyncAsync(entry)">@(entry.AutoSync ? "定时检查：开" : "定时检查：关")</button>
+                                <button type="button" class="wb-btn wb-btn-sm" disabled="@Busy" @onclick="() => TogglePausedAsync(entry)">@(entry.Paused ? "启用" : "停用")</button>
+                                @if (ConfirmRemove == entry.Id)
+                                {
+                                    <button type="button" id="memory-source-remove-confirm" class="wb-btn wb-btn-sm wb-btn-danger" disabled="@Busy"
+                                            title="只撤掉授权与扫描记录；收录过的记忆都留着" @onclick="() => RemoveAsync(entry)">确认移除</button>
+                                }
+                                else
+                                {
+                                    <button type="button" class="wb-btn wb-btn-sm wb-btn-ghost" disabled="@Busy" @onclick="() => ConfirmRemove = entry.Id">移除</button>
+                                }
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    <h4>@(Preview is null ? "添加来源" : "预览")</h4>
+    <p class="wb-muted">
+        Claude Code：在它的 /memory 里能看到实际路径，通常是 <code>~/.claude/projects/&lt;项目&gt;/memory</code>。
+        Codex：默认是 <code>~/.codex/memories_v2</code>（旧的是 <code>~/.codex/memories</code>）。
+        目录名只是线索 —— 以这里预览到的内容为准。
+    </p>
+    <div class="wb-field-row">
+        <label class="wb-label" for="memory-source-tool">来源类型</label>
+        <select id="memory-source-tool" class="wb-input" value="@ToolInput" @onchange="OnToolChanged" disabled="@Busy">
+            <option value="Claude">Claude Code（索引 + 主题文件）</option>
+            <option value="Codex">Codex（摘要 + 会话摘要）</option>
+        </select>
+    </div>
+    <div class="wb-field-row">
+        <label class="wb-label" for="memory-source-path">目录</label>
+        <input id="memory-source-path" class="wb-input" placeholder="~/.claude/projects/…/memory" @bind="PathInput"
+               @bind:event="oninput" @bind:after="OnPathChanged" disabled="@Busy" />
+    </div>
+    <div class="wb-field-row">
+        <label class="wb-label">读取范围</label>
+        <div class="wb-field-ctl">
+            @if (IsClaude)
+            {
+                <label class="wb-check"><input type="checkbox" checked="@HasScope(MemorySourceScope.Topics)" disabled="@Busy" @onchange="e => SetScope(MemorySourceScope.Topics, e)" /> 主题文件</label>
+                <label class="wb-check"><input type="checkbox" checked="@HasScope(MemorySourceScope.Index)" disabled="@Busy" @onchange="e => SetScope(MemorySourceScope.Index, e)" /> 只写在索引里的笔记</label>
+            }
+            else
+            {
+                <label class="wb-check"><input type="checkbox" checked="@HasScope(MemorySourceScope.Summaries)" disabled="@Busy" @onchange="e => SetScope(MemorySourceScope.Summaries, e)" /> 摘要文件</label>
+                <label class="wb-check"><input type="checkbox" checked="@HasScope(MemorySourceScope.Rollouts)" disabled="@Busy" @onchange="e => SetScope(MemorySourceScope.Rollouts, e)" /> 会话摘要</label>
+                <label class="wb-check" title="带会话原文，默认不读"><input type="checkbox" checked="@HasScope(MemorySourceScope.RawNotes)" disabled="@Busy" @onchange="e => SetScope(MemorySourceScope.RawNotes, e)" /> 原始笔记</label>
+                <label class="wb-check" title="认不出结构的其它笔记，按整份文件预览"><input type="checkbox" checked="@HasScope(MemorySourceScope.OtherNotes)" disabled="@Busy" @onchange="e => SetScope(MemorySourceScope.OtherNotes, e)" /> 其它笔记</label>
+            }
+        </div>
+    </div>
+    <div class="wb-form-row">
+        <button type="button" class="wb-btn" disabled="@(Busy || string.IsNullOrWhiteSpace(PathInput))" @onclick="PreviewAsync">预览</button>
+    </div>
+
+    @if (Preview is { } preview)
+    {
+        <h4>共 @preview.Total 段，默认勾了 @preview.Ticked 段</h4>
+        <p class="wb-muted">
+            @preview.RootPath · @preview.ScopeLabel
+            @if (!preview.Complete)
+            {
+                <span>· 这次没读完整个目录</span>
+            }
+        </p>
+        @if (preview.Warnings.Count > 0)
+        {
+            <ul class="wb-muted">
+                @foreach (var warning in preview.Warnings)
+                {
+                    <li>@warning</li>
+                }
+            </ul>
+        }
+        @if (preview.Fragments.Count == 0)
+        {
+            <p class="wb-muted">这个目录里没有能收录的内容。换个目录，或者把读取范围放宽一点。</p>
+        }
+        else
+        {
+            <div class="wb-table-scroll">
+                <table class="wb-table wb-table-wide">
+                    <thead><tr><th></th><th>内容</th><th>来自</th><th>归不归这个项目</th></tr></thead>
+                    <tbody>
+                        @foreach (var fragment in preview.Fragments)
+                        {
+                            <tr @key="fragment.Key">
+                                <td>
+                                    <input type="checkbox" checked="@Selected.Contains(fragment.Key)" disabled="@Busy"
+                                           aria-label="@fragment.Title" @onchange="e => ToggleSelected(fragment.Key, e)" />
+                                </td>
+                                <td class="wb-col-memory-title">
+                                    <div>@fragment.Title <span class="wb-chip wb-chip-muted">@UiText.MemoryKindLabel(fragment.Kind)</span></div>
+                                    <div class="wb-muted">@fragment.Excerpt</div>
+                                </td>
+                                <td class="wb-col-source">
+                                    @fragment.File
+                                    <div class="wb-muted">@fragment.Fragment</div>
+                                </td>
+                                <td class="wb-col-memory-verdict">
+                                    @if (fragment.Note is not null)
+                                    {
+                                        <div>@fragment.Note</div>
+                                    }
+                                    @* 个人偏好那类的依据已经在说明里了，不重复一遍 *@
+                                    @if (fragment.Evidence is not null && fragment.Evidence != fragment.Note)
+                                    {
+                                        <div class="wb-muted">依据：@fragment.Evidence</div>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+        <div class="wb-form-row">
+            @if (ReconfirmTarget is not null)
+            {
+                <button type="button" class="wb-btn wb-btn-primary" disabled="@Busy" title="只在这台机器上重新授权，不收片段"
+                        @onclick="ReconfirmAsync">确认读这个目录</button>
+            }
+            <button type="button" class="wb-btn @(ReconfirmTarget is null ? "wb-btn-primary" : "")" disabled="@(Busy || Selected.Count == 0)"
+                    @onclick="ImportAsync">收录选中的 @Selected.Count 段</button>
+            <button type="button" class="wb-btn" disabled="@Busy" @onclick="SelectDefaults">只勾默认的</button>
+            <button type="button" class="wb-btn" disabled="@Busy" @onclick="SelectAll">全选</button>
+            <button type="button" class="wb-btn wb-btn-ghost" disabled="@Busy" @onclick="() => Preview = null">取消</button>
+        </div>
+        @if (ReconfirmTarget is { } stale)
+        {
+            <p class="wb-hint">
+                @if (string.Equals(stale.RootPath, Preview.RootPath, StringComparison.Ordinal))
+                {
+                    <span>这个目录正是来源「@stale.RootPath」要重新确认的：换电脑、重置过人工凭证，或者目录搬走了。</span>
+                }
+                else
+                {
+                    <span>来源「@stale.RootPath」要重新确认（换电脑、重置过人工凭证，或者目录搬走了），现在读的是「@Preview.RootPath」—— 确认之后这个来源按新路径恢复同步。</span>
+                }
+                确认之后这个来源恢复同步，收过的片段都还在；这次不收新的 —— 要收新出现的段，用「收录选中的」。
+            </p>
+        }
+    }
+
+    <h4>给 agent 的开工约定</h4>
+    <p class="wb-muted">贴进仓库指引（AGENTS.md 之类）。新会话照着做：涉及旧决定会来查项目记忆，交接时把用到的版本留下 —— 接手的人才还原得了当时的依据。</p>
+    <div class="wb-field-row">
+        <label class="wb-label" for="memory-kickoff">约定</label>
+        <div class="wb-field-ctl">
+            <textarea id="memory-kickoff" class="wb-input wb-textarea" rows="3" readonly>@Kickoff</textarea>
+            <div class="wb-form-row">
+                <button type="button" class="wb-btn wb-btn-sm" @onclick="CopyKickoffAsync">复制</button>
+                <span class="wb-hint">只接好 MCP 的客户端不会回传会话：每次调用带上绑定返回的 sessionId，才认得出是同一次干活。</span>
+            </div>
+        </div>
+    </div>
+
+    <TransientNotice Error="Error" />
+</section>
+
+@code {
+    [Parameter] public Guid ProjectId { get; set; }
+    [Parameter] public Func<string, bool> RequireHuman { get; set; } = _ => false;
+
+    private Guid _loadedProject;
+    private IReadOnlyList<MemorySourceDto> Entries { get; set; } = [];
+    private string ToolInput { get; set; } = nameof(MemorySourceTool.Claude);
+    private MemorySourceScope ScopeInput { get; set; } = MemorySourceService.DefaultScope(MemorySourceTool.Claude);
+    private string PathInput { get; set; } = string.Empty;
+    private MemorySourcePreviewDto? Preview { get; set; }
+    private HashSet<string> Selected { get; set; } = new(StringComparer.Ordinal);
+    private Guid? ConfirmRemove { get; set; }
+
+    // Error 是点了按钮之后的结果（预览 / 收录 / 同步…），飘成 toast；LoadError 是来源清单自己加载不出来，留在页内
+    private PageError? Error { get; set; }
+    private PageError? LoadError { get; set; }
+    private bool Busy { get; set; }
+
+    private MemorySourceTool Tool => Enum.TryParse<MemorySourceTool>(ToolInput, out var tool) ? tool : MemorySourceTool.Claude;
+
+    private bool IsClaude => Tool == MemorySourceTool.Claude;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loadedProject != ProjectId)
+        {
+            _loadedProject = ProjectId;
+            Preview = null;
+            Selected = new HashSet<string>(StringComparer.Ordinal);
+            PathInput = string.Empty;
+            Entries = [];
+            Busy = true;
+            try
+            {
+                using var scope = ScopeFactory.CreateScope();
+                await LoadEntriesAsync(scope.ServiceProvider.GetRequiredService<MemorySourceService>());
+            }
+            catch (Exception ex)
+            {
+                LoadError = PageError.From(ex, "加载记忆来源");
+            }
+            finally
+            {
+                Busy = false;
+            }
+        }
+    }
+
+    private async Task LoadEntriesAsync(MemorySourceService service) =>
+        Entries = await service.ListAsync(ProjectId);
+
+    private bool HasScope(MemorySourceScope flag) => ScopeInput.HasFlag(flag);
+
+    private void SetScope(MemorySourceScope flag, ChangeEventArgs change)
+    {
+        // 一项都不读等于没选：保留最后勾着的那一个
+        var next = change.Value is bool on && on ? ScopeInput | flag : ScopeInput & ~flag;
+        ScopeInput = next == MemorySourceScope.None ? flag : next;
+        DropPreview();
+    }
+
+    private void OnToolChanged(ChangeEventArgs change)
+    {
+        ToolInput = change.Value?.ToString() ?? nameof(MemorySourceTool.Claude);
+        ScopeInput = MemorySourceService.DefaultScope(Tool);
+        DropPreview();
+    }
+
+    /// <summary>目录改了，之前预览出来的东西就不算了 —— 别让人对着 A 的预览点「收录」，收进去的却是 B。</summary>
+    private void OnPathChanged() => DropPreview();
+
+    private void DropPreview()
+    {
+        Preview = null;
+        Selected = new HashSet<string>(StringComparer.Ordinal);
+    }
+
+    private void ToggleSelected(string key, ChangeEventArgs change)
+    {
+        if (change.Value is bool on && on)
+        {
+            Selected.Add(key);
+        }
+        else
+        {
+            Selected.Remove(key);
+        }
+    }
+
+    private void SelectDefaults()
+    {
+        if (Preview is { } preview)
+        {
+            Selected = preview.Fragments.Where(fragment => fragment.Ticked).Select(fragment => fragment.Key).ToHashSet(StringComparer.Ordinal);
+        }
+    }
+
+    private void SelectAll()
+    {
+        if (Preview is { } preview)
+        {
+            Selected = preview.Fragments.Select(fragment => fragment.Key).ToHashSet(StringComparer.Ordinal);
+        }
+    }
+
+    private async Task PreviewAsync()
+    {
+        if (Busy || !RequireHuman("预览记忆来源"))
+        {
+            return;
+        }
+
+        Preview = null;
+        await WithServiceAsync("预览记忆来源", async service =>
+        {
+            var preview = await service.PreviewAsync(ProjectId, Tool, PathInput, ScopeInput);
+            Preview = preview;
+            Selected = preview.Fragments.Where(fragment => fragment.Ticked).Select(fragment => fragment.Key).ToHashSet(StringComparer.Ordinal);
+        });
+    }
+
+    private Task RepreviewAsync(MemorySourceDto entry)
+    {
+        ToolInput = entry.Tool;
+        ScopeInput = Enum.TryParse<MemorySourceScope>(entry.Scope, out var scope)
+            ? scope
+            : MemorySourceService.DefaultScope(MemorySourceTool.Claude);
+        PathInput = entry.RootPath;
+        return PreviewAsync();
+    }
+
+    // 这次预览能不能顺手给一个「要重新确认」的来源重新授权。
+    // 「要重新确认」有两种：需重新确认（换机、重置过凭证、目录被软链重新指向）与读不到（目录搬走了，旧路径不在了）。
+    // 路径对得上就是这个来源；路径对不上（换电脑、目录搬走之后路径多半变了）只有同工具下恰好一个待重新确认的才敢认 ——
+    // 有好几个就分不出是哪一个，不摆按钮，由人先处理别的，别把授权打到不相干的来源上。
+    private MemorySourceDto? ReconfirmTarget => Preview is null ? null : MatchReconfirm(Preview.RootPath);
+
+    private MemorySourceDto? MatchReconfirm(string rootPath)
+    {
+        var stale = Entries
+            .Where(entry => (entry.State is nameof(MemorySourceState.NeedsReauth) or nameof(MemorySourceState.Unavailable))
+                            && string.Equals(entry.Tool, ToolInput, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        var samePath = stale.FirstOrDefault(entry => string.Equals(entry.RootPath, rootPath, StringComparison.Ordinal));
+        if (samePath is not null)
+        {
+            return samePath;
+        }
+
+        // 这个目录已经属于另一个来源（它自己没在等重新确认）：别把不相干的来源改绑到这儿
+        if (Entries.Any(entry => string.Equals(entry.RootPath, rootPath, StringComparison.Ordinal)))
+        {
+            return null;
+        }
+
+        return stale.Count == 1 ? stale[0] : null;
+    }
+
+    private async Task ReconfirmAsync()
+    {
+        if (Busy || Preview is not { } preview || ReconfirmTarget is not { } target || !RequireHuman("重新确认记忆来源"))
+        {
+            return;
+        }
+
+        await WithServiceAsync("重新确认记忆来源", async service =>
+        {
+            await service.ReconfirmAsync(target.Id, preview.RootPath, preview.Fingerprint);
+            Preview = null;
+            ConfirmRemove = null;
+            await LoadEntriesAsync(service);
+            Error = PageError.Notice("已重新确认：这台机器上可以同步了。点「立即同步」看有没有更新。");
+        });
+    }
+
+    private async Task ImportAsync()
+    {
+        if (Busy || Preview is not { } preview || !RequireHuman("收录记忆来源"))
+        {
+            return;
+        }
+
+        await WithServiceAsync("收录记忆来源", async service =>
+        {
+            var result = await service.ImportAsync(
+                ProjectId, Tool, PathInput, ScopeInput, preview.Fingerprint, Selected.ToList());
+            Preview = null;
+            ConfirmRemove = null;
+            await LoadEntriesAsync(service);
+
+            var sync = result.Sync;
+            if (sync is null)
+            {
+                Error = PageError.Simple(result.Error ?? "没有收录。");
+                return;
+            }
+
+            var text = $"已收录：新增 {sync.Added} 段"
+                       + (sync.Duplicate > 0 ? $"、{sync.Duplicate} 段与已有的是同一份（只补了出处）" : string.Empty)
+                       + (sync.Failed > 0 ? $"、{sync.Failed} 段没收进来" : string.Empty)
+                       + (sync.Added > 0 ? "。新收的都是「待确认」，去「记忆」页签裁决" : string.Empty)
+                       // 没读完整个目录、有几段没选（同步不会自己收）这类要照实说，别只报个数
+                       + Notes(result.Warnings);
+            Error = sync.Failed > 0 ? PageError.Simple(text) : PageError.Notice(text);
+        });
+    }
+
+    private async Task SyncAsync(MemorySourceDto entry)
+    {
+        if (Busy || !RequireHuman("同步记忆来源"))
+        {
+            return;
+        }
+
+        await WithServiceAsync("同步记忆来源", async service =>
+        {
+            var result = await service.SyncAsync(entry.Id);
+            await LoadEntriesAsync(service);
+            if (result.Sync is not { } sync)
+            {
+                Error = PageError.Simple(result.Error ?? "没有同步。");
+                return;
+            }
+
+            var text = $"已同步：新增 {sync.Added} · 变更 {sync.Changed} · 未变 {sync.Unchanged} · 跳过 {sync.Skipped}"
+                       + (sync.Failed > 0 ? $" · 失败 {sync.Failed}" : string.Empty)
+                       + (sync.Added + sync.Changed > 0 ? "。有要处理的，去「记忆 → 待确认」看" : string.Empty)
+                       + Notes(result.Warnings);
+            Error = sync.Failed > 0 ? PageError.Simple(text) : PageError.Notice(text);
+        });
+    }
+
+    private Task ToggleAutoSyncAsync(MemorySourceDto entry) => entry.AutoSync
+        ? SetAsync("关掉定时检查", "已关掉定时检查。要看有没有更新就点「立即同步」。", service => service.SetAutoSyncAsync(entry.Id, false))
+        : SetAsync("打开定时检查", $"已打开定时检查：每 {(int)MemoryMaintenanceJob.Interval.TotalMinutes} 分钟看一次这个来源有没有更新。",
+            service => service.SetAutoSyncAsync(entry.Id, true));
+
+    private Task TogglePausedAsync(MemorySourceDto entry) => entry.Paused
+        ? SetAsync("启用来源", "已启用，可以同步了。", service => service.SetPausedAsync(entry.Id, false))
+        : SetAsync("停用来源", "已停用：不再读这个目录，收录过的记忆照常使用。", service => service.SetPausedAsync(entry.Id, true));
+
+    private async Task SetAsync(string action, string notice, Func<MemorySourceService, Task<MemorySourceDto>> change)
+    {
+        if (Busy || !RequireHuman(action))
+        {
+            return;
+        }
+
+        await WithServiceAsync(action, async service =>
+        {
+            await change(service);
+            ConfirmRemove = null;
+            await LoadEntriesAsync(service);
+            Error = PageError.Notice(notice);
+        });
+    }
+
+    private async Task RemoveAsync(MemorySourceDto entry)
+    {
+        if (Busy || !RequireHuman("移除记忆来源"))
+        {
+            return;
+        }
+
+        await WithServiceAsync("移除记忆来源", async service =>
+        {
+            await service.RemoveAsync(entry.Id);
+            ConfirmRemove = null;
+            await LoadEntriesAsync(service);
+            Error = PageError.Notice("已移除这个来源。收录过的记忆和出处都留着。");
+        });
+    }
+
+    private async Task WithServiceAsync(string action, Func<MemorySourceService, Task> work)
+    {
+        Busy = true;
+        Error = null;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            await work(scope.ServiceProvider.GetRequiredService<MemorySourceService>());
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, action);
+        }
+        finally
+        {
+            Busy = false;
+        }
+    }
+
+    /// <summary>给仓库指引用的一句话：与 MCP 服务器说明里教的是同一套做法，两边别各写各的。</summary>
+    private const string Kickoff =
+        "开始任务时先绑定当前项目并取工作包（guanfu_bind_session → guanfu_get_my_work），之后每次调用带上 sessionId；" +
+        "涉及旧决定时先看上下文包里的 memory 索引，正文用 guanfu_get_memory 取；" +
+        "交接时用 guanfu_reference_memory 附上这个活用到的记忆版本和一句理由。";
+
+    private async Task CopyKickoffAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", Kickoff);
+            Error = PageError.Notice("已复制到剪贴板。");
+        }
+        catch (Exception)
+        {
+            // 浏览器不给剪贴板权限：内容就在上面的框里，可以手动选
+            Error = PageError.Simple("没能复制：请在上面的框里手动选中复制。");
+        }
+    }
+
+    /// <summary>服务带回来的提醒（没读完、有段没选…）接在提示后面；一条条分号隔开。</summary>
+    private static string Notes(IReadOnlyList<string> warnings) =>
+        warnings.Count == 0 ? string.Empty : " " + string.Join("；", warnings);
+
+    private static string Relative(DateTimeOffset time)
+    {
+        var delta = DateTimeOffset.UtcNow - time;
+        if (delta.TotalMinutes < 1) return "刚刚";
+        if (delta.TotalHours < 1) return $"{(int)delta.TotalMinutes} 分钟前";
+        if (delta.TotalDays < 1) return $"{(int)delta.TotalHours} 小时前";
+        return $"{(int)delta.TotalDays} 天前";
+    }
+
+    // 相对时间后面跟绝对时间（规矩 33）：鼠标停上去看得到到底是哪一天
+    private static string Absolute(DateTimeOffset time) => time.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+}

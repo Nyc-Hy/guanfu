@@ -961,6 +961,71 @@ a.wb-chip:hover { text-decoration: none; border-color: var(--wb-accent-line); ba
    给个下限，宁可让表在容器里横着滚。 */
 .wb-col-text { min-width: 12rem; }
 
+/* 不许折行的列（时间、状态、来源、操作）：auto 布局分不到宽度就会把一个日期折成三行。
+   宽度给 1% 是让它按内容收缩，把余下的宽度让给长文本列。 */
+.wb-col-nowrap { white-space: nowrap; width: 1%; }
+
+/* 记忆表的标题列：标题后面还跟着置顶标记与关联任务，是长文本。 */
+.wb-col-memory-title { min-width: 16rem; }
+
+/* 记忆来源表的「读取范围」：几句中文顿号相连，auto 布局分不到宽度就压成一竖条。 */
+.wb-col-scope { min-width: 9rem; }
+
+/* 预览表里的「来自」：文件名与节标题都长，让它换行、限个宽度 ——
+   不换行的话会把旁边「归不归这个项目」那一列挤出屏幕，而那才是人要看的。 */
+.wb-col-source {
+    min-width: 13rem;
+    max-width: 22rem;
+    overflow-wrap: anywhere;
+}
+
+/* 记忆表里「要比较 / 怎么处理 / 归不归这个项目」那一列：说明文字长，给个下限。
+   名字带 memory —— 任务评审表里另有一列 .wb-col-verdict（固定 88px 宽），两边别互相覆盖。 */
+.wb-col-memory-verdict {
+    min-width: 13rem;
+    overflow-wrap: anywhere;
+}
+
+/* 导入批次里「合入了什么」那一列：要摆下一条条的提醒，别把它挤成竖条 */
+.wb-col-import-note {
+    min-width: 320px;
+}
+
+/* 并排比较（来源更新、两处说法不同）：左边是现在算数的那一份，右边是等着裁决的那一份。
+   窄屏时上下摞 —— 挤成两窄条就没法读了。 */
+.wb-compare {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--wb-gap-3);
+    margin-top: var(--wb-gap-2);
+}
+
+.wb-compare-col {
+    min-width: 0;
+    padding: var(--wb-gap-3);
+    border: 1px solid var(--wb-border);
+    border-radius: var(--wb-r);
+}
+
+.wb-compare-body {
+    margin: var(--wb-gap-2) 0 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: var(--wb-fs-sm);
+}
+
+@media (max-width: 900px) {
+    .wb-compare { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* 表格格子里的几个操作按钮：宽度不够就在格子里换行，别把表撑出去。 */
+.wb-cell-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--wb-gap-2);
+    max-width: 24rem;
+}
+
 /* 搜索结果的任务表：首列是编号，短得很。
    跟着 .wb-task-table 的 60% 走会把标题挤到天边。 */
 .wb-hit-table th:first-child, .wb-hit-table td:first-child { width: 120px; }

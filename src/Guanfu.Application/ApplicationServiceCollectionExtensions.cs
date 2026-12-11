@@ -25,6 +25,11 @@ public static class ApplicationServiceCollectionExtensions
         services.AddScoped<ReviewService>();
         services.AddScoped<IReviewService>(sp => sp.GetRequiredService<ReviewService>());
         services.AddScoped<ProjectPluginService>();
+
+        // 项目记忆：agent 只能提议，状态由人裁决；上下文包 / 交接包 / 工作包都带它的小份索引
+        services.AddScoped<MemoryService>();
+        services.AddScoped<MemorySourceService>();
+        services.AddScoped<MemoryPackageService>();
         // 评审服务同时是门禁的实现 —— 注册同一个实例，别造两份
         services.AddScoped<IReviewGate>(sp => sp.GetRequiredService<IReviewService>());
         services.AddScoped<ITaskDependencyService, TaskDependencyService>();

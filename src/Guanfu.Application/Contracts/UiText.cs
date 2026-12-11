@@ -188,6 +188,16 @@ public static class UiText
         "plugin.run" => "执行插件",
         "delivery.packed" => "打包交付",
         "milestone.assigned" => "归组",
+        "memory.proposed" => "提议记忆",
+        "memory.referenced" => "引用记忆",
+        "memory.unreferenced" => "撤销引用记忆",
+        "memory.confirmed" => "确认记忆",
+        "memory.revised" => "修订记忆",
+        "memory.retired" => "收起记忆",
+        "memory.restored" => "恢复记忆",
+        "memory.superseded" => "取代记忆",
+        "memory.revision_proposed" => "建议修订记忆",
+        "memory.revision_decided" => "裁决记忆修订",
         "note" => "备注",
         null or "" => "动态",
         _ => eventType
@@ -217,7 +227,354 @@ public static class UiText
             or "review.dimension_claimed" or "review.spec_claimed" => "wb-ev-purple",
         "agent.launched" => "wb-ev-green",
         "task.branch_bound" or "task.claimed" or "task.released" or "task.handoff" => "wb-ev-cyan",
+        "memory.confirmed" or "memory.restored" => "wb-ev-green",
+        "memory.retired" or "memory.superseded" or "memory.revision_decided" => "wb-ev-amber",
+        "memory.proposed" or "memory.revision_proposed" or "memory.referenced" => "wb-ev-cyan",
+        "memory.unreferenced" => "wb-ev-amber",
+        "memory.revised" => "wb-ev-purple",
         _ => "wb-ev-gray"
+    };
+
+    /// <summary>项目记忆的状态。</summary>
+    public static string MemoryStatusLabel(MemoryStatus status) => status switch
+    {
+        MemoryStatus.Pending => "待确认",
+        MemoryStatus.Active => "使用中",
+        MemoryStatus.Superseded => "已取代",
+        MemoryStatus.Retired => "已收起",
+        _ => status.ToString()
+    };
+
+    /// <summary>项目记忆的状态（字符串形式，认不出来就原样透出）。</summary>
+    public static string MemoryStatusLabel(string? status)
+        => Enum.TryParse<MemoryStatus>(status, out var parsed)
+            ? MemoryStatusLabel(parsed)
+            : string.IsNullOrWhiteSpace(status) ? "—" : status;
+
+    public static string MemoryStatusClass(MemoryStatus status) => status switch
+    {
+        MemoryStatus.Active => "wb-status-ok",
+        MemoryStatus.Pending => "wb-status-review",
+        _ => "wb-status-muted"
+    };
+
+    /// <summary>记忆状态的展示色（字符串形式，认不出来就用中性色）。</summary>
+    public static string MemoryStatusClass(string? status)
+        => Enum.TryParse<MemoryStatus>(status, out var parsed)
+            ? MemoryStatusClass(parsed)
+            : "wb-status-neutral";
+
+    /// <summary>
+    /// 认记忆状态：枚举名（<c>Superseded</c>）与中文说法（「已取代」）都认。
+    /// 「全部」与 all 表示不按状态筛 —— 调用方自己处理这个值。
+    /// </summary>
+    public static bool TryParseMemoryStatus(string? text, out MemoryStatus status)
+    {
+        status = MemoryStatus.Active;
+
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        var trimmed = text.Trim();
+
+        if (Enum.TryParse<MemoryStatus>(trimmed, ignoreCase: true, out status))
+        {
+            return true;
+        }
+
+        foreach (var candidate in Enum.GetValues<MemoryStatus>())
+        {
+            if (MemoryStatusLabel(candidate) == trimmed)
+            {
+                status = candidate;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>记忆讲的是哪一类事。</summary>
+    public static string MemoryKindLabel(MemoryKind kind) => kind switch
+    {
+        MemoryKind.Decision => "决策",
+        MemoryKind.Pitfall => "坑",
+        MemoryKind.Practice => "做法",
+        MemoryKind.Preference => "偏好",
+        MemoryKind.Reference => "参考",
+        _ => kind.ToString()
+    };
+
+    /// <summary>记忆的类型（字符串形式，认不出来就原样透出）。</summary>
+    public static string MemoryKindLabel(string? kind)
+        => Enum.TryParse<MemoryKind>(kind, out var parsed)
+            ? MemoryKindLabel(parsed)
+            : string.IsNullOrWhiteSpace(kind) ? "—" : kind;
+
+    /// <summary>认记忆类型：枚举名与中文说法都认。</summary>
+    public static bool TryParseMemoryKind(string? text, out MemoryKind kind)
+    {
+        kind = MemoryKind.Practice;
+
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        var trimmed = text.Trim();
+
+        if (Enum.TryParse<MemoryKind>(trimmed, ignoreCase: true, out kind))
+        {
+            return true;
+        }
+
+        foreach (var candidate in Enum.GetValues<MemoryKind>())
+        {
+            if (MemoryKindLabel(candidate) == trimmed)
+            {
+                kind = candidate;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>所有类型的清单（中文），给「你传错了」的错误消息用。</summary>
+    public static string MemoryKindNames()
+        => string.Join("、", Enum.GetValues<MemoryKind>().Select(MemoryKindLabel));
+
+    /// <summary>
+    /// 记忆的来源怎么说：agent 提议的带上是谁提的，人写的就写「人写的」，
+    /// 从原生记忆收录的写是哪个工具的记忆。
+    /// </summary>
+    public static string MemoryOrigin(string? origin, string? author)
+    {
+        if (string.Equals(origin, MemoryRules.ProposedOrigin, StringComparison.Ordinal))
+        {
+            return string.IsNullOrWhiteSpace(author) ? "agent 提议" : $"{author} 提议";
+        }
+
+        if (Enum.TryParse<MemorySourceTool>(origin, ignoreCase: true, out var tool))
+        {
+            return MemorySourceToolLabel(tool);
+        }
+
+        return string.Equals(origin, MemoryRules.HumanOrigin, StringComparison.Ordinal) ? "人写的" : origin ?? "—";
+    }
+
+    /// <summary>
+    /// 「来源」筛选认哪些写法：agent / 人 写的，或某个原生记忆工具（枚举名、中文名都认）。
+    /// 认不出返回 null —— 调用方据此报错，别悄悄当成「不筛」。
+    /// </summary>
+    public static string? NormalizeMemoryOrigin(string? text)
+    {
+        var trimmed = (text ?? string.Empty).Trim();
+        if (trimmed.Length == 0)
+        {
+            return null;
+        }
+
+        if (trimmed.Equals(MemoryRules.ProposedOrigin, StringComparison.OrdinalIgnoreCase)
+            || trimmed is "agent" or "提议" or "agent 提议")
+        {
+            return MemoryRules.ProposedOrigin;
+        }
+
+        if (trimmed.Equals(MemoryRules.HumanOrigin, StringComparison.OrdinalIgnoreCase) || trimmed is "human" or "人写的")
+        {
+            return MemoryRules.HumanOrigin;
+        }
+
+        if (Enum.TryParse<MemorySourceTool>(trimmed, ignoreCase: true, out var byName))
+        {
+            return MemoryRules.OriginOf(byName);
+        }
+
+        foreach (var tool in Enum.GetValues<MemorySourceTool>())
+        {
+            if (MemorySourceToolLabel(tool) == trimmed)
+            {
+                return MemoryRules.OriginOf(tool);
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>原生记忆是哪个工具的。</summary>
+    public static string MemorySourceToolLabel(MemorySourceTool tool) => tool switch
+    {
+        MemorySourceTool.Claude => "Claude Code 记忆",
+        MemorySourceTool.Codex => "Codex 记忆",
+        _ => tool.ToString()
+    };
+
+    public static bool TryParseMemorySourceTool(string? text, out MemorySourceTool tool)
+    {
+        tool = MemorySourceTool.Claude;
+        var trimmed = (text ?? string.Empty).Trim();
+        if (trimmed.Length == 0)
+        {
+            return false;
+        }
+
+        if (Enum.TryParse<MemorySourceTool>(trimmed, ignoreCase: true, out tool))
+        {
+            return true;
+        }
+
+        foreach (var candidate in Enum.GetValues<MemorySourceTool>())
+        {
+            if (MemorySourceToolLabel(candidate) == trimmed)
+            {
+                tool = candidate;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>来源范围的写法：逗号分隔的枚举名（Summaries, Rollouts）。认不出就报错。</summary>
+    public static MemorySourceScope ParseMemoryScope(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return MemorySourceScope.None;
+        }
+
+        var scope = MemorySourceScope.None;
+        foreach (var part in text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (!Enum.TryParse<MemorySourceScope>(part, ignoreCase: true, out var flag))
+            {
+                throw new GuanfuException($"认不出的读取范围「{part}」。可用：{string.Join("、", Enum.GetValues<MemorySourceScope>().Where(value => value != MemorySourceScope.None))}。");
+            }
+
+            scope |= flag;
+        }
+
+        return scope;
+    }
+
+    public static string MemorySourceToolLabel(string? tool)
+        => Enum.TryParse<MemorySourceTool>(tool, out var parsed) ? MemorySourceToolLabel(parsed) : tool ?? "—";
+
+    /// <summary>来源现在能不能读。</summary>
+    public static string MemorySourceStateLabel(MemorySourceState state) => state switch
+    {
+        MemorySourceState.Ready => "可读取",
+        MemorySourceState.NeedsReauth => "需重新确认",
+        MemorySourceState.Unavailable => "目录不可用",
+        MemorySourceState.Paused => "已停用",
+        _ => state.ToString()
+    };
+
+    public static string MemorySourceStateClass(string? state)
+        => Enum.TryParse<MemorySourceState>(state, out var parsed) ? MemorySourceStateClass(parsed) : "wb-status-muted";
+
+    public static string MemorySourceStateLabel(string? state)
+        => Enum.TryParse<MemorySourceState>(state, out var parsed) ? MemorySourceStateLabel(parsed) : state ?? "—";
+
+    public static string MemorySourceStateClass(MemorySourceState state) => state switch
+    {
+        MemorySourceState.Ready => "wb-status-ok",
+        MemorySourceState.NeedsReauth => "wb-status-review",
+        _ => "wb-status-muted"
+    };
+
+    /// <summary>读来源里的哪几类文件。</summary>
+    public static string MemoryScopeLabel(MemorySourceScope scope)
+    {
+        var parts = new List<string>();
+        if (scope.HasFlag(MemorySourceScope.Index)) parts.Add("索引里单独的笔记");
+        if (scope.HasFlag(MemorySourceScope.Topics)) parts.Add("主题文件");
+        if (scope.HasFlag(MemorySourceScope.Summaries)) parts.Add("摘要文件");
+        if (scope.HasFlag(MemorySourceScope.Rollouts)) parts.Add("会话摘要");
+        if (scope.HasFlag(MemorySourceScope.RawNotes)) parts.Add("原始笔记");
+        if (scope.HasFlag(MemorySourceScope.OtherNotes)) parts.Add("其它笔记");
+        return parts.Count == 0 ? "（无）" : string.Join("、", parts);
+    }
+
+    public static string MemoryScopeLabel(string? scope)
+        => Enum.TryParse<MemorySourceScope>(scope, out var parsed) ? MemoryScopeLabel(parsed) : scope ?? "—";
+
+    /// <summary>候选是哪一种。</summary>
+    public static string MemoryCandidateKindLabel(MemoryCandidateKind kind) => kind switch
+    {
+        MemoryCandidateKind.Revision => "修订建议",
+        MemoryCandidateKind.SourceUpdate => "来源有更新",
+        MemoryCandidateKind.Conflict => "两处说法不同",
+        _ => kind.ToString()
+    };
+
+    public static string MemoryCandidateKindLabel(string? kind)
+        => Enum.TryParse<MemoryCandidateKind>(kind, out var parsed) ? MemoryCandidateKindLabel(parsed) : kind ?? "—";
+
+    /// <summary>
+    /// 读取记录的结果。只说观复自己说得清的：在一次成功的响应里带出去了、没读成、调用方中途断开 ——
+    /// 没有「已采纳」那种话（客户端用没用，服务端认定不了）。
+    /// </summary>
+    public static string MemoryReadOutcomeLabel(string? outcome) => outcome switch
+    {
+        "Returned" => "已返回",
+        "Failed" => "没读成",
+        "Cancelled" => "中断",
+        _ => string.IsNullOrWhiteSpace(outcome) ? "—" : outcome
+    };
+
+    public static string MemoryReadOutcomeClass(string? outcome) => outcome switch
+    {
+        "Returned" => "wb-chip-ok",
+        "Cancelled" => "wb-chip-muted",
+        "Failed" => "wb-chip-warn",
+        _ => "wb-chip-muted"
+    };
+
+    /// <summary>哪个工具读的：读取记录里用短说法，别处没登记过的工具退回通用的中文说法。</summary>
+    public static string MemoryReadToolLabel(string? tool) => tool switch
+    {
+        "guanfu_get_memory" => "读正文",
+        "guanfu_list_memories" => "列记忆",
+        "guanfu_get_context" => "取上下文",
+        "guanfu_get_handoff_pack" => "取交接包",
+        "guanfu_get_my_work" => "取工作包",
+        _ => Tool(tool)
+    };
+
+    /// <summary>读到的是什么：索引里的一项，还是正文的第几个字到第几个字（按 Unicode 码点数）。</summary>
+    public static string MemoryReadFormLabel(string? form, int offset, int chars) => form == "Body"
+        ? chars > 0 ? $"正文第 {offset + 1}–{offset + chars} 字" : "正文"
+        : "索引里的一项";
+
+    /// <summary>导入预览里这一条打算怎么处理。</summary>
+    public static string MemoryImportActionLabel(string? action) => action switch
+    {
+        "Add" => "新增",
+        "FastForward" => "可快进",
+        "Conflict" => "分叉，要你选",
+        "Exists" => "不动",
+        _ => string.IsNullOrWhiteSpace(action) ? "—" : action
+    };
+
+    public static string MemoryImportActionClass(string? action) => action switch
+    {
+        "Add" => "wb-chip-ok",
+        "FastForward" => "wb-chip-agent",
+        "Conflict" => "wb-chip-warn",
+        _ => "wb-chip-muted"
+    };
+
+    /// <summary>修订候选的裁决结果。</summary>
+    public static string MemoryCandidateStatusLabel(MemoryCandidateStatus status) => status switch
+    {
+        MemoryCandidateStatus.Pending => "待裁决",
+        MemoryCandidateStatus.Confirmed => "已采纳",
+        MemoryCandidateStatus.Ignored => "已忽略",
+        _ => status.ToString()
     };
 
     /// <summary>
@@ -334,6 +691,12 @@ public static class UiText
         "guanfu_set_project_spec" => "改项目规约（要人批准）",
         "guanfu_check_milestone_acceptance" => "检查能否验收",
         "guanfu_accept_milestone" => "验收里程碑（要人批准）",
+        // 项目记忆：agent 只能提议，状态由人裁决
+        "guanfu_list_memories" => "查看项目记忆",
+        "guanfu_get_memory" => "读取记忆正文",
+        "guanfu_propose_memory" => "提议项目记忆",
+        "guanfu_sync_memories" => "同步记忆来源",
+        "guanfu_reference_memory" => "引用记忆版本",
 
         // 项目 / 里程碑
         "guanfu_create_project" => "新建项目",

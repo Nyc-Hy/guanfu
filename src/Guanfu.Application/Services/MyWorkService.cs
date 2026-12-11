@@ -66,7 +66,12 @@ public sealed record MyWorkDto(
     IReadOnlyList<string> PendingReviewDimensions,
     /// <summary>当前任务能去哪（状态机允许的迁移）。</summary>
     IReadOnlyList<string> AllowedTransitions,
-    DateTimeOffset GeneratedAt);
+    DateTimeOffset GeneratedAt,
+    /// <summary>
+    /// 项目记忆的小份索引：有活时跟这个活相关的在前，没活时给人置顶的 ——
+    /// 接手之前先看一眼「以前为什么这样做」。正文用 guanfu_get_memory 取。
+    /// </summary>
+    MemoryIndexDto? Memories = null);
 
 public interface IMyWorkService
 {
@@ -82,7 +87,8 @@ public sealed class MyWorkService(
     IClock clock,
     IDispatchService dispatch,
     IReviewService reviews,
-    IProjectSpecService specs) : IMyWorkService
+    IProjectSpecService specs,
+    MemoryService? memories = null) : IMyWorkService
 {
     public async Task<MyWorkDto> GetAsync(
         Guid projectId,
@@ -149,6 +155,11 @@ public sealed class MyWorkService(
             ? []
             : TaskStatusMachine.AllowedFrom(current.Status).Select(status => status.ToString()).ToList();
 
+        // 记忆索引跟上下文包同一个优先顺序：跟当前这个活相关的在前，其次人置顶的。
+        var memoryIndex = memories is null
+            ? null
+            : await memories.ContextIndexAsync(projectId, current?.Id, cancellationToken: cancellationToken);
+
         return new MyWorkDto(
             agentId,
             current,
@@ -160,7 +171,8 @@ public sealed class MyWorkService(
             review,
             pendingDimensions,
             transitions,
-            now);
+            now,
+            memoryIndex);
     }
 
     /// <summary>

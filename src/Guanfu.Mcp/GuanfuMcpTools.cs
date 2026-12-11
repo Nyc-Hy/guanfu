@@ -429,6 +429,7 @@ public sealed class GuanfuMcpTools(
         "**我放掉过的活**（为什么交出去、谁接了）、**接下来建议我做什么**（带理由）、" +
         "**生效的规约**（目标 / 完成定义 / 提交约定 / 测试命令）、" +
         "**我认领了但还没交结论的评审维度**、" +
+        "**项目记忆的小份索引**（有活时跟这个活相关的在前，没活时给人置顶的；正文用 guanfu_get_memory 取）、" +
         "当前任务能去哪。agentId 不给就用当前会话的 agent；projectId 不给就用会话绑定的项目。")]
     public async Task<MyWorkToolResult> GetMyWorkAsync(
         Guid? projectId = null,
@@ -475,7 +476,8 @@ public sealed class GuanfuMcpTools(
         "取交接包：这个活现在是什么样、上一位 agent 留下了什么。" +
         "包含：任务与项目、当前分支与 HEAD、生效的规约（目标 / 完成定义 / 提交约定 / 测试命令）、" +
         "最新计划、文档清单、产物、最近一次测试、当前评审轮、" +
-        "**上一个是谁 / 为什么交出来 / 什么时候交的**、最近流水、当前允许的状态迁移。" +
+        "**上一个是谁 / 为什么交出来 / 什么时候交的**、最近流水、当前允许的状态迁移、" +
+        "**项目记忆的小份索引**（以前为什么这样做、踩过的坑；正文用 guanfu_get_memory 取）。" +
         "接手一个别人放下的活时先调这个 —— 比自己把十个接口挨个问一遍快得多。")]
     public async Task<HandoffToolResult> GetHandoffPackAsync(
         Guid? taskId = null,
@@ -610,6 +612,8 @@ public sealed class GuanfuMcpTools(
     [Description(
         "一次性取回干活所需的全部上下文：任务信息、关联文档、已有计划、产物、最近事件、当前允许的状态迁移、git 分支与 HEAD。" +
         "默认只取前 50 条产物的元数据。按 artifactOffset / artifactLimit 翻页（最多 100 条）；excludeContent=false 可含正文，大文件用 guanfu_get_artifact 分段读。" +
+        "memory 是项目记忆的小份索引（跟这个活相关的、人置顶的；只带标题与摘要，正文用 guanfu_get_memory 取）——" +
+        "记忆是回忆层，必须遵守的要求在 spec 里。" +
         "taskId 不给就用 taskKey（如 REQ-001），可用 projectId 指定项目。")]
     public async Task<TaskContextDto> GetContextAsync(
         Guid? taskId = null,

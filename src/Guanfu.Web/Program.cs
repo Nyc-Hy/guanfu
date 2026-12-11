@@ -146,6 +146,11 @@ builder.Services.AddSingleton<IPluginProcess>(_ => new LocalPluginProcess(
     Environment.ProcessPath!, typeof(Program).Assembly.Location));
 builder.Services.AddSingleton(provider => new PluginAuthorization(
     provider.GetRequiredService<HumanTokenAccessor>().Token));
+// 原生记忆的来源：读文件由宿主实现（只读、不跟软链、核路径边界），
+// 授权签名用人工凭证当密钥 —— 换机或重置凭证后签名对不上，来源要重新确认。
+builder.Services.AddSingleton<IMemorySourceFiles, LocalMemorySourceFiles>();
+builder.Services.AddSingleton(provider => new MemorySourceAuthorization(
+    provider.GetRequiredService<HumanTokenAccessor>().Token));
 builder.Services.AddGuanfuApplication();
 builder.Services.AddGuanfuMcp();
 builder.Services.AddScoped<GuanfuInitializer>();
@@ -153,6 +158,8 @@ builder.Services.AddScoped<GuanfuInitializer>();
 // 定时备份 SQLite 库。放在 Web 层是因为 BackgroundService 属于 Hosting ——
 // 应用层刻意不依赖 Hosting（它只该有业务用例）。
 builder.Services.AddHostedService<DatabaseBackupService>();
+// 定时检查原生记忆来源（人开了「定时检查」的那些）。同样是 Hosting 的事，放 Web 层。
+builder.Services.AddHostedService<MemoryMaintenanceJob>();
 
 // 定时把审计链头归档到观复的数据目录之外。没配路径就什么都不做。
 builder.Services.AddHostedService<AuditChainArchiveJob>();

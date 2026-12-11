@@ -42,6 +42,16 @@ public interface IAppDbContext
     DbSet<DeliveryPackage> DeliveryPackages { get; }
     DbSet<Member> Members { get; }
     DbSet<TaskKeyAlias> TaskKeyAliases { get; }
+    DbSet<MemoryEntry> MemoryEntries { get; }
+    DbSet<MemoryVersion> MemoryVersions { get; }
+    DbSet<MemoryCandidate> MemoryCandidates { get; }
+    DbSet<MemorySource> MemorySources { get; }
+    DbSet<MemorySourceFile> MemorySourceFiles { get; }
+    DbSet<MemorySourceLink> MemorySourceLinks { get; }
+    DbSet<MemoryReadRecord> MemoryReadRecords { get; }
+    DbSet<MemoryReference> MemoryReferences { get; }
+    DbSet<MemoryImportBatch> MemoryImportBatches { get; }
+    DbSet<MemoryImportMap> MemoryImportMaps { get; }
 
     /// <summary>把版本验收检查与会改变验收结果的写入放在同一 SQLite 写事务中。</summary>
     Task<IDbContextTransaction> BeginWriteTransactionAsync(CancellationToken cancellationToken = default);

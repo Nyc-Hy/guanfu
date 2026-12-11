@@ -55,6 +55,8 @@ public class EndpointClassificationTests
         "POST /api/documents/{documentId:guid}/restore",
         "POST /api/tasks/{taskId:guid}/test-result",
         "POST /api/tasks/{taskId:guid}/events",
+        // 给一个活附上记忆版本的引用：与登记产物同一档（agent 走 MCP，脚本可以走这条）；撤引用才是敏感的
+        "POST /api/tasks/{taskId:guid}/memory-references",
         "POST /api/tasks/{taskId:guid}/documents",
         "POST /api/tasks/{taskId:guid}/documents/batch",
         // 文档挂在任务 / 迭代版本 / 项目三者之一上：后两组的传文档同样是 agent / CI 的正常工作面
@@ -123,6 +125,31 @@ public class EndpointClassificationTests
         "PUT /api/members/{memberId:guid}/role",
         "PUT /api/members/{memberId:guid}/status",
         "POST /api/members/{memberId:guid}/password",
+        // 项目记忆的裁决：确认 / 修订 / 收起 / 恢复 / 取代 / 置顶 / 裁决修订建议、人直接写一条。
+        // agent 只能提议，这几条是人的签字。
+        "POST /api/projects/{projectId:guid}/memories",
+        "POST /api/memories/{entryId:guid}/confirm",
+        "POST /api/memories/{entryId:guid}/revise",
+        "POST /api/memories/{entryId:guid}/retire",
+        "POST /api/memories/{entryId:guid}/restore",
+        "POST /api/memories/{entryId:guid}/supersede",
+        "POST /api/memories/{entryId:guid}/pin",
+        "POST /api/memories/candidates/{candidateId:guid}/decide",
+        // 原生记忆来源：预览、收录、同步、改设置、移除 —— 读哪个本机目录、收哪几段是人的决定
+        "POST /api/projects/{projectId:guid}/memories/sources/preview",
+        "POST /api/projects/{projectId:guid}/memories/sources",
+        "POST /api/memories/sources/{sourceId:guid}/sync",
+        "POST /api/memories/sources/{sourceId:guid}/settings",
+        // 换机、重置过人工凭证之后在本机重新授权：读哪个目录还是人的决定
+        "POST /api/memories/sources/{sourceId:guid}/reconfirm",
+        "DELETE /api/memories/sources/{sourceId:guid}",
+        // 撤掉一个活对记忆版本的引用：把声明出去的依据收回来，得有人点头
+        "DELETE /api/memories/references/{referenceId:guid}",
+        // 迁移项目记忆：包里是记忆正文，导出会带走内容、导入会往项目里写
+        "POST /api/projects/{projectId:guid}/memories/export",
+        "POST /api/projects/{projectId:guid}/memories/import/preview",
+        "POST /api/projects/{projectId:guid}/memories/import",
+        "POST /api/projects/{projectId:guid}/memories/import-batches/{batchId:guid}/undo",
         "POST /api/delivery-packages/{packageId:guid}/share",
         "DELETE /api/delivery-packages/{packageId:guid}/share",
         "DELETE /api/credentials/{credentialId:guid}",

@@ -1,0 +1,475 @@
+@* 迁移项目记忆：把确认过的记忆导成一个单项目记忆包，或把别处导出的包合进这个项目。
+   两台电脑都有各自的观复时用它；整机搬家走「工作区」的导出 / 导入。
+   包里是记忆正文、导入会往项目里写 —— 这里的每个动作都要人工凭证。 *@
+@inject IServiceScopeFactory ScopeFactory
+@inject IJSRuntime JS
+@using Microsoft.AspNetCore.Components.Forms
+
+<section class="wb-panel">
+    <div class="wb-card-head">
+        <h3>迁移项目记忆</h3>
+        <span class="wb-muted">把确认过的记忆打成一个包带到另一台电脑；或把别处导出的包合进这个项目</span>
+    </div>
+
+    <div class="wb-form-row">
+        <button type="button" class="wb-btn" disabled="@(Busy || Exportable == 0)" id="memory-export" @onclick="ExportAsync">导出记忆包（@Exportable 条）</button>
+        <span class="wb-hint">
+            确认过的都带（使用中、已收起、已取代）；待确认的、来源目录的本机路径与授权、别的项目、读取记录都不进包。
+        </span>
+    </div>
+
+    <h4>合入记忆包</h4>
+    <p class="wb-muted">
+        包合进的是<b>这个项目</b>。先预览每一条会怎么处理：本项目没有的新增，本项目停在旧版上的直接快进，
+        两边各改过的由你选。合错了可以按批次撤销。
+    </p>
+    <div class="wb-form-row">
+        <InputFile OnChange="PickAsync" accept=".zip" disabled="@Busy" id="memory-package-input" title="选一个别处导出的记忆包（.zip）" />
+        @if (_package is not null)
+        {
+            <button type="button" class="wb-btn wb-btn-link" disabled="@Busy" @onclick="ClearPackage">换一个</button>
+        }
+        else
+        {
+            <span class="wb-muted">选一个别处导出的记忆包（.zip）。包只在内存里过一遍，不落盘。</span>
+        }
+    </div>
+
+    <TransientNotice Error="Error" />
+
+    @if (Preview is { } preview)
+    {
+        <p class="wb-mt-2">
+            来自「@preview.ProjectName」，导出于 @UiText.AbsoluteTime(preview.ExportedAt)。
+            新增 @preview.ToAdd · 可快进 @preview.ToFastForward · 分叉 @preview.ToChoose · 不动 @preview.Unchanged
+            @if (preview.SameLineage)
+            {
+                <span class="wb-muted">（这个包就是从本项目导出去的）</span>
+            }
+        </p>
+        @if (preview.Warnings.Count > 0)
+        {
+            <ul class="wb-muted">
+                @foreach (var warning in preview.Warnings)
+                {
+                    <li>@warning</li>
+                }
+            </ul>
+        }
+        <div class="wb-table-scroll">
+            <table class="wb-table wb-table-wide">
+                <thead>
+                    <tr>
+                        <th class="wb-col-nowrap"></th>
+                        <th class="wb-col-memory-title">标题</th>
+                        <th class="wb-col-nowrap">包里</th>
+                        <th class="wb-col-nowrap">本项目</th>
+                        <th class="wb-col-memory-verdict">怎么处理</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var item in preview.Items)
+                    {
+                        <tr @key="item.SourceId">
+                            <td class="wb-col-nowrap">
+                                @if (item.Action != "Exists")
+                                {
+                                    <label class="wb-check" title="这一条这次先不合">
+                                        <input type="checkbox" checked="@_skipped.Contains(item.SourceId)" disabled="@Busy"
+                                               aria-label="这次先不合" @onchange="() => ToggleSkip(item.SourceId)" />
+                                        先不合
+                                    </label>
+                                }
+                            </td>
+                            <td class="wb-col-memory-title">
+                                @item.Title
+                                @if (item.RelatedTaskKey is not null)
+                                {
+                                    <div class="wb-muted">
+                                        来源任务 @item.RelatedTaskKey@(string.IsNullOrWhiteSpace(item.RelatedTaskTitle) ? "" : $" {item.RelatedTaskTitle}")
+                                        @(item.LocalTaskFound ? "" : "（本项目里没有这个活，只留作来源说明）")
+                                    </div>
+                                }
+                                @if (item.PackageBody is not null)
+                                {
+                                    <div>
+                                        <button type="button" class="wb-btn wb-btn-link" disabled="@Busy"
+                                                @onclick="() => _comparing = _comparing == item.SourceId ? null : item.SourceId">
+                                            @(_comparing == item.SourceId ? "收起" : item.Action == "Add" ? "看内容" : "比较两边的正文")
+                                        </button>
+                                    </div>
+                                }
+                            </td>
+                            <td class="wb-col-nowrap">第 @item.PackageVersion 版 · @item.Status</td>
+                            <td class="wb-col-nowrap">
+                                @(item.LocalId is null ? "没有" : $"第 {item.LocalVersion} 版 · {item.LocalStatus}")
+                            </td>
+                            <td class="wb-col-memory-verdict">
+                                @if (item.Action == "Conflict" && !_skipped.Contains(item.SourceId))
+                                {
+                                    <select class="wb-input" value="@(Choices.GetValueOrDefault(item.SourceId) ?? "local")"
+                                            aria-label="分叉的选哪一边" disabled="@Busy" @onchange="args => Choose(item.SourceId, args)">
+                                        <option value="local">保留本项目现在的</option>
+                                        <option value="package">采用包里的（接成新的一版）</option>
+                                    </select>
+                                }
+                                else
+                                {
+                                    <span class="wb-chip @UiText.MemoryImportActionClass(item.Action)">@UiText.MemoryImportActionLabel(item.Action)</span>
+                                }
+                                @* 说明就是标签本身时不重复一遍（「可快进」下面再写一行「可快进」） *@
+                                @if (!string.IsNullOrWhiteSpace(item.Note) && item.Note != UiText.MemoryImportActionLabel(item.Action))
+                                {
+                                    <div class="wb-muted">@item.Note</div>
+                                }
+                            </td>
+                        </tr>
+                        @if (_comparing == item.SourceId)
+                        {
+                            <tr>
+                                <td></td>
+                                <td colspan="4">
+                                    <div class="wb-compare">
+                                        <div class="wb-compare-col">
+                                            <strong>本项目现在</strong>
+                                            @(string.IsNullOrWhiteSpace(item.LocalScope) ? null : $"适用范围：{item.LocalScope}")
+                                            <pre class="wb-compare-body">@(item.LocalBody ?? "（本项目里没有这一条）")</pre>
+                                        </div>
+                                        <div class="wb-compare-col">
+                                            <strong>包里</strong>
+                                            @(string.IsNullOrWhiteSpace(item.PackageScope) ? null : $"适用范围：{item.PackageScope}")
+                                            <pre class="wb-compare-body">@item.PackageBody</pre>
+                                        </div>
+                                    </div>
+                                </td>
+                            </tr>
+                        }
+                    }
+                </tbody>
+            </table>
+        </div>
+        <div class="wb-form-row wb-mt-2">
+            <button type="button" class="wb-btn wb-btn-primary" disabled="@(Busy || ToApply == 0)" @onclick="ImportAsync">合并（@ToApply 条）</button>
+            <button type="button" class="wb-btn wb-btn-ghost" disabled="@Busy" @onclick="ClearPackage">取消</button>
+        </div>
+    }
+
+    <h4 class="wb-mt-3">导入批次</h4>
+    <ErrorNotice Error="LoadError" />
+    @if (Batches.Count == 0)
+    {
+        <p class="wb-muted">还没导入过。</p>
+    }
+    else
+    {
+        <div class="wb-table-scroll">
+            <table class="wb-table">
+                <thead>
+                    <tr>
+                        <th class="wb-col-nowrap">时间</th>
+                        <th class="wb-col-nowrap">来自</th>
+                        <th class="wb-col-import-note">合入了什么</th>
+                        <th class="wb-col-nowrap"></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var batch in Batches)
+                    {
+                        <tr @key="batch.BatchId">
+                            <td class="wb-col-nowrap" title="@UiText.AbsoluteTime(batch.At, withSeconds: true)">@UiText.AbsoluteTime(batch.At)</td>
+                            <td class="wb-col-nowrap">「@batch.SourceName」</td>
+                            <td>
+                                新增 @batch.Changes.Count(change => change.Action == "Add") 条 ·
+                                更新 @batch.Changes.Count(change => change.Action != "Add") 条
+                                @if (batch.Changes.Count == 0)
+                                {
+                                    <span class="wb-muted">什么都没动</span>
+                                }
+                                @if (batch.UndoneAt is { } undone)
+                                {
+                                    <span class="wb-chip wb-chip-muted">已于 @UiText.AbsoluteTime(undone) 撤销</span>
+                                }
+                                @if (batch.Warnings.Count > 0)
+                                {
+                                    <ul class="wb-muted">
+                                        @foreach (var warning in batch.Warnings)
+                                        {
+                                            <li>@warning</li>
+                                        }
+                                    </ul>
+                                }
+                            </td>
+                            <td class="wb-col-nowrap wb-history-actions">
+                                @if (batch.UndoneAt is null && batch.Changes.Count > 0)
+                                {
+                                    @if (ConfirmUndo == batch.BatchId)
+                                    {
+                                        <button type="button" class="wb-btn wb-btn-sm wb-btn-danger" id="memory-import-undo-confirm" disabled="@Busy"
+                                                title="新导入的收起来、变更的退回导入前的那一版；导入之后又改过的条目不动" @onclick="() => UndoAsync(batch)">确认撤销</button>
+                                        <button type="button" class="wb-btn wb-btn-sm wb-btn-ghost" disabled="@Busy" @onclick="() => ConfirmUndo = null">先不撤</button>
+                                    }
+                                    else
+                                    {
+                                        <button type="button" class="wb-btn wb-btn-link" disabled="@Busy" @onclick="() => ConfirmUndo = batch.BatchId">撤销这次导入</button>
+                                    }
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter] public Guid ProjectId { get; set; }
+    [Parameter] public Func<string, bool> RequireHuman { get; set; } = _ => false;
+
+    private int Exportable { get; set; }
+    private IReadOnlyList<MemoryImportResultDto> Batches { get; set; } = [];
+
+    // 选中的包（留在内存里，不落盘）与它的预览
+    private byte[]? _package;
+    private MemoryImportPreviewDto? Preview { get; set; }
+    private Dictionary<Guid, string> Choices { get; set; } = [];
+    private HashSet<Guid> _skipped = [];
+    private Guid? _comparing;
+    private Guid? ConfirmUndo { get; set; }
+
+    // Error 是点了按钮之后的结果（导出 / 合并 / 撤销），飘成 toast；LoadError 是批次清单自己加载不出来，留在页内
+    private PageError? Error { get; set; }
+    private PageError? LoadError { get; set; }
+    private bool Busy { get; set; }
+    private Guid _loadedProject;
+
+    /// <summary>这次真会动的条数：不勾「先不合」的，加上分叉里选了采用包里的。</summary>
+    private int ToApply => Preview is null
+        ? 0
+        : Preview.Items.Count(item => !_skipped.Contains(item.SourceId)
+                                      && item.Action != "Exists"
+                                      && (item.Action != "Conflict" || Choices.GetValueOrDefault(item.SourceId) == "package"));
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loadedProject == ProjectId)
+        {
+            return;
+        }
+
+        _loadedProject = ProjectId;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var memory = scope.ServiceProvider.GetRequiredService<MemoryService>();
+            var (_, total) = await memory.ListAsync(ProjectId, status: null, limit: 1);
+            Exportable = total - (await memory.ReviewSummaryAsync(ProjectId)).PendingEntries;
+            Batches = await scope.ServiceProvider.GetRequiredService<MemoryPackageService>().ListBatchesAsync(ProjectId);
+        }
+        catch (Exception ex)
+        {
+            LoadError = PageError.From(ex, "加载导入批次");
+        }
+    }
+
+    private async Task PickAsync(InputFileChangeEventArgs args)
+    {
+        if (Busy || !RequireHuman("预览记忆包"))
+        {
+            return;
+        }
+
+        var file = args.File;
+        ClearPackage();
+        Busy = true;
+        Error = null;
+        try
+        {
+            if (file.Size > MemoryPackageFormat.MaxPackageBytes)
+            {
+                throw new GuanfuException($"记忆包超过 {MemoryPackageFormat.MaxPackageBytes / 1024 / 1024} MB，不收。");
+            }
+
+            // 包只在内存里过一遍：预览不落盘、不写库
+            await using var stream = file.OpenReadStream(MemoryPackageFormat.MaxPackageBytes);
+            using var buffer = new MemoryStream((int)file.Size);
+            await stream.CopyToAsync(buffer);
+            _package = buffer.ToArray();
+
+            using var scope = ScopeFactory.CreateScope();
+            Preview = await scope.ServiceProvider.GetRequiredService<MemoryPackageService>().PreviewAsync(ProjectId, _package);
+            Choices = [];
+            _skipped = [];
+        }
+        catch (Exception ex)
+        {
+            // 读不了的包不留着：换一个再选，别让人对着一个坏包点合并
+            _package = null;
+            Preview = null;
+            Error = PageError.From(ex, "预览记忆包");
+        }
+        finally
+        {
+            Busy = false;
+        }
+    }
+
+    private void ClearPackage()
+    {
+        _package = null;
+        Preview = null;
+        Choices = [];
+        _skipped = [];
+        _comparing = null;
+    }
+
+    private void ToggleSkip(Guid id)
+    {
+        if (!_skipped.Remove(id))
+        {
+            _skipped.Add(id);
+        }
+    }
+
+    private void Choose(Guid id, ChangeEventArgs args) => Choices[id] = args.Value?.ToString() ?? "local";
+
+    private async Task ExportAsync()
+    {
+        if (Busy || !RequireHuman("导出记忆包"))
+        {
+            return;
+        }
+
+        Busy = true;
+        Error = null;
+        try
+        {
+            // 带着人工凭证（Cookie）的 POST 下载：先取回来看成没成，成了再交给浏览器存
+            var failed = await JS.InvokeAsync<string?>(
+                "guanfuDownload", $"/api/projects/{ProjectId}/memories/export", "记忆包.zip",
+                new { method = "POST", body = "{}" });
+            Error = string.IsNullOrWhiteSpace(failed) ? null : PageError.Simple(failed);
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, "导出记忆包");
+        }
+        finally
+        {
+            Busy = false;
+        }
+    }
+
+    private async Task ImportAsync()
+    {
+        if (Busy || Preview is not { } preview || _package is null || !RequireHuman("合入记忆包"))
+        {
+            return;
+        }
+
+        var choices = new Dictionary<Guid, string>();
+        foreach (var item in preview.Items)
+        {
+            if (_skipped.Contains(item.SourceId))
+            {
+                choices[item.SourceId] = "skip";
+            }
+            else if (item.Action == "Conflict")
+            {
+                choices[item.SourceId] = Choices.GetValueOrDefault(item.SourceId) ?? "local";
+            }
+        }
+
+        Busy = true;
+        Error = null;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var packages = scope.ServiceProvider.GetRequiredService<MemoryPackageService>();
+            var result = await packages.ImportAsync(ProjectId, _package, preview.Fingerprint, choices);
+            var added = result.Changes.Count(change => change.Action == "Add");
+            var updated = result.Changes.Count - added;
+            // 没有的那一种不提（同撤销的提示）
+            var parts = new List<string>();
+            if (added > 0)
+            {
+                parts.Add($"新增 {added} 条");
+            }
+
+            if (updated > 0)
+            {
+                parts.Add($"更新 {updated} 条");
+            }
+
+            var text = result.Repeated
+                ? "这个包之前合过：拿回的是原结果，没有再合一遍。"
+                : parts.Count == 0 ? "合完了：没有要动的条目。" : $"已合入：{string.Join("、", parts)}。";
+            if (result.Warnings.Count > 0)
+            {
+                text += $" 有 {result.Warnings.Count} 处要留意，写在下面这一次导入的批次里。";
+            }
+
+            Error = result.Warnings.Count > 0 ? PageError.Simple(text) : PageError.Notice(text);
+            ClearPackage();
+            ConfirmUndo = null;
+            var memory = scope.ServiceProvider.GetRequiredService<MemoryService>();
+            var (_, total) = await memory.ListAsync(ProjectId, status: null, limit: 1);
+            Exportable = total - (await memory.ReviewSummaryAsync(ProjectId)).PendingEntries;
+            Batches = await packages.ListBatchesAsync(ProjectId);
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, "合入记忆包");
+        }
+        finally
+        {
+            Busy = false;
+        }
+    }
+
+    private async Task UndoAsync(MemoryImportResultDto batch)
+    {
+        if (Busy || !RequireHuman("撤销导入"))
+        {
+            return;
+        }
+
+        Busy = true;
+        Error = null;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var packages = scope.ServiceProvider.GetRequiredService<MemoryPackageService>();
+            var undo = await packages.UndoAsync(ProjectId, batch.BatchId);
+            // 没有的那一种不提：一条都没新增的批次，提示里不该出现「收起 0 条」
+            var parts = new List<string>();
+            if (undo.Retired > 0)
+            {
+                parts.Add($"收起新导入的 {undo.Retired} 条");
+            }
+
+            if (undo.Restored > 0)
+            {
+                parts.Add($"退回变更的 {undo.Restored} 条");
+            }
+
+            var text = parts.Count == 0 ? "已撤销：这个批次没有要动的条目。" : $"已撤销：{string.Join("、", parts)}。";
+            if (undo.Skipped > 0)
+            {
+                text += $" {undo.Skipped} 条导入之后又改过，没动。";
+            }
+
+            Error = undo.Skipped > 0 ? PageError.Simple(text) : PageError.Notice(text);
+            ConfirmUndo = null;
+            Batches = await packages.ListBatchesAsync(ProjectId);
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, "撤销导入");
+        }
+        finally
+        {
+            Busy = false;
+        }
+    }
+}

@@ -1,0 +1,553 @@
+@* 项目记忆面板：项目页「记忆」页签的主体。列表 + 筛选 + 分页，下面挂详情；
+   「待确认」视图交给 ProjectMemoryReview，一条的详情与裁决交给 ProjectMemoryDetail。
+   看哪一条、看哪一版、哪个视图都跟着地址走 —— 链接能直接发到某条记忆的某个历史版本（规矩 32）。 *@
+@inject IServiceScopeFactory ScopeFactory
+@inject NavigationManager Nav
+@implements IAsyncDisposable
+
+<section class="wb-panel" aria-label="项目记忆">
+    <div class="wb-card-head">
+        <div>
+            <h3>记忆</h3>
+            <p class="wb-muted">
+                以前为什么这样做、反复踩过的坑、已验证的做法。必须遵守的规矩写在
+                <a href="/projects/@ProjectId?tab=spec">「规约」</a>里，记忆只是回忆层。
+                agent 开工取上下文时会带上这里的索引，正文按需取。
+            </p>
+        </div>
+    </div>
+
+    <div class="wb-form-row">
+        <select class="wb-input" value="@ViewValue" @onchange="OnViewChanged" aria-label="视图">
+            <option value="">视图：使用中</option>
+            <option value="review">待确认（@Pending）</option>
+            <option value="retired">已收起</option>
+            <option value="superseded">已取代</option>
+            <option value="all">全部</option>
+        </select>
+        @if (ViewValue != "review")
+        {
+            <input class="wb-input wb-filter-key" placeholder="搜标题、摘要、正文" aria-label="关键词"
+                   @bind="Keyword" @bind:event="oninput" @bind:after="KeywordChanged" />
+            <select class="wb-input" value="@KindFilter" @onchange="OnKindChanged" aria-label="类型">
+                <option value="">类型：全部</option>
+                @foreach (var kind in Enum.GetValues<MemoryKind>())
+                {
+                    <option value="@kind">@UiText.MemoryKindLabel(kind)</option>
+                }
+            </select>
+            <button type="button" class="wb-btn wb-btn-primary" disabled="@(Busy || Archived)" @onclick="ToggleCreate">
+                @(Creating ? "取消" : "新增记忆")
+            </button>
+        }
+    </div>
+
+    <TransientNotice Error="Error" />
+
+    @if (Creating)
+    {
+        <section class="wb-panel wb-panel-quiet" aria-label="新增记忆">
+            <h4>新增记忆</h4>
+            <p class="wb-hint">人写的直接进使用中。也可以让 agent 用 guanfu_propose_memory 交进来，那样要先在这里确认。</p>
+            <ErrorNotice Error="LoadError" />
+            <div class="wb-field-row">
+                <label class="wb-label" for="memory-new-title">标题</label>
+                <input id="memory-new-title" class="wb-input" maxlength="@MemoryRules.TitleMaxLength" @bind="NewTitle" />
+            </div>
+            <div class="wb-field-row">
+                <label class="wb-label" for="memory-new-body">正文</label>
+                <textarea id="memory-new-body" class="wb-input wb-textarea" rows="8" @bind="NewBody"></textarea>
+            </div>
+            <div class="wb-field-row">
+                <label class="wb-label" for="memory-new-summary">摘要（空着就取正文第一行）</label>
+                <input id="memory-new-summary" class="wb-input" maxlength="@MemoryRules.SummaryMaxLength" @bind="NewSummary" />
+            </div>
+            <div class="wb-field-row">
+                <label class="wb-label" for="memory-new-kind">类型</label>
+                <select id="memory-new-kind" class="wb-input" value="@NewKind" @onchange="OnNewKindChanged">
+                    @foreach (var kind in Enum.GetValues<MemoryKind>())
+                    {
+                        <option value="@kind">@UiText.MemoryKindLabel(kind)</option>
+                    }
+                </select>
+                <label class="wb-label" for="memory-new-scope">适用范围</label>
+                <input id="memory-new-scope" class="wb-input" maxlength="@MemoryRules.ScopeMaxLength" @bind="NewScope"
+                       placeholder="这条经验在什么前提下成立" />
+            </div>
+            <div class="wb-field-row">
+                <label class="wb-label" for="memory-new-task">关联任务（可选）</label>
+                <select id="memory-new-task" class="wb-input" value="@NewTaskId" @onchange="OnNewTaskChanged">
+                    <option value="">不关联</option>
+                    @foreach (var task in TaskOptions)
+                    {
+                        <option value="@task.Id">@UiText.TaskRef(task.Key, task.Title)</option>
+                    }
+                </select>
+            </div>
+            <div class="wb-form-row wb-mt-2">
+                <button type="button" class="wb-btn wb-btn-primary" disabled="@(Busy || string.IsNullOrWhiteSpace(NewTitle) || string.IsNullOrWhiteSpace(NewBody))"
+                        @onclick="CreateAsync">保存</button>
+                <button type="button" class="wb-btn" disabled="@Busy" @onclick="ToggleCreate">取消</button>
+            </div>
+        </section>
+    }
+
+    @if (Loading)
+    {
+        <p class="wb-muted">加载中…</p>
+    }
+    else if (LoadError is not null)
+    {
+        <ErrorNotice Error="LoadError" />
+    }
+    else if (ViewValue == "review")
+    {
+        <ProjectMemoryReview ProjectId="ProjectId" RequireHuman="RequireHuman" RefreshKey="_refreshKey"
+                             Changed="RefreshAfterChangeAsync" OpenEntryRequested="OpenEntryAsync" />
+    }
+    else if (Items.Count == 0)
+    {
+        <p class="wb-muted">@EmptyText</p>
+    }
+    else
+    {
+        <div class="wb-table-scroll">
+            <table class="wb-table">
+                <thead>
+                    <tr>
+                        <th class="wb-col-memory-title">标题</th>
+                        <th class="wb-col-nowrap">类型</th>
+                        <th class="wb-col-nowrap">来源</th>
+                        <th class="wb-col-text">适用范围</th>
+                        <th class="wb-col-nowrap">最后改动</th>
+                        <th class="wb-col-nowrap">状态</th>
+                        <th class="wb-col-nowrap"></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var item in Items)
+                    {
+                        <tr>
+                            <td class="wb-col-memory-title">
+                                <a class="wb-link-title" href="@EntryLink(item.Id)">@item.Title</a>
+                                @if (item.Pinned)
+                                {
+                                    <span class="wb-tag">置顶</span>
+                                }
+                                @if (item.RelatedTaskKey is not null)
+                                {
+                                    <span class="wb-muted">· 来自 @UiText.TaskRef(item.RelatedTaskKey, item.RelatedTaskTitle)</span>
+                                }
+                            </td>
+                            <td class="wb-col-nowrap"><span class="wb-chip">@UiText.MemoryKindLabel(item.Kind)</span></td>
+                            <td class="wb-col-nowrap">@UiText.MemoryOrigin(item.Origin, item.OriginAuthor)</td>
+                            <td class="wb-col-text">@(item.Scope ?? "—")</td>
+                            <td class="wb-col-nowrap" title="@UiText.AbsoluteTime(item.UpdatedAt, withSeconds: true)">@UiText.AbsoluteTime(item.UpdatedAt)</td>
+                            <td class="wb-col-nowrap"><span class="wb-chip @UiText.MemoryStatusClass(item.Status)">@UiText.MemoryStatusLabel(item.Status)</span></td>
+                            <td class="wb-col-nowrap wb-history-actions">
+                                <button type="button" class="wb-btn wb-btn-link" aria-expanded="@(Detail?.Entry.Id == item.Id)"
+                                        @onclick="() => OpenEntryAsync(item.Id)">@(Detail?.Entry.Id == item.Id ? "收起" : "看详情")</button>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        <ListPager Label="记忆" PageIndex="PageIndex" PageSize="PageSize" TotalCount="Total" Loading="Loading"
+                   PageIndexChanged="OnPageChanged" PageSizeChanged="OnPageSizeChanged" />
+    }
+
+    @if (DetailLoading)
+    {
+        <p class="wb-muted">加载记忆详情…</p>
+    }
+    else if (DetailError is not null)
+    {
+        <ErrorNotice Error="DetailError" />
+    }
+    else if (Detail is { } detail)
+    {
+        <ProjectMemoryDetail ProjectId="ProjectId" Detail="detail" RequireHuman="RequireHuman" Archived="Archived"
+                             Changed="RefreshAfterChangeAsync" CloseRequested="CloseDetailAsync" VersionRequested="ShowVersionAsync" />
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public Guid ProjectId { get; set; }
+    [Parameter] public Func<string, bool> RequireHuman { get; set; } = _ => false;
+    [Parameter] public string? View { get; set; }
+    [Parameter] public string? Entry { get; set; }
+    [Parameter] public string? Version { get; set; }
+    [Parameter] public bool Archived { get; set; }
+
+    private IReadOnlyList<MemoryEntryDto> Items { get; set; } = [];
+    private IReadOnlyList<TaskSummaryDto> TaskOptions { get; set; } = [];
+    private int Total { get; set; }
+    private int PageSize { get; set; } = ListPager.DefaultSize;
+    private int PageIndex { get; set; }
+    private int Pending { get; set; }
+    private string Keyword { get; set; } = string.Empty;
+    private string KindFilter { get; set; } = string.Empty;
+
+    private MemoryEntryDetailDto? Detail { get; set; }
+
+    // Error 是点了按钮之后的结果，飘成 toast；三个 Load 留在页内 —— 那时候提示就是那一块的全部内容
+    private PageError? Error { get; set; }
+    private PageError? LoadError { get; set; }
+    private PageError? DetailError { get; set; }
+    private bool Loading { get; set; }
+    private bool DetailLoading { get; set; }
+    private bool Busy { get; set; }
+
+    private bool Creating { get; set; }
+    private string NewTitle { get; set; } = string.Empty;
+    private string NewBody { get; set; } = string.Empty;
+    private string NewSummary { get; set; } = string.Empty;
+    private string NewKind { get; set; } = nameof(MemoryKind.Practice);
+    private string NewScope { get; set; } = string.Empty;
+    private string NewTaskId { get; set; } = string.Empty;
+
+    // 「待确认」视图的刷新号：裁决过一次就加一，那个面板据此重读
+    private int _refreshKey;
+
+    private Guid _listProject;
+    private string? _listView;
+    private string _detailKey = string.Empty;
+    private CancellationTokenSource? _keywordCts;
+
+    /// <summary>地址上的视图；认不出来按默认的「使用中」。</summary>
+    private string ViewValue => View is "review" or "retired" or "superseded" or "all" ? View : string.Empty;
+
+    private MemoryStatus? StatusFilter => ViewValue switch
+    {
+        "review" => MemoryStatus.Pending,
+        "retired" => MemoryStatus.Retired,
+        "superseded" => MemoryStatus.Superseded,
+        "all" => null,
+        _ => MemoryStatus.Active
+    };
+
+    private string EmptyText => ViewValue switch
+    {
+        "retired" => "没有收起来的记忆。收起来不是删除，随时能恢复。",
+        "superseded" => "没有被取代的记忆。被取代的条目留着当出处，旧交接仍读得到当时的版本。",
+        "all" => "这个项目还没有记忆。agent 用 guanfu_propose_memory 交进来的、你在这里新增的，都会记在这儿。",
+        _ => "还没有使用中的记忆。agent 交进来的经验先在「待确认」里等你点头；也可以直接「新增记忆」。"
+    };
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // 换了项目或视图才重读列表；翻页、筛选、看详情都不走这里
+        if (_listProject != ProjectId || _listView != ViewValue)
+        {
+            _listProject = ProjectId;
+            _listView = ViewValue;
+            PageIndex = 0;
+            Detail = null;
+            await LoadListAsync();
+        }
+
+        // 地址上指向哪一条 / 哪一版，变了才重读详情
+        var detailKey = $"{Entry}|{Version}";
+        if (_detailKey != detailKey)
+        {
+            _detailKey = detailKey;
+            await LoadDetailAsync();
+        }
+    }
+
+    private async Task LoadListAsync()
+    {
+        var request = ++_listRequest;
+        Loading = true;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var memory = scope.ServiceProvider.GetRequiredService<MemoryService>();
+            var review = await memory.ReviewSummaryAsync(ProjectId);
+            Pending = review.PendingEntries + review.PendingCandidates;
+            if (ViewValue == "review")
+            {
+                Items = [];
+                Total = 0;
+            }
+            else
+            {
+                var kind = Enum.TryParse<MemoryKind>(KindFilter, out var parsedKind) ? parsedKind : (MemoryKind?)null;
+                var (items, total) = await memory.ListAsync(
+                    ProjectId, Keyword.Trim(), StatusFilter, kind, offset: PageIndex * PageSize, limit: PageSize);
+                if (request != _listRequest)
+                {
+                    return;
+                }
+
+                (Items, Total) = (items, total);
+            }
+
+            LoadError = null;
+        }
+        catch (Exception ex)
+        {
+            LoadError = PageError.From(ex, "加载记忆");
+        }
+        finally
+        {
+            if (request == _listRequest)
+            {
+                Loading = false;
+            }
+        }
+    }
+
+    private int _listRequest;
+
+    private async Task LoadDetailAsync()
+    {
+        Detail = null;
+        DetailError = null;
+        if (!Guid.TryParse(Entry, out var entryId))
+        {
+            return;
+        }
+
+        var request = ++_detailRequest;
+        DetailLoading = true;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var versionId = Guid.TryParse(Version, out var parsed) ? parsed : (Guid?)null;
+            var detail = await scope.ServiceProvider.GetRequiredService<MemoryService>().GetAsync(entryId, versionId);
+            if (request == _detailRequest)
+            {
+                // 地址里的 entry 可以是任何一条记忆的标识：不是这个项目的就不摆出来
+                //（否则链接一发就能看到别的项目的记忆内容）
+                if (detail.Entry.ProjectId == ProjectId)
+                {
+                    Detail = detail;
+                }
+                else
+                {
+                    DetailError = PageError.Simple("这条记忆不属于这个项目。");
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            if (request == _detailRequest)
+            {
+                DetailError = PageError.From(ex, "加载记忆详情");
+            }
+        }
+        finally
+        {
+            if (request == _detailRequest)
+            {
+                DetailLoading = false;
+            }
+        }
+    }
+
+    private int _detailRequest;
+
+    private string EntryLink(Guid entryId) =>
+        $"/projects/{ProjectId}?tab=memory{(ViewValue.Length > 0 ? "&view=" + ViewValue : string.Empty)}&entry={entryId}";
+
+    private void Navigate(string? view, Guid? entry, Guid? version)
+    {
+        var relative = $"projects/{ProjectId}?tab=memory";
+        if (!string.IsNullOrEmpty(view))
+        {
+            relative += "&view=" + view;
+        }
+
+        if (entry is { } id)
+        {
+            relative += "&entry=" + id;
+            if (version is { } v)
+            {
+                relative += "&version=" + v;
+            }
+        }
+
+        if (Nav.ToBaseRelativePath(Nav.Uri) != relative)
+        {
+            Nav.NavigateTo("/" + relative, replace: true);
+        }
+    }
+
+    private void OnViewChanged(ChangeEventArgs args)
+    {
+        var value = args.Value?.ToString() ?? string.Empty;
+        if (value == ViewValue)
+        {
+            return;
+        }
+
+        // 换视图不带那条记忆的深链；视图记在地址上，链接能直接发人
+        Navigate(value.Length == 0 ? null : value, null, null);
+    }
+
+    private async Task KeywordChanged()
+    {
+        // 输入停一下再查：每敲一个字查一次库没有意义
+        _keywordCts?.Cancel();
+        _keywordCts?.Dispose();
+        _keywordCts = new CancellationTokenSource();
+        var token = _keywordCts.Token;
+        try
+        {
+            await Task.Delay(250, token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        PageIndex = 0;
+        await LoadListAsync();
+    }
+
+    private async Task OnKindChanged(ChangeEventArgs args)
+    {
+        KindFilter = args.Value?.ToString() ?? string.Empty;
+        PageIndex = 0;
+        await LoadListAsync();
+    }
+
+    private Task OnPageChanged(int index)
+    {
+        PageIndex = index;
+        return LoadListAsync();
+    }
+
+    private Task OnPageSizeChanged(int size)
+    {
+        PageSize = size;
+        PageIndex = 0;
+        return LoadListAsync();
+    }
+
+    private Task OpenEntryAsync(Guid entryId)
+    {
+        // 点的还是正开着的这一条 = 收起
+        if (Detail?.Entry.Id == entryId && Version is null)
+        {
+            return CloseDetailAsync();
+        }
+
+        Navigate(ViewValue.Length == 0 ? null : ViewValue, entryId, null);
+        return Task.CompletedTask;
+    }
+
+    private Task ShowVersionAsync((Guid EntryId, Guid? VersionId) request)
+    {
+        Navigate(ViewValue.Length == 0 ? null : ViewValue, request.EntryId, request.VersionId);
+        return Task.CompletedTask;
+    }
+
+    private Task CloseDetailAsync()
+    {
+        Navigate(ViewValue.Length == 0 ? null : ViewValue, null, null);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>裁决、修订之后：列表、角标、待确认视图、详情一起重读。</summary>
+    private async Task RefreshAfterChangeAsync()
+    {
+        _refreshKey++;
+        await LoadListAsync();
+        await LoadDetailAsync();
+    }
+
+    private async Task ToggleCreate()
+    {
+        if (Creating)
+        {
+            Creating = false;
+            return;
+        }
+
+        if (!RequireHuman("新增记忆"))
+        {
+            return;
+        }
+
+        Creating = true;
+        Error = null;
+        NewTitle = NewBody = NewSummary = NewScope = NewTaskId = string.Empty;
+        NewKind = nameof(MemoryKind.Practice);
+        if (TaskOptions.Count == 0)
+        {
+            try
+            {
+                using var scope = ScopeFactory.CreateScope();
+                TaskOptions = await scope.ServiceProvider.GetRequiredService<ITaskService>()
+                    .ListAsync(ProjectId, limit: 200);
+            }
+            catch (Exception ex)
+            {
+                LoadError = PageError.From(ex, "加载任务");
+            }
+        }
+    }
+
+    private Task OnNewKindChanged(ChangeEventArgs args)
+    {
+        NewKind = args.Value?.ToString() ?? NewKind;
+        return Task.CompletedTask;
+    }
+
+    private Task OnNewTaskChanged(ChangeEventArgs args)
+    {
+        NewTaskId = args.Value?.ToString() ?? string.Empty;
+        return Task.CompletedTask;
+    }
+
+    private async Task CreateAsync()
+    {
+        if (Busy || !RequireHuman("新增记忆"))
+        {
+            return;
+        }
+
+        var kind = Enum.TryParse<MemoryKind>(NewKind, out var parsedKind) ? parsedKind : MemoryKind.Practice;
+        var scopeText = NewScope.Trim();
+        var content = new MemoryEditInput(
+            Title: NewTitle, Body: NewBody, Summary: NewSummary.Trim(), Kind: kind,
+            Scope: scopeText.Length == 0 ? null : scopeText);
+        var taskId = Guid.TryParse(NewTaskId, out var related) && related != Guid.Empty ? related : (Guid?)null;
+
+        Busy = true;
+        Error = null;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var created = await scope.ServiceProvider.GetRequiredService<MemoryService>()
+                .CreateAsync(ProjectId, content, taskId: taskId);
+            Creating = false;
+            Error = PageError.Notice("已记下，现在就在使用中");
+            await LoadListAsync();
+            Navigate(ViewValue.Length == 0 ? null : ViewValue, created.Id, null);
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, "新增记忆");
+        }
+        finally
+        {
+            Busy = false;
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_keywordCts is not null)
+        {
+            await _keywordCts.CancelAsync();
+            _keywordCts.Dispose();
+            _keywordCts = null;
+        }
+
+        GC.SuppressFinalize(this);
+    }
+}

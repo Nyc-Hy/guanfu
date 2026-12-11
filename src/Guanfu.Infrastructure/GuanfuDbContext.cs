@@ -44,6 +44,16 @@ public sealed class GuanfuDbContext(DbContextOptions<GuanfuDbContext> options) :
     public DbSet<DeliveryPackage> DeliveryPackages => Set<DeliveryPackage>();
     public DbSet<Member> Members => Set<Member>();
     public DbSet<TaskKeyAlias> TaskKeyAliases => Set<TaskKeyAlias>();
+    public DbSet<MemoryEntry> MemoryEntries => Set<MemoryEntry>();
+    public DbSet<MemoryVersion> MemoryVersions => Set<MemoryVersion>();
+    public DbSet<MemoryCandidate> MemoryCandidates => Set<MemoryCandidate>();
+    public DbSet<MemorySource> MemorySources => Set<MemorySource>();
+    public DbSet<MemorySourceFile> MemorySourceFiles => Set<MemorySourceFile>();
+    public DbSet<MemorySourceLink> MemorySourceLinks => Set<MemorySourceLink>();
+    public DbSet<MemoryReadRecord> MemoryReadRecords => Set<MemoryReadRecord>();
+    public DbSet<MemoryReference> MemoryReferences => Set<MemoryReference>();
+    public DbSet<MemoryImportBatch> MemoryImportBatches => Set<MemoryImportBatch>();
+    public DbSet<MemoryImportMap> MemoryImportMaps => Set<MemoryImportMap>();
 
     /// <inheritdoc />
     public void ClearTracking() => ChangeTracker.Clear();
@@ -714,6 +724,200 @@ public sealed class GuanfuDbContext(DbContextOptions<GuanfuDbContext> options) :
 
             // 同一个 MCP 协议会话只对应一条 agent 会话。
             e.HasIndex(x => x.McpSessionId);
+        });
+
+        // 项目记忆：一条记忆的当前状态。正文与状态的历史在 memory_versions 里，逐版不可变。
+        // 三条所属关系都不设导航，两侧在这里写全 —— 理由同下面的版本表。
+        modelBuilder.Entity<MemoryEntry>(e =>
+        {
+            e.ToTable("memory_entries");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Title).HasMaxLength(MemoryRules.TitleMaxLength).IsRequired();
+            e.Property(x => x.Summary).HasMaxLength(MemoryRules.SummaryMaxLength);
+            e.Property(x => x.Body).HasMaxLength(MemoryRules.BodyMaxLength).IsRequired();
+            e.Property(x => x.Scope).HasMaxLength(MemoryRules.ScopeMaxLength);
+            e.Property(x => x.Origin).HasMaxLength(100).IsRequired();
+            e.Property(x => x.OriginAuthor).HasMaxLength(200).IsRequired();
+            e.Property(x => x.Author).HasMaxLength(200).IsRequired();
+            e.Property(x => x.ConfirmedBy).HasMaxLength(200);
+            e.Property(x => x.ProposalHash).HasMaxLength(64);
+            e.Property(x => x.Kind).HasConversion<string>().HasMaxLength(32);
+            e.Property(x => x.Status).HasConversion<string>().HasMaxLength(32);
+
+            e.HasOne<Project>().WithMany().HasForeignKey(x => x.ProjectId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne<TaskItem>().WithMany().HasForeignKey(x => x.RelatedTaskId).OnDelete(DeleteBehavior.SetNull);
+            e.HasOne<MemoryEntry>().WithMany().HasForeignKey(x => x.SupersededById).OnDelete(DeleteBehavior.SetNull);
+
+            // 三个最常见的问法：某个项目里有哪些使用中的记忆、某个活得出的经验、待确认的有几条。
+            e.HasIndex(x => new { x.ProjectId, x.Status });
+            e.HasIndex(x => new { x.ProjectId, x.RelatedTaskId });
+
+            // agent 提议的幂等键。可空：唯一索引不约束多个空值（人写的、从来源收进来的没有这个键）。
+            e.HasIndex(x => new { x.ProjectId, x.ProposalHash }).IsUnique();
+        });
+
+        // 记忆的版本历史：每一版都不可变，交接引用的是版本 —— 条目后来改了，旧交接仍看得到当时的文字。
+        modelBuilder.Entity<MemoryVersion>(e =>
+        {
+            e.ToTable("memory_versions");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Title).HasMaxLength(MemoryRules.TitleMaxLength).IsRequired();
+            e.Property(x => x.Summary).HasMaxLength(MemoryRules.SummaryMaxLength);
+            e.Property(x => x.Body).HasMaxLength(MemoryRules.BodyMaxLength).IsRequired();
+            e.Property(x => x.Scope).HasMaxLength(MemoryRules.ScopeMaxLength);
+            e.Property(x => x.SourceExcerpt).HasMaxLength(MemoryRules.ExcerptMaxLength);
+            e.Property(x => x.Author).HasMaxLength(200).IsRequired();
+            e.Property(x => x.ConfirmedBy).HasMaxLength(200);
+            e.Property(x => x.ContentHash).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Note).HasMaxLength(MemoryRules.NoteMaxLength);
+            e.Property(x => x.Kind).HasConversion<string>().HasMaxLength(32);
+            e.Property(x => x.Status).HasConversion<string>().HasMaxLength(32);
+
+            // 两侧都不设导航：所属关系在这里写全，EF 不会再按约定另造一条带影子外键的关系
+            // （规约表上出过，见 SpecRelationshipTests）。
+            e.HasOne<MemoryEntry>().WithMany().HasForeignKey(x => x.EntryId).OnDelete(DeleteBehavior.Cascade);
+
+            // 同一条记忆的版本号唯一 —— 并发改写时两个请求会算出同一个号，这条索引是兜底。
+            e.HasIndex(x => new { x.EntryId, x.Number }).IsUnique();
+            e.HasIndex(x => new { x.ProjectId, x.EntryId });
+        });
+
+        // 等人裁决的候选：已确认的版本在候选处理之前照常可读。
+        modelBuilder.Entity<MemoryCandidate>(e =>
+        {
+            e.ToTable("memory_candidates");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Title).HasMaxLength(MemoryRules.TitleMaxLength);
+            e.Property(x => x.Summary).HasMaxLength(MemoryRules.SummaryMaxLength);
+            e.Property(x => x.Body).HasMaxLength(MemoryRules.BodyMaxLength).IsRequired();
+            e.Property(x => x.Scope).HasMaxLength(MemoryRules.ScopeMaxLength);
+            e.Property(x => x.SourceExcerpt).HasMaxLength(MemoryRules.ExcerptMaxLength);
+            e.Property(x => x.SubmittedBy).HasMaxLength(200);
+            e.Property(x => x.SourceHash).HasMaxLength(64);
+            e.Property(x => x.RequestHash).HasMaxLength(64).IsRequired();
+            e.Property(x => x.DecidedBy).HasMaxLength(200);
+            e.Property(x => x.Reason).HasMaxLength(MemoryRules.NoteMaxLength);
+            e.Property(x => x.Kind).HasConversion<string>().HasMaxLength(32);
+            e.Property(x => x.Status).HasConversion<string>().HasMaxLength(32);
+
+            e.HasOne<MemoryEntry>().WithMany().HasForeignKey(x => x.EntryId).OnDelete(DeleteBehavior.Cascade);
+
+            // 同一条记忆上内容相同的候选只建一次：忽略过的原文不变就不再打扰。
+            e.HasIndex(x => new { x.EntryId, x.RequestHash }).IsUnique();
+            e.HasIndex(x => new { x.ProjectId, x.Status });
+        });
+
+        // 原生记忆来源 + 它在本机的授权。授权签名绑着人工凭证：换机（或凭证重置）后签名对不上，要重新确认。
+        modelBuilder.Entity<MemorySource>(e =>
+        {
+            e.ToTable("memory_sources");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Tool).HasConversion<string>().HasMaxLength(32);
+            e.Property(x => x.RootPath).HasMaxLength(MemoryRules.SourcePathMaxLength).IsRequired();
+            e.Property(x => x.RootKey).HasMaxLength(MemoryRules.SourcePathMaxLength).IsRequired();
+            e.Property(x => x.Scope).HasConversion<string>().HasMaxLength(200);
+            e.Property(x => x.Authorization).HasMaxLength(200).IsRequired();
+            e.Property(x => x.AuthorizedBy).HasMaxLength(200).IsRequired();
+
+            e.HasOne<Project>().WithMany().HasForeignKey(x => x.ProjectId).OnDelete(DeleteBehavior.Cascade);
+
+            // 同一个项目里同一个目录只用同一种工具收一次
+            e.HasIndex(x => new { x.ProjectId, x.Tool, x.RootKey }).IsUnique();
+            e.HasIndex(x => new { x.ProjectId, x.AutoSync, x.Paused });
+        });
+
+        // 读取记录：只记实际返回的（正文一段一笔、清单与索引只记这一页里的项），不记内容。
+        // 明细按保留期清理，所以时间也要有索引。
+        modelBuilder.Entity<MemoryReadRecord>(e =>
+        {
+            e.ToTable("memory_read_records");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Tool).HasMaxLength(100).IsRequired();
+            e.Property(x => x.AgentId).HasMaxLength(200);
+            e.Property(x => x.CallerName).HasMaxLength(200);
+            e.Property(x => x.Form).HasConversion<string>().HasMaxLength(32);
+            e.Property(x => x.Outcome).HasConversion<string>().HasMaxLength(32);
+
+            e.HasOne<MemoryEntry>().WithMany().HasForeignKey(x => x.EntryId).OnDelete(DeleteBehavior.Cascade);
+            e.HasIndex(x => new { x.ProjectId, x.EntryId, x.At });
+            e.HasIndex(x => x.At);
+        });
+
+        // 任务对记忆版本的显式引用。随项目保存，不按保留期清理 —— 它是旧任务还原当时依据的那条线。
+        modelBuilder.Entity<MemoryReference>(e =>
+        {
+            e.ToTable("memory_references");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Reason).HasMaxLength(MemoryRules.NoteMaxLength);
+            e.Property(x => x.By).HasMaxLength(200).IsRequired();
+
+            e.HasOne<MemoryEntry>().WithMany().HasForeignKey(x => x.EntryId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne<TaskItem>().WithMany().HasForeignKey(x => x.TaskId).OnDelete(DeleteBehavior.Cascade);
+
+            // 同一方对同一个活的同一条记忆同一版只记一次：重试、重报不会攒出一串一样的引用
+            e.HasIndex(x => new { x.TaskId, x.EntryId, x.VersionId, x.By }).IsUnique();
+            e.HasIndex(x => new { x.ProjectId, x.TaskId });
+        });
+
+        // 单项目记忆包的导入批次。批次标识是算出来的，所以主键就是幂等键。
+        modelBuilder.Entity<MemoryImportBatch>(e =>
+        {
+            e.ToTable("memory_import_batches");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.PackageHash).HasMaxLength(64).IsRequired();
+            e.Property(x => x.SelectionHash).HasMaxLength(64).IsRequired();
+            e.Property(x => x.SourceName).HasMaxLength(200).IsRequired();
+            e.Property(x => x.By).HasMaxLength(200).IsRequired();
+            e.Property(x => x.Result).IsRequired();
+
+            e.HasOne<Project>().WithMany().HasForeignKey(x => x.ProjectId).OnDelete(DeleteBehavior.Cascade);
+            e.HasIndex(x => new { x.ProjectId, x.At });
+        });
+
+        // 来源谱系 → 本地对象的映射。同一个目标项目里，一个来源对象只对应一个本地对象。
+        modelBuilder.Entity<MemoryImportMap>(e =>
+        {
+            e.ToTable("memory_import_maps");
+            e.HasKey(x => x.Id);
+
+            e.HasOne<Project>().WithMany().HasForeignKey(x => x.ProjectId).OnDelete(DeleteBehavior.Cascade);
+            e.HasIndex(x => new { x.ProjectId, x.SourceLineage, x.SourceId }).IsUnique();
+        });
+
+        // 扫描游标：增量检查与「文件消失」都看它
+        modelBuilder.Entity<MemorySourceFile>(e =>
+        {
+            e.ToTable("memory_source_files");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.RelativePath).HasMaxLength(MemoryRules.SourcePathMaxLength).IsRequired();
+            e.Property(x => x.ContentHash).HasMaxLength(64);
+            e.Property(x => x.Error).HasMaxLength(500);
+
+            e.HasOne<MemorySource>().WithMany().HasForeignKey(x => x.SourceId).OnDelete(DeleteBehavior.Cascade);
+            e.HasIndex(x => new { x.SourceId, x.RelativePath }).IsUnique();
+        });
+
+        // 条目 ↔ 来源片段的出处。换机后来源记录可能不在了，出处还在：EntryId / SourceId 都可空。
+        modelBuilder.Entity<MemorySourceLink>(e =>
+        {
+            e.ToTable("memory_source_links");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Tool).HasConversion<string>().HasMaxLength(32);
+            e.Property(x => x.RootKey).HasMaxLength(MemoryRules.SourcePathMaxLength).IsRequired();
+            e.Property(x => x.RelativePath).HasMaxLength(MemoryRules.SourcePathMaxLength).IsRequired();
+            e.Property(x => x.Fragment).HasMaxLength(MemoryRules.SourcePathMaxLength).IsRequired();
+            e.Property(x => x.CapturedHash).HasMaxLength(64);
+            e.Property(x => x.LastSeenHash).HasMaxLength(64);
+            e.Property(x => x.IgnoredHash).HasMaxLength(64);
+
+            e.HasOne<Project>().WithMany().HasForeignKey(x => x.ProjectId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne<MemoryEntry>().WithMany().HasForeignKey(x => x.EntryId).OnDelete(DeleteBehavior.SetNull);
+            e.HasOne<MemorySource>().WithMany().HasForeignKey(x => x.SourceId).OnDelete(DeleteBehavior.SetNull);
+
+            // 一个片段在一个项目里只有一条出处：并发同步、中断后重试都不会造出第二条
+            e.HasIndex(x => new { x.ProjectId, x.Tool, x.RootKey, x.RelativePath, x.Fragment }).IsUnique();
+            e.HasIndex(x => new { x.Tool, x.RootKey, x.RelativePath, x.Fragment });
+            e.HasIndex(x => new { x.ProjectId, x.EntryId });
         });
 
         modelBuilder.Entity<DbCallRecord>(e =>

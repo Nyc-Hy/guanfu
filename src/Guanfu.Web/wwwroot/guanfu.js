@@ -117,15 +117,58 @@ window.guanfuRecap = {
     }
 };
 
+// 远程访问时人工凭证是粘贴进来的（PageTokenGate 验证通过后交到这儿）。
+// 浏览器自己发起的写请求（导出这类下载）拿不到页面里的 Blazor 电路，只能自己带上。
+// 存在 sessionStorage：只在这一页、这一关着的时候有效，不写进 localStorage 长期留着。
+window.wbHumanToken = {
+    key: 'wb-human-token',
+    set(token) {
+        try {
+            sessionStorage.setItem(this.key, token);
+        } catch (e) {
+            // 隐私模式下写不了：这次导出还是走 Cookie（本机直连时 Cookie 本来就在）
+        }
+    },
+    get() {
+        try {
+            return sessionStorage.getItem(this.key) || '';
+        } catch (e) {
+            return '';
+        }
+    }
+};
+
 // 下载一个文件（产物、原件）。
 //
 // 不直接把页面带去那个地址：原件不在了、没权限的时候，服务端给的是 4xx —— 跳过去人看到的就是
 // 一页报错，观复的页面也跟着没了。所以先取回来看成没成，成了再交给浏览器存。
 // 成功返回 null；失败返回原因（页面拿去飘提示）。
-window.guanfuDownload = async function (url, fallbackName) {
+//
+// 第三个参数可选：{ method: 'POST', body: '…' } —— 导出这类要带请求体、又要人工凭证的下载。
+window.guanfuDownload = async function (url, fallbackName, options) {
+    const init = { credentials: 'same-origin' };
+    const headers = {};
+    if (options && options.method) {
+        init.method = options.method;
+        if (options.body) {
+            headers['Content-Type'] = 'application/json';
+            init.body = options.body;
+        }
+    }
+
+    // 本机直连走 Cookie；远程访问时凭证是粘贴的，Cookie 里没有 —— 带上请求头，否则导出必 401
+    const token = window.wbHumanToken ? window.wbHumanToken.get() : '';
+    if (token) {
+        headers['X-Guanfu-Human-Token'] = token;
+    }
+
+    if (Object.keys(headers).length > 0) {
+        init.headers = headers;
+    }
+
     let response;
     try {
-        response = await fetch(url, { credentials: 'same-origin' });
+        response = await fetch(url, init);
     } catch {
         return '下载没成功：连不上观复。';
     }
