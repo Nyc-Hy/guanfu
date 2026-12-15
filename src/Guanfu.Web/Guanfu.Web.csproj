@@ -11,6 +11,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Guanfu.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Guanfu.Domain\Guanfu.Domain.csproj" />
     <ProjectReference Include="..\Guanfu.Application\Guanfu.Application.csproj" />
     <ProjectReference Include="..\Guanfu.Documents\Guanfu.Documents.csproj" />

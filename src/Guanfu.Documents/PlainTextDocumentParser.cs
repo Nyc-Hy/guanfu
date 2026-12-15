@@ -153,8 +153,12 @@ public sealed class HtmlDocumentParser : IDocumentParser
 {
     public DocFormat Format => DocFormat.Html;
 
-    /// <summary>v2：脚本 / 样式整块剔除，标题不再混进正文。</summary>
-    public int ParserVersion => 2;
+    /// <summary>
+    /// v3：格式=语义 —— del/s/strike 与 line-through 样式记删除线，mark 与背景色记高亮，
+    /// 纯文本通道保留 ~~x~~ / ==x== 标记。
+    /// v2：脚本 / 样式整块剔除，标题不再混进正文。
+    /// </summary>
+    public int ParserVersion => 3;
 
     public bool CanParse(string fileName) =>
         Path.GetExtension(fileName).Equals(".html", StringComparison.OrdinalIgnoreCase) ||
@@ -172,19 +176,25 @@ public sealed class HtmlDocumentParser : IDocumentParser
         var blocks = new List<ParsedBlockDto>();
         var plain = new StringBuilder();
 
-        // 脚本 / 样式整块剔除，标题单独抽走 —— 它们的源码不是正文
-        var (title, body) = HtmlTextExtractor.Extract(html);
+        // 脚本 / 样式整块剔除，标题单独抽走 —— 它们的源码不是正文。
+        // 行内格式（删除线 / 高亮 / 粗斜体）跟着片段走，纯文本通道用语义标记保留。
+        var (title, lines) = HtmlTextExtractor.ExtractFormatted(html);
 
-        foreach (var line in body.Replace("\r\n", "\n").Split('\n'))
+        foreach (var line in lines)
         {
-            var trimmed = line.Trim();
-            if (trimmed.Length == 0)
+            if (line.Count == 0)
             {
                 continue;
             }
 
-            plain.Append(trimmed).Append('\n');
-            blocks.Add(new ParsedBlockDto(BlockKind.Paragraph, Inlines: [new ParsedInlineDto(trimmed)]));
+            var text = MarkdownDocumentParser.SemanticText(line);
+            if (text.Length == 0)
+            {
+                continue;
+            }
+
+            plain.Append(text).Append('\n');
+            blocks.Add(new ParsedBlockDto(BlockKind.Paragraph, Inlines: line));
         }
 
         return new ParsedDocDto(

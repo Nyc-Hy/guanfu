@@ -160,6 +160,12 @@ public class Milestone
     public DateTimeOffset? DueAt { get; set; }
     public int Order { get; set; }
 
+    /// <summary>
+    /// 这个迭代的「脚本导出目录」偏好。为空 = 用默认目录（桌面\&lt;迭代版本号&gt;脚本\）。
+    /// 脚本类产物从下载端点导出、或人在界面上选目录导出时，按它落盘。
+    /// </summary>
+    public string? ScriptExportDir { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 
     /// <summary>

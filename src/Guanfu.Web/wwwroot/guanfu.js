@@ -205,3 +205,40 @@ window.guanfuDownload = async function (url, fallbackName, options) {
     setTimeout(function () { URL.revokeObjectURL(anchor.href); }, 10000);
     return null;
 };
+
+// 发一个 JSON POST（带人工凭证：本机走 Cookie，远程走页面里存的那份）。
+// 返回 JSON 字符串：{ ok, error, path, directory, fileName } —— 页面自己解析，不抛。
+window.guanfuRequestJson = async function (method, url, body) {
+    const headers = { 'Content-Type': 'application/json' };
+    const token = window.wbHumanToken ? window.wbHumanToken.get() : '';
+    if (token) {
+        headers['X-Guanfu-Human-Token'] = token;
+    }
+
+    try {
+        const response = await fetch(url, {
+            method: method || 'POST',
+            credentials: 'same-origin',
+            headers: headers,
+            body: body || '{}'
+        });
+        let data = null;
+        try {
+            data = await response.json();
+        } catch {
+            // 正文不是 JSON：下面按状态码给原因
+        }
+
+        if (!response.ok) {
+            return JSON.stringify({ ok: false, error: (data && data.error) || ('请求没成功（' + response.status + '）。') });
+        }
+
+        return JSON.stringify(Object.assign({ ok: true }, data || {}));
+    } catch {
+        return JSON.stringify({ ok: false, error: '连不上观复。' });
+    }
+};
+
+window.guanfuPostJson = function (url, body) {
+    return window.guanfuRequestJson('POST', url, body);
+};

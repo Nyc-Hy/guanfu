@@ -58,10 +58,26 @@ public sealed class DocumentParserRegistry : IDocumentParserRegistry
         _parsers
             .Select(p => new ParserCapability(
                 p.Format.ToString(),
-                SupportsStrike: p is MarkdownDocumentParser or DocxDocumentParser,
-                SupportsRevisions: p is DocxDocumentParser or DiffDocumentParser))
+                SupportsStrike: p is MarkdownDocumentParser or DocxDocumentParser
+                    or XlsxDocumentParser or HtmlDocumentParser,
+                SupportsRevisions: p is DocxDocumentParser or DiffDocumentParser,
+                SupportsHighlight: p is MarkdownDocumentParser or DocxDocumentParser
+                    or XlsxDocumentParser or HtmlDocumentParser))
             .OrderBy(c => c.Format)
             .ToList();
 }
 
-public sealed record ParserCapability(string Format, bool SupportsStrike, bool SupportsRevisions);
+/// <summary>
+/// 格式能力矩阵（9 种可解析格式的标记语义）：
+///   - Markdown：删除线 ~~x~~（废弃）、高亮 ==x==（强调）；
+///   - DOCX：run 级 / 样式链 strike（含 w:del 修订）、w:highlight / w:shd 高亮；
+///   - XLSX：富文本 run 级与单元格样式级（cellXfs → font）strike、单元格填充高亮；
+///   - HTML：&lt;del&gt;/&lt;s&gt;/&lt;strike&gt; 与 line-through 样式、&lt;mark&gt; 与背景色样式；
+///   - DIFF：原生 -/+ 行即废弃/新增（记在修订清单里，不改写 diff 原文）；
+///   - PDF / TXT / CSV / JSON：无格式语义（SupportsStrike / SupportsHighlight 都是 false）。
+/// </summary>
+public sealed record ParserCapability(
+    string Format,
+    bool SupportsStrike,
+    bool SupportsRevisions,
+    bool SupportsHighlight = false);

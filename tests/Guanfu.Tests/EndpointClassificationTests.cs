@@ -107,11 +107,15 @@ public class EndpointClassificationTests
         "POST /api/tasks/{taskId:guid}/pin",
         "PUT /api/workspaces/{workspaceId:guid}/spec",
         "PUT /api/milestones/{milestoneId:guid}/spec",
+        // 改迭代的脚本导出目录：往哪儿写文件是人的决定（下载端点会按它落盘）
+        "PUT /api/milestones/{milestoneId:guid}/script-export-dir",
         "POST /api/milestones/{milestoneId:guid}/unaccept",
         "POST /api/projects/{projectId:guid}/db-connections",
         // 换默认数据库连接 = 换「agent 默认往哪个库写」，与新建连接同权
         "POST /api/projects/{projectId:guid}/db-connections/{connectionId:guid}/default",
         "POST /api/tasks/{taskId:guid}/launch-agent",
+        // 把产物写到人选的目录：往哪儿写文件是人的决定（agent 导出走下载端点，按迭代配置落盘）
+        "POST /api/tasks/{taskId:guid}/artifacts/{artifactId:guid}/export",
         "POST /api/db-connections/{connectionId:guid}/rules",
         "DELETE /api/db-connections/{connectionId:guid}/rules/{ruleId:guid}",
         "POST /api/db-connections/{connectionId:guid}/test",

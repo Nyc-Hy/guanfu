@@ -55,6 +55,10 @@ public static class InfrastructureServiceCollectionExtensions
 
         services.AddScoped<IAppDbContext>(provider => provider.GetRequiredService<GuanfuDbContext>());
 
+        // 导出目录不能写进观复自己的数据目录：应用层只要这一个路径，不用依赖宿主配置
+        services.AddSingleton<ScriptExportDirectory.IProtectedPathBoundary>(provider =>
+            new OptionsProtectedPathBoundary(provider.GetRequiredService<IOptions<GuanfuOptions>>()));
+
         // 文档解析器
         services.AddSingleton<IDocumentParser, MarkdownDocumentParser>();
         services.AddSingleton<IDocumentParser, DocxDocumentParser>();
@@ -78,5 +82,11 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IAuditChainArchiveService, AuditChainArchiver>();
 
         return services;
+    }
+
+    private sealed class OptionsProtectedPathBoundary(IOptions<GuanfuOptions> options)
+        : ScriptExportDirectory.IProtectedPathBoundary
+    {
+        public string? HomeDirectory => options.Value.HomeDirectory;
     }
 }

@@ -69,10 +69,17 @@ else
                 }
                 else
                 {
-                    @foreach (var block in Parsed.Blocks)
-                    {
-                        <DocumentBlockView Block="block" />
-                    }
+                    @* 正文块得包在 .wb-doc 里：<mark> / <s> 的样式挂在 .wb-doc 下面，
+                       少了这层容器，高亮就是浏览器默认的亮黄底、删除线也不变灰（BUG：独立文档页）。
+                       任务页里嵌的文档面板（DocumentPanel）是包了的，两处要一样。
+                       wb-doc-page：这页的正文就是页面主体，不要 .wb-doc 自带的阅读框与 60vh 内滚动
+                       （否则是框里套框、长文档里外两层滚动条）。 *@
+                    <div class="wb-doc wb-doc-page">
+                        @foreach (var block in Parsed.Blocks)
+                        {
+                            <DocumentBlockView Block="block" />
+                        }
+                    </div>
                 }
             </section>
         </div>

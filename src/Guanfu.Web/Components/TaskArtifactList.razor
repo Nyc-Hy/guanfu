@@ -1,3 +1,4 @@
+@using System.Text.Json
 @inject IServiceScopeFactory ScopeFactory
 @inject IJSRuntime JS
 
@@ -147,6 +148,27 @@
     private string EditNote { get; set; } = "";
     private bool Downloading { get; set; }
 
+    // ---- 脚本导出（迭代级导出目录）----
+    private Guid? _exportMilestoneId;
+    private string? _exportMilestoneName;
+    private string? _effectiveExportDir;
+    private bool _showExportDirInput;
+    private string _exportDirInput = "";
+    private bool _exporting;
+    private string? _exportNotice;
+    private string? _exportPromptDir;
+
+    private sealed record ExportReply(
+        bool Ok, string? Error = null, string? Path = null, string? Directory = null, string? FileName = null);
+
+    private sealed record MilestoneUpdateReply(
+        bool Ok, string? Error = null, string? Name = null, string? EffectiveScriptExportDir = null);
+
+    /// <summary>当前选中的是不是脚本类产物（SQL 脚本 / 脚本 / 脚本扩展名）。</summary>
+    private bool SelectedIsScript => Selected is not null
+        && Enum.TryParse<ArtifactType>(Selected.Type, out var artifactType)
+        && Guanfu.Web.Api.ArtifactExports.IsScript(artifactType, Selected);
+
     /// <summary>
     /// 单人形态（没建过成员）：服务端和人同在一台机器，只登记了外部路径的产物可以按路径取原件。
     /// 问不出来就按「不是」处理 —— 下载不了只是少个方便，不该因为这一步把页面带崩。
@@ -256,6 +278,65 @@
                         <button type="button" class="wb-btn wb-btn-sm" disabled="@(Downloading || Saving)" @onclick="DownloadAsync">
                             @(Downloading ? "下载中…" : (string.IsNullOrWhiteSpace(Selected.Content) ? "下载原件" : "下载"))
                         </button>
+                    </div>
+                }
+                @* 脚本类产物的导出目录：迭代级配置，默认 桌面\<迭代版本号>脚本。
+                   下载端点会把脚本落盘到这儿；这里也能直接导出、换一个目录导。
+                   换过目录导出后会问要不要把这个目录更新成该迭代的默认导出偏好。 *@
+                @if (SelectedIsScript)
+                {
+                    <div class="wb-export-box">
+                        @if (_exportMilestoneId is not null && !string.IsNullOrWhiteSpace(_effectiveExportDir))
+                        {
+                            <p class="wb-muted">
+                                脚本导出目录（@(_exportMilestoneName)）：<code>@_effectiveExportDir</code>
+                            </p>
+                            <div class="wb-form-row">
+                                <button type="button" class="wb-btn wb-btn-sm" disabled="@(_exporting || Saving)"
+                                        @onclick="ExportToIterationDirAsync">
+                                    @(_exporting ? "导出中…" : "导出到该目录")
+                                </button>
+                                <button type="button" class="wb-btn wb-btn-sm" disabled="@(_exporting || Saving)"
+                                        @onclick="ToggleExportDirInput">
+                                    @(_showExportDirInput ? "取消换目录" : "换一个目录…")
+                                </button>
+                            </div>
+                            @if (_showExportDirInput)
+                            {
+                                <div class="wb-field-row wb-mt-2">
+                                    <label class="wb-label" for="artifact-export-dir">导出到这个目录</label>
+                                    <input id="artifact-export-dir" class="wb-input" @bind="_exportDirInput" />
+                                </div>
+                                <div class="wb-form-row wb-mt-2">
+                                    <button type="button" class="wb-btn wb-btn-primary wb-btn-sm"
+                                            disabled="@(_exporting || Saving || string.IsNullOrWhiteSpace(_exportDirInput))"
+                                            @onclick="ExportToCustomDirAsync">导出</button>
+                                </div>
+                            }
+                        }
+                        else
+                        {
+                            <p class="wb-muted">这个任务还没归到迭代版本 —— 脚本导出目录是迭代级的配置，归到迭代后才能导出。</p>
+                        }
+
+                        @if (!string.IsNullOrWhiteSpace(_exportNotice))
+                        {
+                            <p class="wb-hint">@_exportNotice</p>
+                        }
+
+                        @if (_exportPromptDir is not null)
+                        {
+                            <p class="wb-hint">
+                                这次导出的目录和「@_exportMilestoneName」的默认导出偏好不一样。
+                                要把它设为这个迭代的默认导出目录吗？
+                            </p>
+                            <div class="wb-form-row wb-mt-2">
+                                <button type="button" class="wb-btn wb-btn-primary wb-btn-sm"
+                                        disabled="@Saving" @onclick="UpdateIterationExportDefaultAsync">设为该迭代默认</button>
+                                <button type="button" class="wb-btn wb-btn-sm"
+                                        disabled="@Saving" @onclick="DismissExportPrompt">只这一次</button>
+                            </div>
+                        }
                     </div>
                 }
                 @if (!string.IsNullOrWhiteSpace(Selected.ExternalPath))
@@ -502,6 +583,15 @@
                 EditContent = artifact.Content ?? "";
                 EditNote = "";
                 DeprecateNote = "";
+                _showExportDirInput = false;
+                _exportDirInput = "";
+                _exportNotice = null;
+                _exportPromptDir = null;
+            }
+
+            if (request == _detailRequest && mode == "detail")
+            {
+                await LoadExportContextAsync();
             }
         }
         catch (Exception ex)
@@ -511,6 +601,190 @@
                 CloseDetail();
                 Error = PageError.From(ex, "读取产物详情");
             }
+        }
+    }
+
+    // ---- 脚本导出目录 ----
+
+    /// <summary>读任务所在迭代的生效导出目录（配了用配的、没配用默认 桌面/&lt;版本&gt;脚本）。</summary>
+    private async Task LoadExportContextAsync()
+    {
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var task = await scope.ServiceProvider.GetRequiredService<ITaskService>().GetAsync(TaskId);
+            if (task?.MilestoneId is { } milestoneId)
+            {
+                var milestone = await scope.ServiceProvider.GetRequiredService<IMilestoneService>()
+                    .GetAsync(milestoneId);
+                _exportMilestoneId = milestone.Id;
+                _exportMilestoneName = milestone.Name;
+                _effectiveExportDir = milestone.EffectiveScriptExportDir ?? milestone.DefaultScriptExportDir;
+            }
+            else
+            {
+                _exportMilestoneId = null;
+                _exportMilestoneName = null;
+                _effectiveExportDir = null;
+            }
+        }
+        catch (Exception)
+        {
+            // 读不到迭代信息不把详情面板带崩：只是暂时导不了目录而已
+            _exportMilestoneId = null;
+            _exportMilestoneName = null;
+            _effectiveExportDir = null;
+        }
+    }
+
+    private void ToggleExportDirInput()
+    {
+        _showExportDirInput = !_showExportDirInput;
+        if (_showExportDirInput)
+        {
+            _exportDirInput = _effectiveExportDir ?? string.Empty;
+            _exportPromptDir = null;
+        }
+    }
+
+    private Task ExportToIterationDirAsync() => ExportToDirectoryAsync(null);
+
+    private Task ExportToCustomDirAsync() => ExportToDirectoryAsync(_exportDirInput.Trim());
+
+    private async Task ExportToDirectoryAsync(string? directory)
+    {
+        if (_exporting || Selected is not { } artifact)
+        {
+            return;
+        }
+
+        if (directory is not null && directory.Length == 0)
+        {
+            Error = PageError.Simple("导出目录不能为空。");
+            return;
+        }
+
+        _exporting = true;
+        Error = null;
+        _exportNotice = null;
+        _exportPromptDir = null;
+        try
+        {
+            var url = $"/api/tasks/{TaskId}/artifacts/{artifact.Id}/export";
+            var body = directory is null
+                ? "{}"
+                : JsonSerializer.Serialize(new { directory });
+            var raw = await JS.InvokeAsync<string>("guanfuPostJson", url, body);
+            ExportReply? reply = null;
+            try
+            {
+                reply = JsonSerializer.Deserialize<ExportReply>(raw, new JsonSerializerOptions
+                {
+                    PropertyNameCaseInsensitive = true
+                });
+            }
+            catch (JsonException)
+            {
+                // 返回不是 JSON：下面按「导出没成功」报
+            }
+
+            if (reply is not { Ok: true })
+            {
+                Error = PageError.Simple(reply?.Error ?? "导出没成功。");
+                return;
+            }
+
+            _exportNotice = $"已导出到 {reply.Path}（{reply.FileName}）";
+            _showExportDirInput = false;
+
+            // 用户换过目录：导完之后问要不要把它设成这个迭代的默认导出偏好
+            var usedDirectory = reply.Directory ?? directory;
+            if (_exportMilestoneId is not null && !string.IsNullOrWhiteSpace(_effectiveExportDir)
+                && !SameDirectory(usedDirectory, _effectiveExportDir))
+            {
+                _exportPromptDir = usedDirectory;
+            }
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, "导出产物");
+        }
+        finally
+        {
+            _exporting = false;
+        }
+    }
+
+    private void DismissExportPrompt() => _exportPromptDir = null;
+
+    private async Task UpdateIterationExportDefaultAsync()
+    {
+        if (Saving || _exportMilestoneId is not { } milestoneId || string.IsNullOrWhiteSpace(_exportPromptDir))
+        {
+            return;
+        }
+
+        Saving = true;
+        Error = null;
+        try
+        {
+            var url = $"/api/milestones/{milestoneId}/script-export-dir";
+            var raw = await JS.InvokeAsync<string>(
+                "guanfuRequestJson",
+                "PUT",
+                url,
+                JsonSerializer.Serialize(new { scriptExportDir = _exportPromptDir }));
+            MilestoneUpdateReply? reply = null;
+            try
+            {
+                reply = JsonSerializer.Deserialize<MilestoneUpdateReply>(raw, new JsonSerializerOptions
+                {
+                    PropertyNameCaseInsensitive = true
+                });
+            }
+            catch (JsonException)
+            {
+                // 返回不是 JSON：下面按「没保存成功」报
+            }
+
+            if (reply is not { Ok: true })
+            {
+                Error = PageError.Simple(reply?.Error ?? "更新迭代导出目录没成功。");
+                return;
+            }
+
+            _effectiveExportDir = reply.EffectiveScriptExportDir ?? _exportPromptDir;
+            _exportPromptDir = null;
+            var name = string.IsNullOrWhiteSpace(reply.Name) ? _exportMilestoneName : reply.Name;
+            _exportNotice = $"已把「{name}」的默认导出目录更新为 {_effectiveExportDir}";
+        }
+        catch (Exception ex)
+        {
+            Error = PageError.From(ex, "更新迭代导出目录");
+        }
+        finally
+        {
+            Saving = false;
+        }
+    }
+
+    private static bool SameDirectory(string? left, string? right)
+    {
+        if (string.IsNullOrWhiteSpace(left) || string.IsNullOrWhiteSpace(right))
+        {
+            return false;
+        }
+
+        try
+        {
+            var a = Guanfu.Application.Services.PathBoundary.Normalize(Path.GetFullPath(left.Trim()));
+            var b = Guanfu.Application.Services.PathBoundary.Normalize(Path.GetFullPath(right.Trim()));
+            return string.Equals(a, b,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
         }
     }
 

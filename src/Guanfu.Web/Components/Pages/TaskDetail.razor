@@ -35,7 +35,20 @@ else
 {
     <div class="wb-page-head">
         <div>
-            <a class="wb-back" href="/projects/@Context.Project.Id">← @Context.Project.Name</a>
+            @* 返回回到任务所在的那一层：在迭代里的回那个迭代（任务页的默认页签就是任务列表），
+               没归迭代的回到项目的未排期视图 —— 以前一律回项目页，从迭代点进来的人会被甩回上一层。
+               面包屑把 项目 / 迭代 / 任务 的层级显式摆出来，不靠浏览器历史猜。 *@
+            <nav class="wb-crumbs" aria-label="面包屑">
+                <a href="/projects/@Context.Project.Id">@Context.Project.Name</a>
+                @if (CurrentMilestone is { } crumbMilestone)
+                {
+                    <span class="wb-crumb-sep">/</span>
+                    <a href="/projects/@Context.Project.Id?milestone=@crumbMilestone.Id">@crumbMilestone.Name</a>
+                }
+                <span class="wb-crumb-sep">/</span>
+                <span class="wb-crumb-current">@(string.IsNullOrWhiteSpace(Context.Task.Key) ? Context.Task.Title : $"{Context.Task.Key} {Context.Task.Title}")</span>
+            </nav>
+            <a class="wb-back" href="@BackHref">← @BackLabel</a>
             <h1>
                 @Context.Task.Title
                 @if (Context.Task.IsArchived)
@@ -784,6 +797,36 @@ else
 
     private TaskContextDto? Context { get; set; }
     private IReadOnlyList<MilestoneDto> MilestoneItems { get; set; } = [];
+
+    /// <summary>这个任务所在的那个迭代（项目列表里查；任务没归迭代时为空）。</summary>
+    private MilestoneDto? CurrentMilestone => Context?.Task.MilestoneId is { } milestoneId
+        ? MilestoneItems.FirstOrDefault(m => m.Id == milestoneId)
+        : null;
+
+    /// <summary>
+    /// 「返回」的落点：归了迭代就回那个迭代的视图；没归迭代回项目的未排期视图；
+    /// 迭代已经删掉（id 还在但列表里没有）就退回项目页。
+    /// </summary>
+    private string BackHref
+    {
+        get
+        {
+            if (Context is null)
+            {
+                return "/";
+            }
+
+            var project = $"/projects/{Context.Project.Id}";
+            if (CurrentMilestone is { } milestone)
+            {
+                return $"{project}?milestone={milestone.Id}";
+            }
+
+            return Context.Task.MilestoneId is not null ? project : $"{project}?milestone=none";
+        }
+    }
+
+    private string BackLabel => CurrentMilestone?.Name ?? Context?.Project.Name ?? "返回";
     private ReviewRoundDto? CurrentReview { get; set; }
     private IReadOnlyList<ReviewRoundDto> ReviewHistory { get; set; } = [];
 
