@@ -83,7 +83,13 @@ public sealed class DocumentMcpTools(
     [McpServerTool(Name = "doc_parse")]
     [Description(
         "解析文档并返回结构化内容（标题 / 段落 / 列表 / 表格 / 代码块 / 引用 / diff）。" +
-        "结果会缓存，重复调用不重复解析。Markdown 与 DOCX 会保留删除线，DOCX 与 diff 会给出修订清单。" +
+        "结果会缓存，重复调用不重复解析。" +
+        "**格式=语义**：删除线表示废弃、高亮表示强调；纯文本通道与各块的行内片段都保留这两个语义，" +
+        "纯文本里删除线片段包成 ~~x~~、高亮片段包成 ==x==（Markdown 标记，下游读纯文本也不会把废弃内容当正常需求）。" +
+        "能识别标记的格式：Markdown（~~ / ==）、DOCX（strike / highlight / 底纹，含样式链与修订删除）、" +
+        "XLSX（富文本 run 级与单元格样式级删除线、单元格填充高亮）、HTML（del/s/strike、mark、line-through 与背景色样式）；" +
+        "diff 用原生 -/+ 行表达废弃/新增（列在修订清单里）；PDF / TXT / CSV / JSON 无格式语义。" +
+        "DOCX 与 diff 会给出修订清单。" +
         "返回 ok=true 与解析结果；解析失败时 ok=false 且 error 给出原因（内容会是空的，别当成「文档没写东西」）。")]
     public async Task<DocParseToolResult> ParseAsync(
         Guid documentId,
@@ -128,7 +134,10 @@ public sealed class DocumentMcpTools(
         "失败的原因如扩展名不在白名单、内容为空、Base64 非法、路径不是绝对路径、" +
         "远程调用不能用 localPaths、归属给得不对，据此修正参数后再试。" +
         "能解析的：md / docx / pdf / xlsx（每个工作表一张表）/ txt / csv / json / html / diff；" +
-        "旧版 .xls、图片、压缩包只留档不解析。")]
+        "旧版 .xls、图片、压缩包只留档不解析。" +
+        "**入库时即解析并缓存带标记文本**：删除线=废弃、高亮=强调（纯文本里是 ~~x~~ / ==x==），" +
+        "doc_get_text / doc_search / 上下文包这些下游入口立刻拿到带语义的内容 —— " +
+        "md / docx / xlsx / html 的删除线与高亮、diff 的 -/+ 行都会保留，PDF / TXT / CSV / JSON 没有格式语义。")]
     public async Task<DocUploadToolResult> UploadAsync(
         Guid? taskId = null,
         string? fileName = null,
@@ -276,7 +285,10 @@ public sealed class DocumentMcpTools(
         => await docs.GetOutlineAsync(documentId, cancellationToken);
 
     [McpServerTool(Name = "doc_get_text")]
-    [Description("获取文档纯文本全文。返回 ok=true 与 text；失败时 ok=false 且 error 给出原因。")]
+    [Description(
+        "获取文档纯文本全文。返回 ok=true 与 text；失败时 ok=false 且 error 给出原因。" +
+        "带语义标记：删除线（废弃）片段包成 ~~x~~，高亮（强调）片段包成 ==x==；" +
+        "上传入库时已解析并缓存这份带标记的文本，不用另调 doc_parse。")]
     public async Task<DocTextToolResult> GetTextAsync(Guid documentId, CancellationToken cancellationToken = default)
     {
         try
@@ -460,7 +472,10 @@ public sealed class DocumentMcpTools(
         "失败的原因如扩展名不在白名单、内容为空、Base64 非法、路径不是绝对路径、" +
         "远程调用不能用 localPaths、归属给得不对，据此修正参数后再试。" +
         "能解析的：md / docx / pdf / xlsx（每个工作表一张表）/ txt / csv / json / html / diff；" +
-        "旧版 .xls、图片、压缩包只留档不解析。")]
+        "旧版 .xls、图片、压缩包只留档不解析。" +
+        "**入库时即解析并缓存带标记文本**：删除线=废弃、高亮=强调（纯文本里是 ~~x~~ / ==x==），" +
+        "doc_get_text / doc_search / 上下文包这些下游入口立刻拿到带语义的内容 —— " +
+        "md / docx / xlsx / html 的删除线与高亮、diff 的 -/+ 行都会保留，PDF / TXT / CSV / JSON 没有格式语义。")]
     public async Task<DocUploadToolResult> UploadAliasAsync(
         Guid? taskId = null,
         string? fileName = null,

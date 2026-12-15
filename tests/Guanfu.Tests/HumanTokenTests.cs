@@ -35,6 +35,10 @@ public class HumanTokenTests
     [InlineData("POST", "/api/mcp/tools/reset")]
     // 会话级写授权的撤销：改的是「哪条写操作能免审批」，与裁决同权
     [InlineData("POST", "/api/session-grants/11111111-1111-1111-1111-111111111111/revoke")]
+    // 把产物写到人选的目录：往哪儿写文件是人的决定
+    [InlineData("POST", "/api/tasks/11111111-1111-1111-1111-111111111111/artifacts/22222222-2222-2222-2222-222222222222/export")]
+    // 改迭代的脚本导出目录：下载端点会按它落盘，开放给 agent 就能写到任意位置
+    [InlineData("PUT", "/api/milestones/11111111-1111-1111-1111-111111111111/script-export-dir")]
     public void 敏感端点要人工在场(string method, string path)
     {
         Assert.True(HumanTokenPolicy.IsSensitiveEndpoint(method, path));
@@ -128,6 +132,8 @@ public class HumanTokenTests
     [InlineData("POST", "/api/mcp/tools/reset")]
     [InlineData("DELETE", "/api/db-connections/11111111-1111-1111-1111-111111111111/rules/22222222-2222-2222-2222-222222222222")]
     [InlineData("POST", "/api/session-grants/11111111-1111-1111-1111-111111111111/revoke")]
+    [InlineData("POST", "/api/tasks/11111111-1111-1111-1111-111111111111/artifacts/22222222-2222-2222-2222-222222222222/export")]
+    [InlineData("PUT", "/api/milestones/11111111-1111-1111-1111-111111111111/script-export-dir")]
     public async Task 新增敏感端点不带凭证也401(string method, string path)
     {
         var result = await RunAsync(method, path);

@@ -409,44 +409,127 @@ public static class GuanfuApi
         //  - 只登记了外部路径的：原件不在观复里。单人形态下服务端和人同在一台机器，可以就地取，
         //    但只认「本机直连 + 没建过成员」—— 远程 agent 能把任意路径登记成产物，
         //    照着路径读文件就是一扇任意文件读取的门（与按本地路径收文件同一条规矩）。
+        // 脚本类产物（SQL 脚本 / 脚本）：如果任务归了迭代，还会按那个迭代的「脚本导出目录」
+        // （默认 桌面/<迭代版本号>脚本）落盘一份 —— agent 调这个下载端点，文件就落到人找得到的地方；
+        // 实际落盘的绝对路径放在 X-Guanfu-Export-Path 响应头里（百分号编码，响应体仍是文件原样）。
         // 收起来的（废弃的）照旧能下：收起来不是删。可见性跟着任务走（路由里带 taskId）。
         api.MapGet("/tasks/{taskId:guid}/artifacts/{artifactId:guid}/download", async (
-            Guid taskId, Guid artifactId, IArtifactService artifacts, HttpContext http,
-            IServiceScopeFactory scopes, CancellationToken ct) =>
+            Guid taskId, Guid artifactId, IArtifactService artifacts, ITaskService tasks,
+            IMilestoneService milestones, HttpContext http, IServiceScopeFactory scopes,
+            IOptions<GuanfuOptions> options, CancellationToken ct) =>
         {
             var artifact = await artifacts.GetAsync(taskId, artifactId, ct);
             UiText.TryParseArtifactType(artifact.Type, out var type);
             var fileName = ArtifactFileNames.ForDownload(artifact.Title, artifact.ExternalPath, type);
 
-            if (!string.IsNullOrWhiteSpace(artifact.Content))
+            var (bytes, error) = await ReadArtifactBytesAsync(artifact, http, scopes, ct);
+            if (bytes is null)
             {
-                // 与交付包里同一个写法：UTF-8、不带 BOM —— 字节与包里那一份、清单里的 SHA-256 对得上。
-                return Results.File(
-                    System.Text.Encoding.UTF8.GetBytes(artifact.Content), "text/plain; charset=utf-8", fileName);
+                return Results.NotFound(new { error });
             }
 
-            // 按本地路径取文件是宿主的能力（Guanfu.Web 注册，别的宿主可能没有）：
-            // 用的时候再问容器要，没有就当取不到 —— 别让这一条读端点在只搭了应用服务的宿主里连路由都建不出来。
-            var localFiles = http.RequestServices.GetService<ILocalFileAccess>();
-            var external = artifact.ExternalPath;
-            if (!string.IsNullOrWhiteSpace(external) && localFiles is { IsLocalCaller: true }
-                && !await TeamMode.HasMembersAsync(scopes))
+            if (ArtifactExports.IsScript(type, artifact))
             {
-                // 流交给 Results.Stream 去关：结果是在这个方法返回之后才执行的，在这儿关就晚了
-                var read = await localFiles.OpenAsync(external, ct);
-                if (read.Stream is null)
+                var task = await tasks.GetAsync(taskId, ct);
+                if (task?.MilestoneId is { } milestoneId)
                 {
-                    return Results.NotFound(new { error = read.Error });
+                    MilestoneDto? milestone = null;
+                    try
+                    {
+                        milestone = await milestones.GetAsync(milestoneId, ct);
+                    }
+                    catch (NotFoundException)
+                    {
+                        // 迭代刚被删掉：下载照常，只是没有可落的导出目录
+                    }
+
+                    if (milestone is not null)
+                    {
+                        var directory = milestone.EffectiveScriptExportDir
+                                        ?? ScriptExportDirectory.DefaultFor(milestone.Name);
+                        var problem = ArtifactExports.ValidateDirectory(directory, options.Value);
+                        if (problem is not null)
+                        {
+                            return Results.BadRequest(new { error = problem });
+                        }
+
+                        try
+                        {
+                            var saved = await ArtifactExports.WriteAsync(directory, fileName, bytes, ct);
+                            http.Response.Headers["X-Guanfu-Export-Path"] = Uri.EscapeDataString(saved);
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+                                                       or NotSupportedException or ArgumentException)
+                        {
+                            return Results.Json(
+                                new { error = $"导出到脚本导出目录失败（{directory}）：{ex.Message}" },
+                                statusCode: StatusCodes.Status500InternalServerError);
+                        }
+                    }
+                }
+            }
+
+            // 与交付包里同一个写法：UTF-8、不带 BOM —— 字节与包里那一份、清单里的 SHA-256 对得上。
+            return Results.File(bytes, DownloadContentType(fileName), fileName);
+        });
+
+        // 把一件产物导出到指定目录（不给就用任务所在迭代的生效导出目录）。
+        // 人从界面选目录导出时走这条；远程/越权改目录要人工凭证（HumanTokenPolicy）——
+        // 往哪儿写文件是人的决定，agent 要导出走上面那个只认迭代配置的下载端点。
+        api.MapPost("/tasks/{taskId:guid}/artifacts/{artifactId:guid}/export", async (
+            Guid taskId, Guid artifactId, ExportArtifactRequest? request, IArtifactService artifacts,
+            ITaskService tasks, IMilestoneService milestones, HttpContext http,
+            IServiceScopeFactory scopes, IOptions<GuanfuOptions> options, CancellationToken ct) =>
+        {
+            var artifact = await artifacts.GetAsync(taskId, artifactId, ct);
+            UiText.TryParseArtifactType(artifact.Type, out var type);
+            var fileName = ArtifactFileNames.ForDownload(artifact.Title, artifact.ExternalPath, type);
+
+            string directory;
+            if (!string.IsNullOrWhiteSpace(request?.Directory))
+            {
+                directory = request.Directory.Trim();
+            }
+            else
+            {
+                var task = await tasks.GetAsync(taskId, ct);
+                if (task?.MilestoneId is not { } milestoneId)
+                {
+                    return Results.BadRequest(new
+                    {
+                        error = "任务没有归到迭代版本，也没指定 directory —— 脚本导出目录是迭代级的配置。"
+                    });
                 }
 
-                return Results.Stream(read.Stream, DownloadContentType(fileName), fileName);
+                var milestone = await milestones.GetAsync(milestoneId, ct);
+                directory = milestone.EffectiveScriptExportDir ?? ScriptExportDirectory.DefaultFor(milestone.Name);
             }
 
-            return Results.NotFound(new
+            var problem = ArtifactExports.ValidateDirectory(directory, options.Value);
+            if (problem is not null)
             {
-                error = "这件产物只登记了外部路径，正文与原件都不在观复里，下载不了。" +
-                        "要能下载，登记时把文件内容交给观复（正文，或本机的文件路径）。"
-            });
+                return Results.BadRequest(new { error = problem });
+            }
+
+            var normalized = ScriptExportDirectory.NormalizeConfigured(directory);
+            var (bytes, error) = await ReadArtifactBytesAsync(artifact, http, scopes, ct);
+            if (bytes is null)
+            {
+                return Results.NotFound(new { error });
+            }
+
+            try
+            {
+                var saved = await ArtifactExports.WriteAsync(normalized, fileName, bytes, ct);
+                return Results.Ok(new ArtifactExportResult(normalized, saved, fileName));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+                                           or NotSupportedException or ArgumentException)
+            {
+                return Results.Json(
+                    new { error = $"导出到目录失败（{normalized}）：{ex.Message}" },
+                    statusCode: StatusCodes.Status500InternalServerError);
+            }
         });
 
         // 废弃 / 恢复产物：收起来不是删除（正文与版本历史都在），
@@ -904,6 +987,15 @@ public static class GuanfuApi
         api.MapPut("/milestones/{milestoneId:guid}", async (
             Guid milestoneId, UpdateMilestoneRequest request, IMilestoneService milestones, CancellationToken ct) =>
         {
+            // 改导出目录要人点头（专用敏感端点）—— 这条开放端点不许碰，别让 agent 绕过凭证
+            if (request.ScriptExportDir is not null || request.ClearScriptExportDir)
+            {
+                return Results.BadRequest(new
+                {
+                    error = "脚本导出目录不能通过本接口修改：请用 PUT /api/milestones/{id}/script-export-dir（要人工凭证）。"
+                });
+            }
+
             MilestoneKind? kind = null;
             if (!string.IsNullOrWhiteSpace(request.Kind))
             {
@@ -919,6 +1011,16 @@ public static class GuanfuApi
                 milestoneId, request.Name, request.Description, request.DueAt, request.Order, ct,
                 request.ParentId, kind, request.ClearParent, request.ClearDue));
         });
+
+        // 改迭代的脚本导出目录（要人工凭证，HumanTokenPolicy 登记）。
+        // 从开放的迭代更新接口里拆出来：往哪儿写文件是人的决定。
+        api.MapPut("/milestones/{milestoneId:guid}/script-export-dir", async (
+            Guid milestoneId, SetScriptExportDirRequest request, IMilestoneService milestones, CancellationToken ct) =>
+            Results.Ok(await milestones.UpdateAsync(
+                milestoneId,
+                scriptExportDir: request.ScriptExportDir,
+                clearScriptExportDir: request.ClearScriptExportDir,
+                cancellationToken: ct)));
 
         // 验收是**人的签字**：版本做完了由人确认。
         // 要人工凭证 —— agent 不该自己宣布「这个版本做完了」。
@@ -1388,6 +1490,45 @@ public static class GuanfuApi
             _ => "application/octet-stream"
         };
 
+    /// <summary>
+    /// 取产物的最终字节：正文在观复这边的直接编码（UTF-8、不带 BOM）；
+    /// 只登记了外部路径的按单人形态本机直连就地取（与下载同一条规矩）。
+    /// 下载与导出两条路共用这一份口径。
+    /// </summary>
+    private static async Task<(byte[]? Bytes, string? Error)> ReadArtifactBytesAsync(
+        ArtifactDto artifact, HttpContext http, IServiceScopeFactory scopes, CancellationToken ct)
+    {
+        if (!string.IsNullOrWhiteSpace(artifact.Content))
+        {
+            return (System.Text.Encoding.UTF8.GetBytes(artifact.Content), null);
+        }
+
+        // 按本地路径取文件是宿主的能力（Guanfu.Web 注册，别的宿主可能没有）：
+        // 用的时候再问容器要，没有就当取不到 —— 别让读端点在只搭了应用服务的宿主里连路由都建不出来。
+        var localFiles = http.RequestServices.GetService<ILocalFileAccess>();
+        var external = artifact.ExternalPath;
+        if (!string.IsNullOrWhiteSpace(external) && localFiles is { IsLocalCaller: true }
+            && !await TeamMode.HasMembersAsync(scopes))
+        {
+            var read = await localFiles.OpenAsync(external, ct);
+            if (read.Stream is null)
+            {
+                return (null, read.Error);
+            }
+
+            await using (read.Stream)
+            {
+                using var buffer = new MemoryStream();
+                await read.Stream.CopyToAsync(buffer, ct);
+                return (buffer.ToArray(), null);
+            }
+        }
+
+        return (null,
+            "这件产物只登记了外部路径，正文与原件都不在观复里，下载不了。" +
+            "要能下载，登记时把文件内容交给观复（正文，或本机的文件路径）。");
+    }
+
     private static string? CredentialFingerprint(HttpContext http)
     {
         var token = http.Request.Headers[HumanTokenPolicy.HeaderName].ToString();
@@ -1556,11 +1697,24 @@ public sealed record UpdateMilestoneRequest(
     /// <summary>显式摘掉父里程碑（ParentId 传 null 是「不动」，清空要走这里）。</summary>
     bool ClearParent = false,
     /// <summary>显式清掉截止日。</summary>
-    bool ClearDue = false);
+    bool ClearDue = false,
+    /// <summary>迭代级脚本导出目录（绝对路径）。空/不给 = 不动。</summary>
+    string? ScriptExportDir = null,
+    /// <summary>显式清掉脚本导出目录偏好（回到默认目录）。</summary>
+    bool ClearScriptExportDir = false);
+
+/// <summary>改迭代的脚本导出目录（专用端点，要人工凭证）。</summary>
+public sealed record SetScriptExportDirRequest(string? ScriptExportDir = null, bool ClearScriptExportDir = false);
 
 public sealed record AssignMilestoneRequest(Guid? MilestoneId);
 
 public sealed record ExportWorkspaceRequest(string TargetDirectory);
+
+/// <summary>导出产物到目录。Directory 不给自己就用任务所在迭代的生效导出目录。</summary>
+public sealed record ExportArtifactRequest(string? Directory = null);
+
+/// <summary>产物导出成功后的落点（绝对路径）。</summary>
+public sealed record ArtifactExportResult(string Directory, string Path, string FileName);
 
 public sealed record ImportWorkspaceRequest(string SourceDirectory, string TargetHomeDirectory);
 

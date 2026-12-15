@@ -165,7 +165,8 @@
                 <a class="wb-btn wb-btn-ghost wb-btn-sm" href="/login" data-enhance-nav="false">登录</a>
             }
             <button class="wb-btn wb-btn-ghost wb-btn-sm" @onclick="ToggleThemeAsync"
-                    title="@(Theme == "light" ? "切换到深色" : "切换到浅色")">
+                    title="@(Theme == "light" ? "切换到深色" : "切换到浅色")"
+                    aria-label="@(Theme == "light" ? "切换到深色" : "切换到浅色")">
                 @(Theme == "light" ? "☾" : "☀")
             </button>
         </header>

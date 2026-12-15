@@ -1129,6 +1129,45 @@
         接替代关系去库里查刚加的条目，查空。从内存里那一份拿；成环要连着打算接的一起看；
       - **「中途出事不留半截」要从里面制造**：事务里的保存只有真的跑到一半才测得出回滚。测试里用 `ContextHook`
         （`DispatchProxy` 包一层 `IAppDbContext`，只拦保存）在第一次保存时抛异常或取消 —— 合并与来源同步各有一条。
+86. **文档格式=语义（2026-12-15 起）**：删除线 = 已废弃、高亮 = 强调，纯文本通道保留
+    `~~x~~` / `==x==`（叠加是 `~~==x==~~`），`doc_get_text` 是 agent 的主读入口，不能把语义洗掉：
+    - **格式矩阵**：Markdown `~~x~~` / `==x==`；DOCX `w:strike`（run 级 / 样式链，含 `w:del`）、
+      `w:highlight` / `w:shd`（白底 `auto` / `FFFFFF` / `FFFFFFFF` / `FFFFFF00` 不算高亮）、修订；
+      XLSX 删除线**两条链都要查**（共享字符串与内联字符串的富文本 run 级 `<rPr><strike/>`，以及
+      cellXfs → fontId → fonts 的 `<strike/>`）；高亮取 cellXfs → fillId 的填充色，**但白 / 灰 / 很浅的底色不算**
+      （RGB 按 HSV 饱和度 ≥ 0.15 过滤：黄色 FFFF00 算、浅绿 C6EFCE 算，浅蓝表头 DDEBF7 与灰 E7E6E6 不算；
+      索引色 / 主题色没有 RGB 可算，仍按显式底色算高亮）；
+      HTML `<del>/<s>/<strike>` 与 `line-through` 样式、`<mark>` 与背景色、`b/strong` 与 `i/em`；
+      DIFF 保留原生 `-`/`+`（记修订，不改写成 `~~`/`==`）；PDF / TXT / CSV / JSON 无格式语义。
+      能力矩阵走 `IDocumentParserRegistry.Capabilities()`（`doc_list_formats` 读同一份），别各处手抄；
+    - **入库即格式化**：`DocumentService.UploadToAsync` 保存后立刻 `TryParseOnIngestAsync`，
+      上传返回时解析缓存与带标记的 `PlainText` 已经写好；解析失败不拦上传（原件已留档，后台回填会再试）。
+      改解析语义时**同时递增 `ParserVersion`**（现在 Markdown/Docx 4、Xlsx 2、Html 3），旧缓存自动失效；
+    - **渲染侧**：`DocumentBlockView` 的 `RenderInlines` 用 `<s>` 包删除线、`<mark>` 包高亮（样式在 `.wb-doc`）。
+87. **迭代级脚本导出目录**（2026-12-15 起）：
+    - **默认与生效目录只有一份算法**（`ScriptExportDirectory`）：默认 = `桌面\<迭代版本号>脚本`
+      （`ArtifactFileNames.Sanitize(迭代名) + "脚本"`），迭代上可配 `Milestone.ScriptExportDir`（绝对路径，
+      不能是根目录或观复数据目录），留空用默认。DTO 带 `ScriptExportDir` / `DefaultScriptExportDir` /
+      `EffectiveScriptExportDir` 三个字段，界面、REST、下载端点都读这一份。「不能写进数据目录」在**保存时**
+      就拦（`MilestoneService` 通过 `ScriptExportDirectory.IProtectedPathBoundary` 拿数据目录，
+      宿主在 Infrastructure 注册；`ArtifactExports.ValidateDirectory` 也走同一份 `ValidateConfigured`）；
+    - **下载端点顺带落盘**：`GET /api/tasks/{taskId}/artifacts/{artifactId}/download` 对脚本类产物
+      （`ArtifactExports.IsScript`：类型 `SqlScript`/`Script` 或扩展名是脚本集合）且任务归了迭代时，
+      按该迭代生效目录落盘一份（临时文件 + 原子替换），实际路径放响应头 `X-Guanfu-Export-Path`
+      （`Uri.EscapeDataString`），响应体仍是文件原样。校验失败 400、写入失败 500 JSON；
+      迭代已删则跳过落盘照常下载；
+    - **`POST /api/tasks/{taskId}/artifacts/{artifactId}/export`**（界面导出 / 换目录用）：body 可给
+      `{ "directory": "..." }`，不给用任务所在迭代的生效目录（任务没归迭代 → 400）。
+      往哪儿写文件是人的决定 → 归入敏感端点（`HumanTokenPolicy` 与 `EndpointClassificationTests` 都登记）；
+      agent 导出走上面的下载端点，别给 MCP 加写任意目录的导出工具；
+    - **改导出目录也是敏感端点**：`PUT /api/milestones/{id}/script-export-dir`（`SetScriptExportDirRequest`，
+      要人工凭证）。开放的 `PUT /api/milestones/{id}` 若带 `scriptExportDir` / `clearScriptExportDir`
+      一律 400 并指明专用端点 —— 否则 agent 改完目录再下一次脚本下载（下载端点不带凭证）就能写到任意位置。
+      这条和「换默认数据库连接」同一条道理：改「往哪儿写」是人的决定；
+    - **界面**：`TaskArtifactList` 详情里脚本产物显示导出面板 —— 导出到迭代目录 / 换目录导出；
+      换目录导出成功后询问「要把它设为这个迭代的默认导出目录吗？」（`设为该迭代默认` / `只这一次`），
+      设默认调 `PUT /api/milestones/{id}/script-export-dir`（要人工凭证）。前端 `window.guanfuRequestJson(method, url, body)`
+      统一带 `X-Guanfu-Human-Token`（`guanfuPostJson` 是它的 POST 包装）。
 
 ## 常用命令
 
@@ -1192,8 +1231,14 @@ SDK 由根目录的 `global.json` 钉在 8.0 这一代 —— 本机装了更新
 
 ## 文档语义别弄丢
 
-文档解析的重点是保留语义：
+文档解析的重点是**格式=语义**（规矩 86）：删除线 =「已废弃」，高亮 =「强调」，纯文本保留 `~~x~~` / `==x==`：
 
-- **删除线**（Markdown `~~x~~`、DOCX `w:strike`）→ 语义是「已废弃」，agent 不能当需求读
-- **修订**（DOCX `w:ins`/`w:del`/移动标记、diff 的 +/- 行）→ 带作者与时间
-- PDF 没有语义级的删除线/修订，别假装能解析出来
+- Markdown（`~~x~~` / `==x==`）、DOCX（`w:strike`、`w:highlight` / `w:shd`、样式链、修订）、
+  XLSX（富文本 run 级 + cellXfs 样式级两条删除线链，填充色高亮）、HTML（`del/s/strike`、`mark`、行内样式）
+- **修订**（DOCX `w:ins`/`w:del`/移动标记、diff 的 +/- 行）→ 带作者与时间；diff 的 -/+ 不改写成 `~~`/`==`
+- PDF / TXT / CSV / JSON 没有格式语义，别假装能解析出来
+- 表格的表头与单元格进搜索索引；入库即解析，下游（`doc_get_text` / 搜索 / 上下文包）立刻读到带标记文本
+- **渲染文档正文块（`<DocumentBlockView>`）的页面必须包一层 `.wb-doc`**：`<mark>` / `<s>` 的样式挂在
+  `.wb-doc` 下面，少包一层，高亮就是浏览器默认的亮黄底黑字、删除线也不变灰（独立文档页犯过一次）。
+  整页展示文档时再加 `wb-doc-page`（去掉 `.wb-doc` 自带的阅读框与 60vh 内滚动 —— 那是给任务页里
+  展开的文档面板用的）。`RazorMarkupConventionTests` 钉着这条，摘掉容器会红。

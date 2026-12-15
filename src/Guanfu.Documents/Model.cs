@@ -25,14 +25,19 @@ public sealed record ParsedDocDto(
     public string? Error { get; init; }
 }
 
-/// <summary>行内片段。Strike=true 表示原文是删除线（内容已废弃）。</summary>
+/// <summary>
+/// 行内片段。Strike=true 表示原文是删除线（内容已废弃）；
+/// Highlight=true 表示原文是高亮 / 标记（内容是强调）。
+/// 这两个格式在纯文本通道里都保留成 Markdown 标记（~~x~~ / ==x==），下游读纯文本也不丢语义。
+/// </summary>
 public sealed record ParsedInlineDto(
     string Text,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Bold = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Italic = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Strike = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Code = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Link = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Link = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Highlight = false);
 
 public sealed record ParsedBlockDto(
     string Kind,

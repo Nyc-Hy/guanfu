@@ -450,6 +450,21 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--wb-accent); }
 }
 .wb-back:hover { color: var(--wb-accent); text-decoration: none; }
 
+/* 任务详情顶部的面包屑：项目 / 迭代 / 任务 —— 层级显式可见，不靠浏览器历史 */
+.wb-crumbs {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 4px;
+    color: var(--wb-muted);
+    font-size: var(--wb-fs-sm);
+}
+.wb-crumbs a { color: var(--wb-muted); text-decoration: none; }
+.wb-crumbs a:hover { color: var(--wb-accent); text-decoration: underline; }
+.wb-crumb-sep { color: var(--wb-border-strong, var(--wb-muted)); }
+.wb-crumb-current { color: var(--wb-text); }
+
 /* ---------- 5. 面板 / 区块 ---------- */
 
 .wb-panel {
@@ -1040,6 +1055,9 @@ a.wb-chip:hover { text-decoration: none; border-color: var(--wb-accent-line); ba
 
 /* 多了一列之后表头容易被挤成两行（「最后动 / 静」）：给它一个下限、不许折 */
 .wb-col-activity { min-width: 88px; white-space: nowrap; }
+
+/* 只在窄屏显示的东西（默认不占位）：窄屏收起某一列时，把它的内容挪到这儿 */
+.wb-only-narrow { display: none; }
 
 /* 任务状态的展示色。映射在 UiText.StatusClass —— 各页面别各写一套。
    放在 .wb-chip 之后：同特异度下后者才生效，放前面会被 .wb-chip 的颜色盖掉。 */
@@ -1654,6 +1672,19 @@ a.wb-chip:hover { text-decoration: none; border-color: var(--wb-accent-line); ba
     overflow: auto;
 }
 
+/* 独立文档页：正文就是页面主体。.wb-doc 那层阅读框（边框 + 底色 + 60vh 内滚动）
+   是给任务页里展开的文档面板用的，摆在整页上就成了框里套框、长文档里外两层滚动条。
+   格式样式（.wb-doc mark / .wb-doc s）照旧生效。 */
+.wb-doc.wb-doc-page {
+    margin-top: 0;
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    background: none;
+    max-height: none;
+    overflow: visible;
+}
+
 .wb-doc-outline {
     font-size: var(--wb-fs-sm);
     color: var(--wb-muted);
@@ -1664,6 +1695,19 @@ a.wb-chip:hover { text-decoration: none; border-color: var(--wb-accent-line); ba
 
 .wb-doc h1, .wb-doc h2, .wb-doc h3, .wb-doc h4 { margin: var(--wb-gap-3) 0 var(--wb-gap-1); font-size: var(--wb-fs-md); }
 .wb-doc p { margin: var(--wb-gap-2) 0; }
+.wb-doc mark { background: rgba(255, 214, 10, 0.35); color: inherit; padding: 0 1px; border-radius: 2px; }
+.wb-doc s { color: var(--wb-muted); }
+
+/* 产物详情里的脚本导出面板：一块安静的框，和「下载」按钮分开，不抢主操作的位置 */
+.wb-export-box {
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-r);
+  padding: var(--wb-gap-3);
+  margin: var(--wb-gap-3) 0;
+  background: var(--wb-bg);
+}
+.wb-export-box > :first-child { margin-top: 0; }
+.wb-export-box > :last-child { margin-bottom: 0; }
 .wb-doc ul, .wb-doc ol { margin: var(--wb-gap-2) 0; padding-left: 20px; }
 .wb-doc pre { background: var(--wb-bg); padding: var(--wb-gap-3); border-radius: var(--wb-r-sm); overflow: auto; }
 .wb-doc code { background: var(--wb-bg); padding: 1px 4px; border-radius: var(--wb-r-xs); }
@@ -1790,4 +1834,28 @@ a.wb-chip:hover { text-decoration: none; border-color: var(--wb-accent-line); ba
        状态/负责人/最后动静就被挤到滚动区外了。 */
     .wb-task-table th:first-child, .wb-task-table td:first-child { width: 45%; }
     .wb-col-title { width: 45%; }
+
+    /* 项目页的任务表：窄屏不横向滚 —— 「状态」那一格是这一页的主操作
+       （点它流转），滚到屏外等于把功能藏起来。
+       做法：表不再撑最小宽度，编号列收到内容宽，「最后动静」列收起来、
+       改在标题下面的元信息行里显示。 */
+    .wb-table-tasks > .wb-table { min-width: 0; }
+    .wb-table-tasks .wb-col-key { width: 1%; }
+    .wb-table-tasks .wb-col-activity { display: none; }
+    .wb-table-tasks .wb-col-title { width: auto; }
+    .wb-table-tasks .wb-col-assign { min-width: 130px; }
+    .wb-only-narrow { display: inline; }
+
+    /* 页签：窄屏不折行，横向滑。折行会留下孤零零的一个页签挂在第二行。
+       padding-bottom 是给页签那 -1px 的下边留位置 —— overflow 会把它裁掉，
+       裁掉之后当前页签就接不上下面那条线了。 */
+    .wb-tabs {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        scrollbar-width: none;
+        padding-bottom: 1px;
+    }
+    .wb-tabs::-webkit-scrollbar { display: none; }
+    /* 页签收紧一圈：任务详情那六个页签在 390 宽下正好一行放得下，不用滑。 */
+    .wb-tab { flex: 0 0 auto; white-space: nowrap; padding: 7px var(--wb-gap-2); }
 }

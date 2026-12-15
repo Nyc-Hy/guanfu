@@ -95,7 +95,13 @@ else if (Block.Kind == BlockKind.Quote)
         foreach (var inline in inlines)
         {
             var encoded = HtmlEncoder.Default.Encode(inline.Text);
-            var markup = inline.Strike ? $"<s>{encoded}</s>" : encoded;
+            // 格式=语义：高亮=强调（<mark>），删除线=废弃（<s>）；两个都带时删除线在外层
+            var markup = inline.Highlight ? $"<mark>{encoded}</mark>" : encoded;
+            if (inline.Strike)
+            {
+                markup = $"<s>{markup}</s>";
+            }
+
             builder.AddMarkupContent(0, markup);
         }
     };

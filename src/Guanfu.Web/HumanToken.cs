@@ -234,6 +234,16 @@ public static class HumanTokenPolicy
             return !IsRead(method);
         }
 
+        // /api/milestones/{id}/script-export-dir —— 改迭代的脚本导出目录。
+        // 往哪儿写文件是人的决定：开放给 agent 的话，它改完目录再下一次脚本下载
+        // 就能把文件写到任意位置（下载端点本来就不带凭证）。
+        if (segments.Length == 4
+            && segments[1].Equals("milestones", StringComparison.OrdinalIgnoreCase)
+            && segments[3].Equals("script-export-dir", StringComparison.OrdinalIgnoreCase))
+        {
+            return IsPut(method);
+        }
+
         // /api/milestones/{id}/accept | /unaccept —— 验收是人的签字：
         // 「这个版本做完了」得由人确认，agent 不该自己宣布。
         if (segments.Length == 4
@@ -325,6 +335,17 @@ public static class HumanTokenPolicy
             && segments[1].Equals("projects", StringComparison.OrdinalIgnoreCase)
             && segments[3].Equals("db-connections", StringComparison.OrdinalIgnoreCase)
             && segments[5].Equals("default", StringComparison.OrdinalIgnoreCase))
+        {
+            return IsPost(method);
+        }
+
+        // POST /api/tasks/{id}/artifacts/{artifactId}/export —— 把产物写到指定目录。
+        // 往哪儿写文件（尤其是换一个目录）是人的决定：要人工在场；
+        // agent 导出走下载端点，那边只认迭代上配好的导出目录。
+        if (segments.Length == 6
+            && segments[1].Equals("tasks", StringComparison.OrdinalIgnoreCase)
+            && segments[3].Equals("artifacts", StringComparison.OrdinalIgnoreCase)
+            && segments[5].Equals("export", StringComparison.OrdinalIgnoreCase))
         {
             return IsPost(method);
         }

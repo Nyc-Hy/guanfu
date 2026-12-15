@@ -115,6 +115,16 @@ public sealed class DocumentSearchTests : IDisposable
             await UploadAsync(documents, task.Id, $"材料{index}.md", "# 日常材料");
         }
 
+        // 入库即解析：新文档已经带着搜索正文了。要测「旧文档回填」，把这几篇改回
+        // 升级前的状态（索引版本是旧版、没有正文），再换一个服务实例来查。
+        foreach (var document in host.Db.Documents)
+        {
+            document.SearchText = null;
+            document.SearchIndexVersion = 1;
+        }
+        await host.Db.SaveChangesAsync();
+        documents = NewService(host);
+
         var before = await documents.SearchGlobalAsync("续期字段", 1);
         Assert.Empty(before.Hits);
         Assert.Equal(22, before.Pending);
@@ -330,8 +340,9 @@ public sealed class DocumentSearchTests : IDisposable
         host.Clock.Advance(TimeSpan.FromSeconds(1));
         await UploadAsync(documents, task.Id, "好的.md", "# 好\n\n续期要做。\n");
 
+        // 好的那篇入库时已经解析并索引了，待回填的只有排头这篇解析就炸的；
         // 整批照常走完（以前会在这里抛出去，后台作业下一轮又从这一篇排头重来）
-        Assert.Equal(2, await documents.IndexPendingAsync(10));
+        Assert.Equal(1, await documents.IndexPendingAsync(10));
 
         var broken = await host.Db.Documents.AsNoTracking().SingleAsync(d => d.FileName == "炸了.json");
         Assert.Null(broken.SearchText);

@@ -338,7 +338,29 @@ public sealed class DocumentService(
         db.Documents.Add(document);
         await db.SaveChangesAsync(cancellationToken);
 
+        // 入库即格式化：立刻解析并把带语义标记的结果（~~废弃~~ / ==强调==）缓存下来。
+        // doc_upload / 界面上传之后，doc_get_text、搜索、上下文包这些下游入口立刻读到带标记的文本，
+        // 不用等后台回填，也不靠「文档里刚好没有删除线」这种运气。
+        // 解析失败不拦上传：原件已经留档，错误留给解析接口/后台回填去报。
+        await TryParseOnIngestAsync(document.Id, cancellationToken);
+
         return TaskService.ToDocumentDto(document);
+    }
+
+    private async Task TryParseOnIngestAsync(Guid documentId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await ParseAsync(documentId, force: false, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            // 解析器抛出来的意外异常：上传照常成功（文档还在，搜索索引待后台回填重试）
+        }
     }
 
     /// <summary>

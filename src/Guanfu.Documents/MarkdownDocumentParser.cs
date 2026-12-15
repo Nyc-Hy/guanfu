@@ -31,10 +31,11 @@ public sealed class MarkdownDocumentParser : IDocumentParser
     public DocFormat Format => DocFormat.Markdown;
 
     /// <summary>
+    /// v4：格式=语义 —— 高亮（==x==）识别为 Highlight，纯文本通道保留 ~~x~~ / ==x== 标记。
     /// v3：容器 inline 递归全部子节点（混排强调不再丢兄弟）；表格内容进 PlainText
     /// 且保留单元格内删除线；未知 inline 不再把类型名混进正文；脚注正文不再整组丢弃。
     /// </summary>
-    public int ParserVersion => 3;
+    public int ParserVersion => 4;
 
     public bool CanParse(string fileName)
     {
@@ -453,8 +454,10 @@ public sealed class MarkdownDocumentParser : IDocumentParser
 
             case EmphasisInline emphasis:
             {
-                // Markdig 的 EmphasisExtra 扩展把删除线也表达成 EmphasisInline（DelimiterChar == '~'）
+                // Markdig 的 EmphasisExtra 扩展把删除线 / 高亮都表达成 EmphasisInline：
+                // '~'（两个以上）= 删除线（废弃），'='（两个以上）= 高亮（强调）
                 var strike = emphasis.DelimiterChar == '~' && emphasis.DelimiterCount >= 2;
+                var highlight = emphasis.DelimiterChar == '=' && emphasis.DelimiterCount >= 2;
                 var bold = false;
                 var italic = false;
 
@@ -489,6 +492,7 @@ public sealed class MarkdownDocumentParser : IDocumentParser
                     yield return item with
                     {
                         Strike = item.Strike || strike,
+                        Highlight = item.Highlight || highlight,
                         Bold = item.Bold || bold,
                         Italic = item.Italic || italic
                     };
@@ -555,11 +559,11 @@ public sealed class MarkdownDocumentParser : IDocumentParser
         inlines is null ? string.Empty : string.Concat(inlines.Select(i => i.Text));
 
     /// <summary>
-    /// 带语义的纯文本：删除线片段保留 Markdown 删除线标记。
+    /// 带语义的纯文本：删除线片段保留 <c>~~x~~</c>（废弃），高亮片段保留 <c>==x==</c>（强调）。
     ///
     /// 纯文本通道（GetTextAsync）是 agent 读文档的主要入口，
-    /// 把废弃内容和正常内容直接拼在一起的话，agent 分不出哪段已经作废。
-    /// 保留 "~~" 标记后纯文本本身仍是合法 Markdown，语义不丢。
+    /// 把废弃/强调内容和正常内容直接拼在一起的话，agent 分不出哪段是什么状态。
+    /// 保留下来的标记本身是合法 Markdown，语义不丢；两个都带时删除线包在高亮外面。
     ///
     /// 相邻同状态片段合并成一段标记：嵌套强调会拆出多个 inline，
     /// 逐个包 "~~" 会得到 "~~x ~~~~y~~~~ z~~" 这种没法读的东西。
@@ -576,7 +580,7 @@ public sealed class MarkdownDocumentParser : IDocumentParser
 
         while (index < inlines.Count)
         {
-            // 空片段不占位，否则会出现 "~~~~" 这种空删除线
+            // 空片段不占位，否则会出现 "~~~~" / "====" 这种空标记
             if (inlines[index].Text.Length == 0)
             {
                 index++;
@@ -584,10 +588,24 @@ public sealed class MarkdownDocumentParser : IDocumentParser
             }
 
             var strike = inlines[index].Strike;
+            var highlight = inlines[index].Highlight;
             var start = index;
-            while (index < inlines.Count && inlines[index].Strike == strike)
+            while (index < inlines.Count
+                   && inlines[index].Strike == strike
+                   && inlines[index].Highlight == highlight)
             {
                 index++;
+            }
+
+            var text = new System.Text.StringBuilder();
+            for (var i = start; i < index; i++)
+            {
+                text.Append(inlines[i].Text);
+            }
+
+            if (text.Length == 0)
+            {
+                continue;
             }
 
             if (strike)
@@ -595,9 +613,16 @@ public sealed class MarkdownDocumentParser : IDocumentParser
                 builder.Append("~~");
             }
 
-            for (var i = start; i < index; i++)
+            if (highlight)
             {
-                builder.Append(inlines[i].Text);
+                builder.Append("==");
+            }
+
+            builder.Append(text);
+
+            if (highlight)
+            {
+                builder.Append("==");
             }
 
             if (strike)

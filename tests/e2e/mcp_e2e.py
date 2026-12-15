@@ -1993,6 +1993,104 @@ def main() -> int:
     expect(not bad_list.get("ok") and "恰好" in str(bad_list.get("error")),
            "doc_list 归属给了两个应报错并说明怎么给")
 
+    # ── 文档格式语义 + 迭代级脚本导出目录 ────────────────────────────────
+    section("文档格式语义与迭代级脚本导出目录")
+
+    marked = mcp.call("doc_upload", {
+        "taskId": task_id,
+        "fileName": "格式语义.md",
+        "content": "# 需求\n\n正常 ~~已废弃~~ 和 ==要强调==。",
+    })
+    marked_doc = (marked.get("documents") or [{}])[0]
+    marked_text = mcp.call("doc_get_text", {"documentId": marked_doc.get("id")}).get("text", "")
+    expect(marked.get("ok") is True and "~~已废弃~~" in marked_text and "==要强调==" in marked_text,
+           "doc_upload 入库即格式化：doc_get_text 立刻读到 ~~删除线~~ / ==高亮== 标记")
+
+    with urllib.request.urlopen(f"{rest}/documents/{marked_doc.get('id')}", timeout=10) as response:
+        doc_html = html.unescape(response.read().decode())
+    expect('class="wb-doc wb-doc-page"' in doc_html and "<mark>" in doc_html and "<s>" in doc_html,
+           "独立文档页的正文包在 .wb-doc 里，高亮与删除线按主题样式渲染（不是浏览器默认的亮黄底）")
+
+    export_dir = tempfile.mkdtemp(prefix="wb-e2e-export-")
+    custom_dir = tempfile.mkdtemp(prefix="wb-e2e-export-custom-")
+    try:
+        unauthenticated_status, _ = rest_call(
+            rest, "PUT", f"/api/milestones/{milestone_id}/script-export-dir",
+            {"scriptExportDir": export_dir}, with_token=False)
+        expect(unauthenticated_status == 401,
+               "改迭代脚本导出目录不带人工凭证要 401（目录是专用敏感端点）")
+
+        updated_milestone = rest_json(rest, "PUT", f"/api/milestones/{milestone_id}/script-export-dir", {
+            "scriptExportDir": export_dir,
+        })
+        same_dir = (os.path.normcase(os.path.normpath(updated_milestone.get("scriptExportDir") or ""))
+                    == os.path.normcase(os.path.normpath(export_dir)))
+        expect(same_dir and updated_milestone.get("effectiveScriptExportDir") == updated_milestone.get("scriptExportDir")
+               and (updated_milestone.get("defaultScriptExportDir") or "").endswith("12月版本脚本"),
+               f"迭代可配脚本导出目录，默认仍是 桌面/<版本名>脚本（{updated_milestone.get('defaultScriptExportDir')}）")
+
+        guard_status, guard_body = rest_call(
+            rest, "PUT", f"/api/milestones/{milestone_id}", {"scriptExportDir": custom_dir})
+        expect(guard_status == 400 and "script-export-dir" in (guard_body.get("error") or ""),
+               "开放的迭代更新接口拒绝直接改脚本导出目录，并指明专用端点")
+
+        export_task = mcp.call("guanfu_create_task", {
+            "projectId": project_id, "title": "脚本导出验收", "milestoneId": milestone_id,
+        })
+        export_task_id = export_task["id"]
+        export_artifact = mcp.call("guanfu_add_artifact", {
+            "taskId": export_task_id, "title": "发布.sql", "type": "SqlScript", "content": "SELECT 42;",
+        })
+
+        with urllib.request.urlopen(f"{rest}/tasks/{export_task_id}", timeout=10) as response:
+            task_html = html.unescape(response.read().decode())
+        expect(f"?milestone={milestone_id}" in task_html and "wb-crumbs" in task_html,
+               "任务详情页有显式面包屑，返回链接指回来源迭代")
+        with urllib.request.urlopen(
+                f"{rest}/tasks/{export_task_id}?tab=deliver&artifact={export_artifact['id']}", timeout=10) as response:
+            deliver_html = html.unescape(response.read().decode())
+        expect("脚本导出目录" in deliver_html and "导出到该目录" in deliver_html,
+               "脚本产物详情里有导出面板：显示迭代导出目录与导出按钮")
+
+        with urllib.request.urlopen(
+                f"{rest}/api/tasks/{export_task_id}/artifacts/{export_artifact['id']}/download", timeout=10) as response:
+            dl_status = response.status
+            dl_body = response.read()
+            export_header = response.headers.get("X-Guanfu-Export-Path") or ""
+        exported_path = urllib.parse.unquote(export_header)
+        expect(dl_status == 200 and dl_body == b"SELECT 42;",
+               "下载端点照常返回脚本原样字节")
+        expect(exported_path and os.path.isfile(exported_path) and "发布.sql" in os.listdir(export_dir),
+               "脚本类产物走下载端点时按迭代导出目录落盘一份，路径在 X-Guanfu-Export-Path 里")
+
+        status, _ = rest_call(rest, "POST", f"/api/tasks/{export_task_id}/artifacts/{export_artifact['id']}/export",
+                              {"directory": custom_dir}, with_token=False)
+        expect(status == 401, "导出端点不带人工凭证要 401")
+        exported = rest_json(rest, "POST", f"/api/tasks/{export_task_id}/artifacts/{export_artifact['id']}/export",
+                             {"directory": custom_dir})
+        expect(exported.get("fileName") == "发布.sql"
+               and os.path.isfile(exported.get("path", ""))
+               and "发布.sql" in os.listdir(custom_dir),
+               "导出端点可换一个目录导出（人工凭证放行）")
+
+        loose_task = mcp.call("guanfu_create_task", {"projectId": project_id, "title": "没归迭代的脚本"})
+        loose_artifact = mcp.call("guanfu_add_artifact", {
+            "taskId": loose_task["id"], "title": "散装.sql", "type": "SqlScript", "content": "SELECT 0;",
+        })
+        loose_status, loose_body = rest_call(
+            rest, "POST", f"/api/tasks/{loose_task['id']}/artifacts/{loose_artifact['id']}/export", {})
+        expect(loose_status == 400 and "迭代" in (loose_body.get("error") or ""),
+               "没指定目录且任务没归迭代：导出被拒并说明原因")
+
+        cleared_milestone = rest_json(rest, "PUT", f"/api/milestones/{milestone_id}/script-export-dir",
+                                      {"clearScriptExportDir": True})
+        expect(not cleared_milestone.get("scriptExportDir")
+               and (cleared_milestone.get("effectiveScriptExportDir") or "").endswith("12月版本脚本"),
+               "清空偏好后生效目录回到默认（桌面/<迭代名>脚本）")
+    finally:
+        shutil.rmtree(export_dir, ignore_errors=True)
+        shutil.rmtree(custom_dir, ignore_errors=True)
+
     # ── 产物与文档的废弃：收起来不是删除 ─────────────────────────────────
     # 传错了的产物、过期的需求文档以前没有下架的通道 —— 不处理的话后面的 agent
     # 会把它们当成「这个活已有的产出 / 现在要做的需求」。删除又太重，所以是收起来。

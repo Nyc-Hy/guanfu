@@ -325,6 +325,16 @@ else
                 这个迭代<strong>额外</strong>要满足的条件，只对它里面的任务生效；
                 评审时和项目级的（在项目的「规约」页签里）一起判。
             </p>
+            <div class="wb-field-row">
+                <label class="wb-label">脚本导出目录</label>
+                <input class="wb-input" placeholder="@(ScopedMilestone?.DefaultScriptExportDir ?? string.Empty)"
+                       @bind="EditScriptExportDir" @bind:event="oninput" />
+            </div>
+            <p class="wb-hint">
+                发版时把 SQL / 脚本类产物导出到这个目录。留空用默认：
+                <code>@(ScopedMilestone?.DefaultScriptExportDir)</code>。
+                下载端点导出脚本时也按这里落盘。
+            </p>
             @if (ProjectDoD.Count > 0)
             {
                 <p class="wb-hint">项目级的完成定义已经自动继承，不用重抄：</p>
@@ -490,7 +500,7 @@ else
         }
         else
         {
-            <div class="wb-table-scroll">
+            <div class="wb-table-scroll wb-table-tasks">
                 @* 编号和任务名是两列（不是挤在一格）：编号是 agent 和 PR 里引用的东西，要能一眼扫出来 *@
                 <table class="wb-table">
                     <thead>
@@ -559,6 +569,8 @@ else
                                     {
                                         <span>截止 @task.DueAt.Value.ToLocalTime().ToString("MM-dd")</span>
                                     }
+                                    @* 窄屏把「最后动静」那一列收起来了（状态列得留在屏内），改在这里显示 *@
+                                    <span class="wb-only-narrow">最后动静 @(task.LastActivityAt is null ? "—" : Relative(task.LastActivityAt.Value))</span>
                                 </div>
                             </td>
                             @if (ShowWhyColumn)
@@ -617,7 +629,7 @@ else
                                     }
                                 </td>
                             }
-                            <td class="wb-muted" title="@(task.LastActivityAt is null ? "" : Absolute(task.LastActivityAt.Value))">
+                            <td class="wb-muted wb-col-activity" title="@(task.LastActivityAt is null ? "" : Absolute(task.LastActivityAt.Value))">
                                 @(task.LastActivityAt is null ? "—" : Relative(task.LastActivityAt.Value))
                             </td>
                         </tr>
@@ -849,6 +861,9 @@ else
     /// <summary>截止日的输入值，按天填（yyyy-MM-dd）。</summary>
     private string EditDue { get; set; } = string.Empty;
     private string EditMilestoneDoD { get; set; } = string.Empty;
+
+    /// <summary>迭代级脚本导出目录的草稿：空 = 用默认（桌面\&lt;迭代版本号&gt;脚本）。</summary>
+    private string EditScriptExportDir { get; set; } = string.Empty;
 
     /// <summary>读进表单时的完成定义 —— 保存时靠它判断「有没有改」（没改就不动规约，也就不用凭证）。</summary>
     private List<string> _loadedMilestoneDoD = [];
@@ -1760,6 +1775,7 @@ else
         EditName = milestone.Name;
         EditDue = milestone.DueAt?.ToLocalTime().ToString("yyyy-MM-dd") ?? string.Empty;
         EditMilestoneDoD = string.Empty;
+        EditScriptExportDir = milestone.ScriptExportDir ?? string.Empty;
         _loadedMilestoneDoD = [];
 
         try
@@ -1826,6 +1842,15 @@ else
             return;
         }
 
+        var scriptExportDir = EditScriptExportDir.Trim();
+        var scriptExportDirChanged = !string.Equals(
+            scriptExportDir, milestone.ScriptExportDir ?? string.Empty,
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        if (scriptExportDirChanged && !RequireHuman("改脚本导出目录"))
+        {
+            return;
+        }
+
         // 表单里显示的就是现在的值：清空截止日 = 真的去掉它，不用再单给一个「清除」按钮
         DateTimeOffset? dueAt = null;
         var clearDue = false;
@@ -1853,7 +1878,9 @@ else
                 milestone.Id,
                 string.IsNullOrWhiteSpace(EditName) ? null : EditName.Trim(),
                 dueAt: dueAt,
-                clearDue: clearDue);
+                clearDue: clearDue,
+                scriptExportDir: scriptExportDirChanged && scriptExportDir.Length > 0 ? scriptExportDir : null,
+                clearScriptExportDir: scriptExportDirChanged && scriptExportDir.Length == 0);
 
             if (dodChanged)
             {

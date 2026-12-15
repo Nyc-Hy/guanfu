@@ -23,10 +23,12 @@ public sealed class DocxDocumentParser : IDocumentParser
     public DocFormat Format => DocFormat.Docx;
 
     /// <summary>
+    /// v4：格式=语义 —— 高亮（w:highlight / w:shd，run 级与样式链）识别为 Highlight，
+    /// 纯文本通道保留 ~~x~~ / ==x==。
     /// v3：表格结构化（行/单元格 + run 级语义）；修订容器递归到 run；超链接解析真实 URL；
     /// 内容控件解包；样式级删除线；编号列表区分有序/无序；页眉页脚脚注批注提取。
     /// </summary>
-    public int ParserVersion => 3;
+    public int ParserVersion => 4;
 
     public bool CanParse(string fileName) =>
         Path.GetExtension(fileName).Equals(".docx", StringComparison.OrdinalIgnoreCase);
@@ -314,7 +316,7 @@ public sealed class DocxDocumentParser : IDocumentParser
                 if (text.Length > 0)
                 {
                     inlines.Add(new ParsedInlineDto(
-                        text, format.Bold, format.Italic, format.Strike, format.Code, hyperlink));
+                        text, format.Bold, format.Italic, format.Strike, format.Code, hyperlink, format.Highlight));
                 }
 
                 break;
@@ -374,6 +376,7 @@ public sealed class DocxDocumentParser : IDocumentParser
             {
                 var text = new StringBuilder();
                 var strike = false;
+                var highlight = false;
 
                 foreach (var child in element.ChildElements)
                 {
@@ -397,13 +400,15 @@ public sealed class DocxDocumentParser : IDocumentParser
                             strike = child.ChildElements.Any(p =>
                                 p.LocalName is "strike" or "dstrike" &&
                                 p.GetAttribute("val", WordprocessingNamespace).Value is not ("0" or "false"));
+                            highlight = HasHighlightAttributes(child);
                             break;
                     }
                 }
 
                 if (text.Length > 0)
                 {
-                    inlines.Add(new ParsedInlineDto(text.ToString(), Strike: strike, Link: hyperlink));
+                    inlines.Add(new ParsedInlineDto(
+                        text.ToString(), Strike: strike, Link: hyperlink, Highlight: highlight));
                 }
 
                 return;
@@ -417,6 +422,43 @@ public sealed class DocxDocumentParser : IDocumentParser
 
                 return;
         }
+    }
+
+    /// <summary>未知 run 的 rPr 里按本地名找高亮：w:highlight（非 none）或 w:shd 的非白底色。</summary>
+    private static bool HasHighlightAttributes(OpenXmlElement runProperties)
+    {
+        foreach (var property in runProperties.ChildElements)
+        {
+            switch (property.LocalName)
+            {
+                case "highlight":
+                {
+                    var val = property.GetAttribute("val", WordprocessingNamespace).Value ?? string.Empty;
+                    if (val.Length == 0 || !val.Equals("none", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+
+                    break;
+                }
+
+                case "shd":
+                {
+                    var fill = property.GetAttribute("fill", WordprocessingNamespace).Value ?? string.Empty;
+                    if (fill.Length > 0
+                        && !fill.Equals("auto", StringComparison.OrdinalIgnoreCase)
+                        && !fill.Equals("FFFFFF", StringComparison.OrdinalIgnoreCase)
+                        && !fill.Equals("FFFFFFFF", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+
+                    break;
+                }
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -859,34 +901,35 @@ public sealed class DocxDocumentParser : IDocumentParser
         /// run 的有效格式。Word 的叠加顺序：docDefaults → 段落样式链 → 字符样式链 → 直接格式，
         /// 后者覆盖前者。样式级 strike 就是这么来的（模板里把「废弃」定义成带删除线的字符样式）。
         /// </summary>
-        public (bool Strike, bool Bold, bool Italic, bool Code) ResolveFormat(
+        public (bool Strike, bool Bold, bool Italic, bool Code, bool Highlight) ResolveFormat(
             RunProperties? direct,
             string? paragraphStyleId)
         {
             var strike = false;
             var bold = false;
             var italic = false;
+            var highlight = false;
 
-            Apply(_defaultRunProperties, ref strike, ref bold, ref italic);
+            Apply(_defaultRunProperties, ref strike, ref bold, ref italic, ref highlight);
 
             foreach (var style in StyleChain(paragraphStyleId))
             {
-                Apply(style.StyleRunProperties, ref strike, ref bold, ref italic);
+                Apply(style.StyleRunProperties, ref strike, ref bold, ref italic, ref highlight);
             }
 
             var runStyleId = direct?.RunStyle?.Val?.Value;
             foreach (var style in StyleChain(runStyleId))
             {
-                Apply(style.StyleRunProperties, ref strike, ref bold, ref italic);
+                Apply(style.StyleRunProperties, ref strike, ref bold, ref italic, ref highlight);
             }
 
-            Apply(direct, ref strike, ref bold, ref italic);
+            Apply(direct, ref strike, ref bold, ref italic, ref highlight);
 
             var code = IsCodeStyle(runStyleId)
                        || IsCodeStyle(NameOf(runStyleId))
                        || IsCodeStyle(NameOf(paragraphStyleId));
 
-            return (strike, bold, italic, code);
+            return (strike, bold, italic, code, highlight);
         }
 
         /// <summary>rId → 真实 URL；内部书签转成页内锚点。危险 scheme 与 Markdown 侧一样不放行。</summary>
@@ -959,7 +1002,8 @@ public sealed class DocxDocumentParser : IDocumentParser
             return chain;
         }
 
-        private static void Apply(OpenXmlElement? properties, ref bool strike, ref bool bold, ref bool italic)
+        private static void Apply(
+            OpenXmlElement? properties, ref bool strike, ref bool bold, ref bool italic, ref bool highlight)
         {
             if (properties is null)
             {
@@ -981,6 +1025,21 @@ public sealed class DocxDocumentParser : IDocumentParser
             if (properties.GetFirstChild<Italic>() is { } italicValue)
             {
                 italic = IsOn(italicValue);
+            }
+
+            // 高亮有两条常见写法：Word 的「突出显示」是 w:highlight（val=none 表示去掉），
+            // 从网页 / 其它工具来的常用 w:shd 底纹（fill=auto/FFFFFF 视为没有底色）。
+            if (properties.GetFirstChild<Highlight>() is { } highlightValue)
+            {
+                highlight = highlightValue.Val is null || highlightValue.Val.Value != HighlightColorValues.None;
+            }
+
+            if (properties.GetFirstChild<Shading>() is { } shading && shading.Fill?.Value is { Length: > 0 } fill)
+            {
+                highlight = !fill.Equals("auto", StringComparison.OrdinalIgnoreCase)
+                            && !fill.Equals("FFFFFF", StringComparison.OrdinalIgnoreCase)
+                            && !fill.Equals("FFFFFFFF", StringComparison.OrdinalIgnoreCase)
+                            && !fill.Equals("FFFFFF00", StringComparison.OrdinalIgnoreCase);
             }
         }
     }

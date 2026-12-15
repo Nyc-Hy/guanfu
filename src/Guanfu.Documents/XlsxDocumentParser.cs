@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Text;
+using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Spreadsheet;
 using Guanfu.Domain;
@@ -11,9 +13,13 @@ namespace Guanfu.Documents;
 /// 表格是需求里最常见的形态（导入模板、字段清单、验收矩阵），以前 .xlsx 进不来白名单，
 /// agent 只能把文件放在仓库里再用 externalPath 绕路。现在能直接传、也能被解析成结构化表格。
 ///
+/// 格式=语义：
+///   - 删除线（废弃）有**两条链**，两条都要查：富文本 run 级的 &lt;rPr&gt;&lt;strike/&gt;
+///     （共享字符串与内联字符串都有），以及单元格样式级 cellXfs → fontId → fonts 里的 &lt;strike/&gt;；
+///   - 高亮（强调）是单元格填充色（cellXfs → fillId → fills 的非空底色）。
+///
 /// 刻意不做的事：
-///   - 不解析样式：日期、百分比、货币在单元格里是**数字 + 样式**，这里只取数字本身 ——
-///     假装能还原显示格式就是在给 agent 喂假数据。要显示效果请看原件。
+///   - 不解析日期 / 百分比 / 货币的显示格式：那只是显示效果，这里取原值。
 ///   - 不解析公式：取的是公式的**缓存结果**（Excel 保存时写进去的那个值）。
 ///   - 旧版 .xls（BIFF 二进制）不支持解析：OpenXml 只认 OOXML 包。文件照样原样留档，
 ///     但解析结果里明确写清「请另存为 .xlsx」，不拿纯文本兜底去吐二进制乱码。
@@ -22,7 +28,11 @@ public sealed class XlsxDocumentParser : IDocumentParser
 {
     public DocFormat Format => DocFormat.Spreadsheet;
 
-    public int ParserVersion => 1;
+    /// <summary>
+    /// v2：格式=语义 —— 富文本 run 级与单元格样式级删除线、单元格填充高亮；
+    /// 纯文本通道保留 ~~x~~ / ==x== 标记。
+    /// </summary>
+    public int ParserVersion => 2;
 
     public bool CanParse(string fileName)
     {
@@ -82,6 +92,7 @@ public sealed class XlsxDocumentParser : IDocumentParser
         var sheets = workbookPart?.Workbook?.Sheets?.Elements<Sheet>().ToList() ?? [];
         var sharedStrings = workbookPart?.SharedStringTablePart?.SharedStringTable?
             .Elements<SharedStringItem>().ToList() ?? [];
+        var styles = new XlsxStyleContext(workbookPart);
 
         // 单元格总预算是**整本工作簿**的：拆成十个工作表不该绕过它。
         var remainingCells = MaxCells;
@@ -105,7 +116,7 @@ public sealed class XlsxDocumentParser : IDocumentParser
             }
 
             var rows = worksheet?.Worksheet?.Descendants<Row>().ToList() ?? [];
-            var table = BuildTable(rows, sharedStrings, plain, ref remainingCells);
+            var table = BuildTable(rows, sharedStrings, styles, plain, ref remainingCells);
             if (table is null)
             {
                 plain.Append("（空工作表）").Append('\n');
@@ -129,6 +140,8 @@ public sealed class XlsxDocumentParser : IDocumentParser
             plain.ToString());
     }
 
+    private readonly record struct RawCell(Cell? Element, string Text);
+
     /// <summary>
     /// 第一行当表头，其余行是表体。全空的行丢掉（Excel 里常留着大片空行）。
     /// 单元格按 <c>r="C7"</c> 的列号归位 —— 稀疏行不能靠「第几个 cell」猜列，
@@ -140,6 +153,7 @@ public sealed class XlsxDocumentParser : IDocumentParser
     private static ParsedBlockDto? BuildTable(
         List<Row> rows,
         List<SharedStringItem> sharedStrings,
+        XlsxStyleContext styles,
         StringBuilder plain,
         ref int remainingCells)
     {
@@ -149,7 +163,7 @@ public sealed class XlsxDocumentParser : IDocumentParser
 
         foreach (var row in rows)
         {
-            var cells = new List<string>();
+            var cells = new List<RawCell>();
             foreach (var cell in row.Elements<Cell>())
             {
                 var index = ColumnIndex(cell.CellReference?.Value);
@@ -164,13 +178,13 @@ public sealed class XlsxDocumentParser : IDocumentParser
 
                 while (cells.Count <= index)
                 {
-                    cells.Add(string.Empty);
+                    cells.Add(new RawCell(null, string.Empty));
                 }
 
-                cells[index] = CellText(cell, sharedStrings);
+                cells[index] = new RawCell(cell, CellText(cell, sharedStrings));
             }
 
-            if (cells.All(string.IsNullOrEmpty))
+            if (cells.All(cell => string.IsNullOrEmpty(cell.Text)))
             {
                 continue;
             }
@@ -179,7 +193,7 @@ public sealed class XlsxDocumentParser : IDocumentParser
             // 每一行都会照着最远的单元格补到 16384 列，一千行就是一千六百万个单元格。
             // 实测过：一个 6.6 KB 的文件（1000 行，每行只在 XFD 写一个字符）解析时申请约 1.5 GB。
             // 所以按补齐后的列数记账，整本加起来超了就停。记在转成行内片段**之前** ——
-            // 这一行此时还只是一列字符串，扔掉不心疼；真到撑爆的时候再停就晚了。
+            // 这一行此时还只是一列文本，扔掉不心疼；真到撑爆的时候再停就晚了。
             remainingCells -= cells.Count;
             if (remainingCells < 0)
             {
@@ -188,16 +202,18 @@ public sealed class XlsxDocumentParser : IDocumentParser
                     "请删掉用不到的行列另存一份，或者拆成几个文件再传。");
             }
 
-            plain.Append(string.Join('\t', cells)).Append('\n');
+            var rowInlines = cells.Select(cell => CellInlines(cell, sharedStrings, styles)).ToList();
+            plain.Append(string.Join('\t', rowInlines.Select(MarkdownDocumentParser.SemanticText))).Append('\n');
 
             if (headers is null)
             {
-                headers = cells;
+                // 表头字段是纯文本列表（结构兼容老读法）；格式在正文行里保留
+                headers = cells.Select(cell => cell.Text).ToList();
                 continue;
             }
 
-            body.Add(cells
-                .Select(text => (IReadOnlyList<ParsedInlineDto>)[new ParsedInlineDto(text)])
+            body.Add(rowInlines
+                .Select(inlines => (IReadOnlyList<ParsedInlineDto>)inlines)
                 .ToList());
         }
 
@@ -248,6 +264,209 @@ public sealed class XlsxDocumentParser : IDocumentParser
         }
 
         return index <= 0 ? 0 : (int)index - 1;
+    }
+
+    /// <summary>
+    /// 单元格的带格式行内片段。
+    /// 样式级格式（cellXfs → fontId / fillId）先算好，富文本 run 再在它上面叠加。
+    /// </summary>
+    private static IReadOnlyList<ParsedInlineDto> CellInlines(
+        RawCell raw,
+        List<SharedStringItem> sharedStrings,
+        XlsxStyleContext styles)
+    {
+        if (raw.Element is not { } cell)
+        {
+            return [new ParsedInlineDto(string.Empty)];
+        }
+
+        var baseStyle = styles.Resolve(cell);
+
+        if (cell.DataType?.Value == CellValues.InlineString)
+        {
+            var inline = cell.InlineString;
+            return WithEmptyPlaceholder(inline is null
+                ? [FormatInline(raw.Text, baseStyle, new RunStyle())]
+                : BuildContainerInlines(inline, raw.Text, baseStyle));
+        }
+
+        if (cell.DataType?.Value == CellValues.SharedString)
+        {
+            var shared = int.TryParse(cell.CellValue?.InnerText, out var index)
+                         && index >= 0 && index < sharedStrings.Count
+                ? sharedStrings[index]
+                : null;
+            return WithEmptyPlaceholder(shared is null
+                ? [FormatInline(raw.Text, baseStyle, new RunStyle())]
+                : BuildContainerInlines(shared, raw.Text, baseStyle));
+        }
+
+        return raw.Text.Length == 0
+            ? [new ParsedInlineDto(string.Empty)]
+            : [FormatInline(raw.Text, baseStyle, new RunStyle())];
+    }
+
+    /// <summary>空单元格也要留一个空片段（结构里列不能缺位），与老读法一致。</summary>
+    private static IReadOnlyList<ParsedInlineDto> WithEmptyPlaceholder(IReadOnlyList<ParsedInlineDto> inlines) =>
+        inlines.Count == 0 ? [new ParsedInlineDto(string.Empty)] : inlines;
+
+    private readonly record struct RunStyle(bool Bold = false, bool Italic = false, bool Strike = false);
+
+    private static IReadOnlyList<ParsedInlineDto> BuildContainerInlines(
+        OpenXmlElement container,
+        string fallbackText,
+        CellStyle baseStyle)
+    {
+        var runs = container.Elements<Run>().ToList();
+        if (runs.Count == 0)
+        {
+            return fallbackText.Length == 0
+                ? []
+                : [FormatInline(fallbackText, baseStyle, new RunStyle())];
+        }
+
+        var inlines = new List<ParsedInlineDto>(runs.Count);
+        foreach (var run in runs)
+        {
+            var text = run.GetFirstChild<Text>()?.Text ?? string.Empty;
+            if (text.Length == 0)
+            {
+                continue;
+            }
+
+            var properties = run.RunProperties;
+            var runStyle = new RunStyle(
+                Bold: IsOn(properties?.GetFirstChild<Bold>()),
+                Italic: IsOn(properties?.GetFirstChild<Italic>()),
+                Strike: IsOn(properties?.GetFirstChild<Strike>()));
+            inlines.Add(FormatInline(text, baseStyle, runStyle));
+        }
+
+        return inlines;
+    }
+
+    private static ParsedInlineDto FormatInline(string text, CellStyle baseStyle, RunStyle runStyle) =>
+        new(text,
+            Bold: baseStyle.Bold || runStyle.Bold,
+            Italic: baseStyle.Italic || runStyle.Italic,
+            Strike: baseStyle.Strike || runStyle.Strike,
+            Highlight: baseStyle.Highlight);
+
+    private static bool IsOn(BooleanPropertyType? property) =>
+        property is not null && (property.Val is null || property.Val.Value);
+
+    /// <summary>单元格样式上下文：cellXfs → fontId（删除线/粗斜体）、fillId（高亮底色）。</summary>
+    private sealed class XlsxStyleContext
+    {
+        private readonly List<Font> _fonts;
+        private readonly List<Fill> _fills;
+        private readonly List<CellFormat> _cellFormats;
+
+        public XlsxStyleContext(WorkbookPart? workbookPart)
+        {
+            var stylesheet = workbookPart?.WorkbookStylesPart?.Stylesheet;
+            _fonts = stylesheet?.Fonts?.Elements<Font>().ToList() ?? [];
+            _fills = stylesheet?.Fills?.Elements<Fill>().ToList() ?? [];
+            _cellFormats = stylesheet?.CellFormats?.Elements<CellFormat>().ToList() ?? [];
+        }
+
+        public CellStyle Resolve(Cell cell)
+        {
+            var styleIndex = (int)(cell.StyleIndex?.Value ?? 0);
+            if (styleIndex < 0 || styleIndex >= _cellFormats.Count)
+            {
+                return CellStyle.None;
+            }
+
+            var format = _cellFormats[styleIndex];
+            var fontId = (int)(format.FontId?.Value ?? 0);
+            var fillId = (int)(format.FillId?.Value ?? 0);
+            var font = fontId >= 0 && fontId < _fonts.Count ? _fonts[fontId] : null;
+            var fill = fillId >= 0 && fillId < _fills.Count ? _fills[fillId] : null;
+
+            return new CellStyle(
+                Strike: IsOn(font?.Strike),
+                Bold: IsOn(font?.Bold),
+                Italic: IsOn(font?.Italic),
+                Highlight: IsHighlightFill(fill));
+        }
+
+        private static bool IsHighlightFill(Fill? fill)
+        {
+            var pattern = fill?.PatternFill;
+            if (pattern?.PatternType?.Value is not { } patternType)
+            {
+                return false;
+            }
+
+            // none = 没填充；gray125 是 Excel 的内置占位样式，不是人选的底色
+            if (patternType == PatternValues.None || patternType == PatternValues.Gray125)
+            {
+                return false;
+            }
+
+            ColorType? color = pattern.ForegroundColor ?? (ColorType?)pattern.BackgroundColor;
+            if (color is null || color.Auto?.Value == true)
+            {
+                return false;
+            }
+
+            var rgb = color.Rgb?.Value;
+            if (!string.IsNullOrEmpty(rgb))
+            {
+                return IsHighlightRgb(rgb);
+            }
+
+            // 索引色 / 主题色没有可直接换算的 RGB：按「有显式底色」处理
+            // （标准黄 / 绿这类高亮色在手工表格里多半落成 RGB，见下面 IsHighlightRgb）
+            return color.Indexed is not null || color.Theme is not null;
+        }
+
+        /// <summary>
+        /// 填充色算不算「强调」：白、灰、很浅的底色（例如表头常见的浅蓝 DDEBF7）不算。
+        /// 用 HSV 饱和度做确定性判断 —— 黄色 FFFF00 为 1.0、浅绿 C6EFCE 约 0.17、
+        /// 浅蓝 DDEBF7 约 0.10、浅灰 E7E6E6 约 0.004，阈值取 0.15。
+        /// </summary>
+        private static bool IsHighlightRgb(string rgb)
+        {
+            var hex = rgb.Trim();
+            if (hex.Length == 8)
+            {
+                // AARRGGBB：全透明等于没有底色
+                if (hex.StartsWith("00", StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                hex = hex[2..];
+            }
+
+            if (hex.Length != 6
+                || !int.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var value))
+            {
+                return false;
+            }
+
+            var r = (value >> 16) & 0xFF;
+            var g = (value >> 8) & 0xFF;
+            var b = value & 0xFF;
+            var max = Math.Max(r, Math.Max(g, b));
+            var min = Math.Min(r, Math.Min(g, b));
+            if (max < 48)
+            {
+                // 接近纯黑也不算强调
+                return false;
+            }
+
+            var saturation = (max - min) / (double)max;
+            return saturation >= 0.15;
+        }
+    }
+
+    private readonly record struct CellStyle(
+        bool Strike = false, bool Bold = false, bool Italic = false, bool Highlight = false)
+    {
+        public static readonly CellStyle None = new();
     }
 
     private static string CellText(Cell cell, List<SharedStringItem> sharedStrings)

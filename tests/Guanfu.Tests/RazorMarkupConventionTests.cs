@@ -1,5 +1,7 @@
 namespace Guanfu.Tests;
 
+using System.Text.RegularExpressions;
+
 /// <summary>
 /// 页面标记的约定：靠测试钉住，不能只写在文档里。
 ///
@@ -31,6 +33,47 @@ public class RazorMarkupConventionTests
             "显式表达式 @(…) 后面直接跟了「.方法(」——括号只包住了前半截，后面那截会被原样拼进界面。\n" +
             "把整条表达式包进括号：@((a ?? b).ToString(fmt))，或者抽成辅助方法。\n" +
             string.Join('\n', hits));
+    }
+
+    /// <summary>
+    /// 文档正文块必须包在 <c>.wb-doc</c> 容器里。
+    ///
+    /// <c>&lt;mark&gt;</c>（高亮）与 <c>&lt;s&gt;</c>（删除线）的样式挂在 <c>.wb-doc</c> 下面
+    /// （<c>guanfu.css</c> 的 <c>.wb-doc mark</c> / <c>.wb-doc s</c>）。少包一层，页面上高亮就是
+    /// 浏览器默认的亮黄底黑字、删除线也不变灰 —— 暗色主题下很刺眼，而且「格式=语义」这件事
+    /// 在那个页面上等于没生效。独立文档页（DocumentView）犯过一次，这里钉住。
+    ///
+    /// <c>DocumentBlockView.razor</c> 自己递归用它（引用块里的子块），它本来就在别人的容器里，
+    /// 不参与这条检查。
+    /// </summary>
+    [Fact]
+    public void 用到文档正文块的页面都得包一层wb_doc容器()
+    {
+        var root = RepoRoot();
+        var offenders = new List<string>();
+
+        foreach (var path in EnumerateRazorFiles(root))
+        {
+            if (path.EndsWith(Path.Combine("Components", "DocumentBlockView.razor"), StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var source = File.ReadAllText(path);
+            if (!source.Contains("<DocumentBlockView", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (!Regex.IsMatch(source, "class=\"[^\"]*\\bwb-doc\\b[^\"]*\""))
+            {
+                offenders.Add(Path.GetRelativePath(root, path).Replace('\\', '/'));
+            }
+        }
+
+        Assert.True(offenders.Count == 0,
+            "这些页面渲染了 <DocumentBlockView>，却没有 class=\"wb-doc\" 的容器 —— " +
+            "高亮与删除线的样式不会生效。\n" + string.Join('\n', offenders));
     }
 
     /// <summary>

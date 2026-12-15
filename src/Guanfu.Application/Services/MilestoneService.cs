@@ -23,7 +23,13 @@ public sealed record MilestoneDto(
     /// <summary>验收时间。非空 = 已签字验收。</summary>
     DateTimeOffset? AcceptedAt = null,
     /// <summary>验收人。</summary>
-    string? AcceptedBy = null);
+    string? AcceptedBy = null,
+    /// <summary>迭代级脚本导出目录偏好（为空 = 用默认）。</summary>
+    string? ScriptExportDir = null,
+    /// <summary>默认脚本导出目录（桌面\&lt;迭代版本号&gt;脚本）—— 给人看、给界面当占位提示。</summary>
+    string? DefaultScriptExportDir = null,
+    /// <summary>实际生效的导出目录（配了用配的，没配用默认）。</summary>
+    string? EffectiveScriptExportDir = null);
 
 public interface IMilestoneService
 {
@@ -51,7 +57,9 @@ public interface IMilestoneService
         Guid? parentId = null,
         MilestoneKind? kind = null,
         bool clearParent = false,
-        bool clearDue = false);
+        bool clearDue = false,
+        string? scriptExportDir = null,
+        bool clearScriptExportDir = false);
 
     Task DeleteAsync(Guid id, CancellationToken cancellationToken = default);
 
@@ -82,7 +90,8 @@ public sealed class MilestoneService(
     IAppDbContext db,
     IClock clock,
     IProjectSpecService? specs = null,
-    ICurrentMemberScope? currentMember = null) : IMilestoneService
+    ICurrentMemberScope? currentMember = null,
+    ScriptExportDirectory.IProtectedPathBoundary? protectedPaths = null) : IMilestoneService
 {
     private MemberScope? Scope => currentMember?.Current;
 
@@ -215,7 +224,9 @@ public sealed class MilestoneService(
         Guid? parentId = null,
         MilestoneKind? kind = null,
         bool clearParent = false,
-        bool clearDue = false)
+        bool clearDue = false,
+        string? scriptExportDir = null,
+        bool clearScriptExportDir = false)
     {
         if (clearParent && parentId is not null)
         {
@@ -225,6 +236,11 @@ public sealed class MilestoneService(
         if (clearDue && dueAt is not null)
         {
             throw new GuanfuException("clearDue 与 dueAt 不能同时给：一个要清空，一个要设值。");
+        }
+
+        if (clearScriptExportDir && scriptExportDir is not null)
+        {
+            throw new GuanfuException("clearScriptExportDir 与 scriptExportDir 不能同时给：一个要清空，一个要设值。");
         }
 
         await using var transaction = await db.BeginWriteTransactionAsync(cancellationToken);
@@ -265,6 +281,28 @@ public sealed class MilestoneService(
         if (kind is not null)
         {
             milestone.Kind = kind.Value;
+        }
+
+        if (clearScriptExportDir)
+        {
+            milestone.ScriptExportDir = null;
+        }
+        else if (scriptExportDir is not null)
+        {
+            if (string.IsNullOrWhiteSpace(scriptExportDir))
+            {
+                milestone.ScriptExportDir = null;
+            }
+            else
+            {
+                var normalized = ScriptExportDirectory.NormalizeConfigured(scriptExportDir);
+                if (ScriptExportDirectory.InsideHomeError(normalized, protectedPaths?.HomeDirectory) is { } error)
+                {
+                    throw new GuanfuException(error);
+                }
+
+                milestone.ScriptExportDir = normalized;
+            }
         }
 
         if (clearParent)
@@ -463,7 +501,10 @@ public sealed class MilestoneService(
             milestone.Kind,
             [],
             milestone.AcceptedAt,
-            milestone.AcceptedBy);
+            milestone.AcceptedBy,
+            milestone.ScriptExportDir,
+            ScriptExportDirectory.DefaultFor(milestone.Name),
+            ScriptExportDirectory.Effective(milestone.ScriptExportDir, milestone.Name));
     }
 
     public async Task<MilestoneDto> AcceptAsync(

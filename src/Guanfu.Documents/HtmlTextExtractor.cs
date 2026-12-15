@@ -4,7 +4,7 @@ using System.Text;
 namespace Guanfu.Documents;
 
 /// <summary>
-/// HTML 正文抽取。
+/// HTML 正文抽取（带格式语义）。
 ///
 /// 项目里没有 HTML DOM 解析库，也不打算为这个兜底格式引入新依赖，
 /// 所以这里用一个手写扫描器代替正则：
@@ -13,7 +13,8 @@ namespace Guanfu.Documents;
 ///   3. 块级标签断开行，其余标签丢掉；
 ///   4. HTML 实体用 WebUtility 解码（&amp; &lt; &nbsp; &#58; 这些）。
 ///
-/// 真要上真正的 DOM 解析器，得先确认能不能引入 AngleSharp 之类的包。
+/// 格式=语义：&lt;del&gt;/&lt;s&gt;/&lt;strike&gt; 与 style 的 line-through 记成删除线（废弃）；
+/// &lt;mark&gt; 与非透明 / 非白的背景色记成高亮（强调）；&lt;b&gt;/&lt;strong&gt;、&lt;i&gt;/&lt;em&gt; 记粗斜体。
 /// </summary>
 internal static class HtmlTextExtractor
 {
@@ -25,10 +26,103 @@ internal static class HtmlTextExtractor
         "aside", "main", "figure", "figcaption", "form", "fieldset", "address"
     };
 
+    private static readonly HashSet<string> VoidTags = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+        "param", "source", "track", "wbr"
+    };
+
+    private readonly record struct InlineFormat(
+        bool Bold = false, bool Italic = false, bool Strike = false, bool Highlight = false);
+
+    private sealed record FormatFrame(string Name, InlineFormat Format);
+
+    /// <summary>旧的纯文本入口：把带格式的行拼回文本（调用方不需要格式时用）。</summary>
     public static (string Title, string Text) Extract(string html)
     {
+        var (title, lines) = ExtractFormatted(html);
+        return (title, string.Join("\n", lines
+            .Select(line => string.Concat(line.Select(i => i.Text)).Trim())
+            .Where(line => line.Length > 0)));
+    }
+
+    /// <summary>按行抽正文；每行是一组带格式的行内片段（相邻同格式已合并）。</summary>
+    public static (string Title, IReadOnlyList<IReadOnlyList<ParsedInlineDto>> Lines) ExtractFormatted(string html)
+    {
         var title = string.Empty;
-        var body = new StringBuilder();
+        var lines = new List<IReadOnlyList<ParsedInlineDto>>();
+        var current = new List<ParsedInlineDto>();
+        var frames = new List<FormatFrame>();
+
+        InlineFormat CurrentFormat()
+        {
+            var bold = false;
+            var italic = false;
+            var strike = false;
+            var highlight = false;
+            foreach (var frame in frames)
+            {
+                bold |= frame.Format.Bold;
+                italic |= frame.Format.Italic;
+                strike |= frame.Format.Strike;
+                highlight |= frame.Format.Highlight;
+            }
+
+            return new InlineFormat(bold, italic, strike, highlight);
+        }
+
+        void FlushLine()
+        {
+            if (current.Count == 0)
+            {
+                return;
+            }
+
+            var trimmed = TrimAndMerge(current);
+            current = [];
+            if (trimmed.Count > 0)
+            {
+                lines.Add(trimmed);
+            }
+        }
+
+        void AppendText(string raw)
+        {
+            if (raw.Length == 0)
+            {
+                return;
+            }
+
+            var decoded = WebUtility.HtmlDecode(raw).Replace("\r\n", "\n").Replace('\r', '\n');
+            var pieces = decoded.Split('\n');
+            var format = CurrentFormat();
+
+            for (var piece = 0; piece < pieces.Length; piece++)
+            {
+                if (pieces[piece].Length > 0)
+                {
+                    current.Add(new ParsedInlineDto(
+                        pieces[piece], format.Bold, format.Italic, format.Strike, Highlight: format.Highlight));
+                }
+
+                if (piece < pieces.Length - 1)
+                {
+                    FlushLine();
+                }
+            }
+        }
+
+        void PopFormat(string name)
+        {
+            for (var i = frames.Count - 1; i >= 0; i--)
+            {
+                if (frames[i].Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+                {
+                    frames.RemoveAt(i);
+                    return;
+                }
+            }
+        }
 
         var index = 0;
         while (index < html.Length)
@@ -42,7 +136,7 @@ internal static class HtmlTextExtractor
                     next = html.Length;
                 }
 
-                body.Append(html, index, next - index);
+                AppendText(html[index..next]);
                 index = next;
                 continue;
             }
@@ -58,7 +152,7 @@ internal static class HtmlTextExtractor
             // "<" 后面不是字母 / 斜杠 / 感叹号 —— 不是标签，是正文里的普通字符
             if (!IsTagStart(html, index))
             {
-                body.Append('<');
+                AppendText("<");
                 index++;
                 continue;
             }
@@ -67,7 +161,7 @@ internal static class HtmlTextExtractor
             if (tagEnd < 0)
             {
                 // 没有闭合的 '>'，后面按纯文本处理
-                body.Append(html, index, html.Length - index);
+                AppendText(html[index..]);
                 break;
             }
 
@@ -102,16 +196,257 @@ internal static class HtmlTextExtractor
                 continue;
             }
 
+            if (isClosing)
+            {
+                if (BlockTags.Contains(name))
+                {
+                    // 开标签与闭标签都断行：<p>a</p><p>b</p> 不能黏成一行
+                    FlushLine();
+                }
+
+                PopFormat(name);
+                continue;
+            }
+
             if (BlockTags.Contains(name))
             {
-                // 开标签与闭标签都断行：<p>a</p><p>b</p> 不能黏成一行
-                body.Append('\n');
+                FlushLine();
+            }
+
+            if (!VoidTags.Contains(name) && !tag.EndsWith("/>", StringComparison.Ordinal))
+            {
+                var format = TagFormat(name, tag);
+                if (format != default)
+                {
+                    frames.Add(new FormatFrame(name, format));
+                }
             }
         }
 
-        var text = Normalize(WebUtility.HtmlDecode(body.ToString()));
-        return (title, text);
+        FlushLine();
+        return (title, lines);
     }
+
+    /// <summary>标签本身带来的格式（标签名 + inline style）。</summary>
+    private static InlineFormat TagFormat(string name, string tag)
+    {
+        var bold = name is "b" or "strong";
+        var italic = name is "i" or "em";
+        var strike = name is "del" or "s" or "strike";
+        var highlight = name == "mark";
+
+        if (TryGetAttribute(tag, "style", out var style) && !string.IsNullOrWhiteSpace(style))
+        {
+            foreach (var declaration in style.Split(';'))
+            {
+                var colon = declaration.IndexOf(':');
+                if (colon < 0)
+                {
+                    continue;
+                }
+
+                var property = declaration[..colon].Trim().ToLowerInvariant();
+                var value = declaration[(colon + 1)..].Trim().ToLowerInvariant();
+
+                if (property is "text-decoration" or "text-decoration-line")
+                {
+                    if (value.Contains("line-through", StringComparison.Ordinal))
+                    {
+                        strike = true;
+                    }
+                }
+                else if (property is "background-color" or "background")
+                {
+                    if (!IsNoHighlightColor(value))
+                    {
+                        highlight = true;
+                    }
+                }
+                else if (property == "font-weight" && (value == "bold" || value == "bolder"))
+                {
+                    bold = true;
+                }
+                else if (property == "font-style" && value == "italic")
+                {
+                    italic = true;
+                }
+            }
+        }
+
+        return new InlineFormat(bold, italic, strike, highlight);
+    }
+
+    private static bool IsNoHighlightColor(string value)
+    {
+        if (value.Length == 0)
+        {
+            return true;
+        }
+
+        // 多个值（background 简写可能带个 url(...)）：只要有一个明确的「无底色」token 就当没有高亮
+        foreach (var token in value.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (token is "transparent" or "inherit" or "initial" or "unset" or "none"
+                or "white" or "#fff" or "#ffffff" or "#ffffffff"
+                or "rgb(255,255,255)" or "rgba(255,255,255,1)")
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>取标签上的某个属性值（大小写不敏感，支持单双引号与无引号）。</summary>
+    private static bool TryGetAttribute(string tag, string attribute, out string value)
+    {
+        value = string.Empty;
+        var index = 1;
+        while (index < tag.Length)
+        {
+            while (index < tag.Length && char.IsWhiteSpace(tag[index]))
+            {
+                index++;
+            }
+
+            if (index >= tag.Length || tag[index] is '>' or '/')
+            {
+                break;
+            }
+
+            var nameStart = index;
+            while (index < tag.Length
+                   && !char.IsWhiteSpace(tag[index])
+                   && tag[index] is not ('=' or '>' or '/'))
+            {
+                index++;
+            }
+
+            var name = tag[nameStart..index];
+            while (index < tag.Length && char.IsWhiteSpace(tag[index]))
+            {
+                index++;
+            }
+
+            if (index >= tag.Length || tag[index] != '=')
+            {
+                continue;
+            }
+
+            index++;
+            while (index < tag.Length && char.IsWhiteSpace(tag[index]))
+            {
+                index++;
+            }
+
+            if (index < tag.Length && (tag[index] == '"' || tag[index] == '\''))
+            {
+                var quote = tag[index++];
+                var valueStart = index;
+                while (index < tag.Length && tag[index] != quote)
+                {
+                    index++;
+                }
+
+                var raw = tag[valueStart..index];
+                if (index < tag.Length)
+                {
+                    index++;
+                }
+
+                if (name.Equals(attribute, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = raw;
+                    return true;
+                }
+            }
+            else
+            {
+                var valueStart = index;
+                while (index < tag.Length && !char.IsWhiteSpace(tag[index]) && tag[index] != '>')
+                {
+                    index++;
+                }
+
+                if (name.Equals(attribute, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = tag[valueStart..index];
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>裁掉行首尾空白，去掉空片段，合并相邻同格式的片段。</summary>
+    private static List<ParsedInlineDto> TrimAndMerge(List<ParsedInlineDto> line)
+    {
+        var result = new List<ParsedInlineDto>();
+        for (var i = 0; i < line.Count; i++)
+        {
+            var text = line[i].Text;
+
+            if (i == 0)
+            {
+                text = text.TrimStart();
+            }
+
+            if (i == line.Count - 1)
+            {
+                text = text.TrimEnd();
+            }
+
+            if (text.Length == 0)
+            {
+                continue;
+            }
+
+            var item = line[i] with { Text = text };
+            if (result.Count > 0 && SameFormat(result[^1], item))
+            {
+                result[^1] = result[^1] with { Text = result[^1].Text + item.Text };
+            }
+            else
+            {
+                result.Add(item);
+            }
+        }
+
+        // 首尾片段可能因为合并后中间出现纯空白：再裁一遍边界
+        while (result.Count > 0)
+        {
+            var trimmed = result[0] with { Text = result[0].Text.TrimStart() };
+            if (trimmed.Text.Length > 0)
+            {
+                result[0] = trimmed;
+                break;
+            }
+
+            result.RemoveAt(0);
+        }
+
+        while (result.Count > 0)
+        {
+            var trimmed = result[^1] with { Text = result[^1].Text.TrimEnd() };
+            if (trimmed.Text.Length > 0)
+            {
+                result[^1] = trimmed;
+                break;
+            }
+
+            result.RemoveAt(result.Count - 1);
+        }
+
+        return result;
+    }
+
+    private static bool SameFormat(ParsedInlineDto left, ParsedInlineDto right) =>
+        left.Bold == right.Bold
+        && left.Italic == right.Italic
+        && left.Strike == right.Strike
+        && left.Highlight == right.Highlight
+        && left.Link == right.Link;
 
     /// <summary>判断 '&lt;' 后面是不是标签的开始。</summary>
     private static bool IsTagStart(string html, int index)
@@ -204,27 +539,4 @@ internal static class HtmlTextExtractor
     private static bool Matches(string html, int index, string prefix) =>
         index + prefix.Length <= html.Length &&
         html.AsSpan(index, prefix.Length).SequenceEqual(prefix);
-
-    /// <summary>归一化空白：逐行裁掉首尾空格，去掉空行。</summary>
-    private static string Normalize(string text)
-    {
-        var builder = new StringBuilder();
-        foreach (var line in text.Replace("\r\n", "\n").Split('\n'))
-        {
-            var trimmed = line.Trim();
-            if (trimmed.Length == 0)
-            {
-                continue;
-            }
-
-            if (builder.Length > 0)
-            {
-                builder.Append('\n');
-            }
-
-            builder.Append(trimmed);
-        }
-
-        return builder.ToString();
-    }
 }
